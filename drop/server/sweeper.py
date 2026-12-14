@@ -1,0 +1,378 @@
+"""The background job that expires items, collects garbage and snapshots the data.
+
+This is the only code that ever deletes the owner's data, so every step errs towards keeping:
+rows go before the files they describe, blobs get an hour's grace before they are collected, and
+the "is it still referenced?" check and the delete happen in one write transaction.
+"""
+
+import asyncio
+import contextlib
+import logging
+import os
+import re
+import shutil
+import sqlite3
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from drop.common.ids import is_id
+from drop.common.timeutil import now_utc, to_iso
+from drop.server import db, uploads
+from drop.server.blobs import BlobStore, is_sha256
+from drop.server.events import EventLog
+
+log = logging.getLogger("drop.sweeper")
+
+SWEEP_INTERVAL_S = 900
+FIRST_SWEEP_DELAY_S = 10  # the first sweep runs soon after startup, not a full interval later
+SNAPSHOT_AFTER_HOUR = 3  # UTC
+SNAPSHOTS_KEPT = 14
+
+PURGE_AFTER = timedelta(hours=24)
+BLOB_GRACE = timedelta(hours=1)
+UPLOAD_MAX_AGE = timedelta(hours=24)
+EVENT_MAX_AGE = timedelta(days=365)
+
+_SNAPSHOT_DIR = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+UploadGuard = Callable[[str], AbstractContextManager[None]]
+
+
+class Stopped(Exception):
+    """The sweep was asked to stop (shutdown) between two units of work."""
+
+
+def _check(stop: threading.Event | None) -> None:
+    if stop is not None and stop.is_set():
+        raise Stopped
+
+
+def _expire(conn: sqlite3.Connection, events: EventLog, now: datetime) -> int:
+    with events.tx():
+        ids = [
+            r[0]
+            for r in conn.execute(
+                "SELECT id FROM items WHERE deleted_at IS NULL AND pinned_at IS NULL"
+                " AND expires_at IS NOT NULL AND expires_at <= ?",
+                (to_iso(now),),
+            )
+        ]
+        for item_id in ids:
+            conn.execute("UPDATE items SET deleted_at = ? WHERE id = ?", (to_iso(now), item_id))
+            events.append("item.expired", item_id=item_id, actor="sweeper")
+    return len(ids)
+
+
+def _purge(conn: sqlite3.Connection, now: datetime) -> int:
+    with db.tx(conn):  # item_entries go with their item (ON DELETE CASCADE)
+        return conn.execute(
+            "DELETE FROM items WHERE deleted_at IS NOT NULL AND deleted_at <= ?",
+            (to_iso(now - PURGE_AFTER),),
+        ).rowcount
+
+
+_UNREFERENCED = (
+    "NOT EXISTS (SELECT 1 FROM item_entries e WHERE e.blob_sha256 = b.sha256"
+    " OR e.thumb_sha256 = b.sha256)"
+)
+
+
+def _unlink(path: Path) -> bool:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        log.exception("could not remove a blob file; a later sweep will retry")
+        return False
+    return True
+
+
+def _collect_blobs(
+    conn: sqlite3.Connection, blobs: BlobStore, now: datetime, stop: threading.Event | None
+) -> int:
+    cutoff = to_iso(now - BLOB_GRACE)
+    candidates = [
+        r[0]
+        for r in conn.execute(
+            f"SELECT sha256 FROM blobs b WHERE created_at < ? AND {_UNREFERENCED}", (cutoff,)
+        )
+    ]
+    deleted = 0
+    for sha256 in candidates:
+        _check(stop)
+        # One write transaction: an item being created either committed its reference first
+        # (the blob is kept) or runs after this commit and refuses with unknown_blob. The file
+        # goes while the write lock is still held, so an upload finishing the same content
+        # cannot slip its fresh row in between and end up with a row but no file.
+        with db.tx(conn):
+            cur = conn.execute(
+                f"DELETE FROM blobs AS b WHERE b.sha256 = ? AND b.created_at < ? AND {_UNREFERENCED}",
+                (sha256, cutoff),
+            )
+            if cur.rowcount:
+                _unlink(blobs.path(sha256))  # failure is logged; the orphan pass retries it
+                deleted += 1
+    return deleted
+
+
+def _blob_files(root: Path) -> Iterator[Path]:
+    """Files at `root/ab/cd/<sha256>`; anything else (tmp/, stray names) is not ours to touch."""
+    for first in root.glob("[0-9a-f][0-9a-f]"):
+        for second in first.glob("[0-9a-f][0-9a-f]"):
+            if second.is_dir():
+                yield from (f for f in second.iterdir() if is_sha256(f.name) and f.is_file())
+
+
+def _collect_orphan_files(
+    conn: sqlite3.Connection, blobs: BlobStore, now: datetime, stop: threading.Event | None
+) -> int:
+    cutoff = (now - BLOB_GRACE).timestamp()
+    deleted = 0
+    for path in _blob_files(blobs.root):
+        _check(stop)
+        try:
+            if path.stat().st_mtime >= cutoff:
+                continue
+        except OSError:
+            continue
+        has_row = "SELECT 1 FROM blobs WHERE sha256 = ?"
+        if conn.execute(has_row, (path.name,)).fetchone():
+            continue
+        # Confirm under the write lock: an upload finishing places the file and inserts the row
+        # inside one transaction, so a row-less file seen here is a real orphan.
+        with db.tx(conn):
+            if not conn.execute(has_row, (path.name,)).fetchone() and _unlink(path):
+                deleted += 1
+    return deleted
+
+
+def _delete_stale_uploads(
+    conn: sqlite3.Connection,
+    blobs: BlobStore,
+    now: datetime,
+    guard: UploadGuard | None,
+    stop: threading.Event | None,
+) -> int:
+    cutoff = to_iso(now - UPLOAD_MAX_AGE)
+    ids = [r[0] for r in conn.execute("SELECT id FROM uploads WHERE created_at < ?", (cutoff,))]
+    deleted = 0
+    for upload_id in ids:
+        _check(stop)
+        # The guard (in the server) holds the upload's request lock, so no chunk or finish for
+        # it is in flight. The row goes first: any request after that gets 404, and only then
+        # is the temp file removed.
+        with guard(upload_id) if guard else nullcontext():
+            with db.tx(conn):
+                cur = conn.execute(
+                    "DELETE FROM uploads WHERE id = ? AND created_at < ?", (upload_id, cutoff)
+                )
+            if cur.rowcount:
+                if is_id(upload_id):
+                    _unlink(blobs.tmp_path(upload_id))
+                deleted += 1
+    return deleted
+
+
+def _collect_orphan_temp_files(
+    conn: sqlite3.Connection, blobs: BlobStore, now: datetime, stop: threading.Event | None
+) -> int:
+    """Temp files with no upload row (a crash between row delete and unlink), over an hour old."""
+    tmp_dir = blobs.root / "tmp"
+    if not tmp_dir.is_dir():
+        return 0
+    cutoff = (now - BLOB_GRACE).timestamp()
+    deleted = 0
+    with os.scandir(tmp_dir) as it:
+        entries = [e for e in it if is_id(e.name) and e.is_file(follow_symlinks=False)]
+    for entry in entries:
+        _check(stop)
+        try:
+            if entry.stat(follow_symlinks=False).st_mtime >= cutoff:
+                continue
+        except OSError:
+            continue
+        has_row = "SELECT 1 FROM uploads WHERE id = ?"
+        if conn.execute(has_row, (entry.name,)).fetchone():
+            continue
+        with db.tx(conn):  # an upload being created inserts its row and file in one write tx
+            if not conn.execute(has_row, (entry.name,)).fetchone() and _unlink(Path(entry.path)):
+                deleted += 1
+    return deleted
+
+
+def _prune_events(conn: sqlite3.Connection, now: datetime) -> int:
+    with db.tx(conn):
+        return conn.execute(
+            "DELETE FROM events WHERE at < ?", (to_iso(now - EVENT_MAX_AGE),)
+        ).rowcount
+
+
+def sweep(
+    conn: sqlite3.Connection,
+    blobs: BlobStore,
+    events: EventLog,
+    now: datetime,
+    *,
+    upload_guard: UploadGuard | None = None,
+    stop: threading.Event | None = None,
+) -> dict[str, int]:
+    """One pass: expire, purge, collect blobs, drop stale uploads, prune events, in that order.
+
+    `upload_guard(upload_id)` returns a context manager held while that upload is deleted;
+    `stop` is checked between units of work and raises `Stopped`.
+    """
+    expired = _expire(conn, events, now)
+    _check(stop)
+    purged = _purge(conn, now)
+    blobs_deleted = _collect_blobs(conn, blobs, now, stop)
+    blobs_deleted += _collect_orphan_files(conn, blobs, now, stop)
+    uploads_deleted = _delete_stale_uploads(conn, blobs, now, upload_guard, stop)
+    uploads_deleted += _collect_orphan_temp_files(conn, blobs, now, stop)
+    events_pruned = _prune_events(conn, now)
+    return {
+        "expired": expired,
+        "purged": purged,
+        "blobs_deleted": blobs_deleted,
+        "uploads_deleted": uploads_deleted,
+        "events_pruned": events_pruned,
+    }
+
+
+def _place(src: Path, dest: Path) -> None:
+    """Hard-link `src` to `dest`, copying when the link fails for any reason. Atomic via rename."""
+    if dest.exists():
+        return
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f".{dest.name}.tmp")
+    tmp.unlink(missing_ok=True)
+    try:
+        try:
+            os.link(src, tmp)
+        except OSError:
+            shutil.copyfile(src, tmp)
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def snapshot(conn: sqlite3.Connection, data_dir: Path, now: datetime) -> Path:
+    """Write `data_dir/snapshots/YYYY-MM-DD/`: a consistent copy of the database plus the blobs
+    of pinned items. Safe to repeat on the same day. Keeps the 14 newest dated directories."""
+    root = data_dir / "snapshots"
+    target = root / now.astimezone(UTC).strftime("%Y-%m-%d")
+    target.mkdir(parents=True, exist_ok=True)
+
+    tmp_db = target / "drop.db.tmp"
+    tmp_db.unlink(missing_ok=True)
+    copy = sqlite3.connect(tmp_db)
+    try:
+        conn.backup(copy)
+        # Read the pinned blobs from the copy, so the blobs always match the database in it.
+        pinned = [
+            r[0]
+            for r in copy.execute(
+                "SELECT e.blob_sha256 FROM item_entries e JOIN items i ON i.id = e.item_id"
+                " WHERE i.pinned_at IS NOT NULL AND i.deleted_at IS NULL"
+                " AND e.blob_sha256 IS NOT NULL"
+                " UNION SELECT e.thumb_sha256 FROM item_entries e JOIN items i ON i.id = e.item_id"
+                " WHERE i.pinned_at IS NOT NULL AND i.deleted_at IS NULL"
+                " AND e.thumb_sha256 IS NOT NULL"
+            )
+        ]
+    finally:
+        copy.close()
+    store = BlobStore(data_dir / "blobs")
+    for sha256 in pinned:
+        src = store.path(sha256)
+        if not src.is_file():
+            log.error("a pinned blob has no file; it is missing from the snapshot")
+            continue
+        _place(src, target / "blobs" / src.relative_to(store.root))
+    # Last, so a drop.db in a snapshot directory means the directory is complete.
+    os.replace(tmp_db, target / "drop.db")
+
+    dated = sorted(
+        p for p in root.iterdir()
+        if _SNAPSHOT_DIR.fullmatch(p.name) and p.is_dir() and not p.is_symlink()
+    )
+    for old in dated[:-SNAPSHOTS_KEPT]:
+        if old != target:
+            shutil.rmtree(old)
+    return target
+
+
+@contextmanager
+def _upload_guard(loop: asyncio.AbstractEventLoop, upload_id: str) -> Iterator[None]:
+    """Hold the server's per-upload request lock (an asyncio lock) from a worker thread."""
+    ready = threading.Event()
+
+    async def hold() -> None:
+        gate = asyncio.Event()
+        async with uploads._locks.hold(upload_id):
+            ready.set()
+            await gate.wait()  # until cancelled below
+
+    fut = asyncio.run_coroutine_threadsafe(hold(), loop)
+    try:
+        while not ready.wait(0.05):
+            if fut.done():  # the loop is gone or the task failed
+                fut.result()
+                raise RuntimeError("upload lock was not acquired")
+        yield
+    finally:
+        fut.cancel()
+
+
+async def _in_thread(fn: Callable[..., Any], cancel: threading.Event, *args: Any, **kw: Any) -> Any:
+    """Run `fn` in a thread. On cancellation, ask it to stop and wait for it before re-raising,
+    so the caller can close the connection the thread was using."""
+    task = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kw))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        cancel.set()
+        with contextlib.suppress(BaseException):  # only the cancellation matters now
+            await task
+        raise
+
+
+async def run_forever(app_state: Any, interval_s: float = SWEEP_INTERVAL_S) -> None:
+    """Sweep every `interval_s` and snapshot once per UTC day after 03:00; never raises, except
+    for cancellation, on which it stops promptly and closes its own connection."""
+    settings = app_state.settings
+    stop = threading.Event()
+    loop = asyncio.get_running_loop()
+    conn = await asyncio.to_thread(db.connect, settings.data_dir / "drop.db")
+    events = EventLog(conn, getattr(app_state, "broker", None))
+    guard: UploadGuard = lambda upload_id: _upload_guard(loop, upload_id)
+    snapshot_day = ""
+    today_db = settings.data_dir / "snapshots" / now_utc().strftime("%Y-%m-%d") / "drop.db"
+    if today_db.exists():  # restarted after today's snapshot: do not repeat it
+        snapshot_day = now_utc().strftime("%Y-%m-%d")
+    try:
+        await asyncio.sleep(FIRST_SWEEP_DELAY_S)
+        while True:
+            now = now_utc()
+            try:
+                result = await _in_thread(
+                    sweep, stop, conn, app_state.blobs, events, now,
+                    upload_guard=guard, stop=stop,
+                )
+                app_state.last_sweep_at = to_iso(now)
+                log.info("sweep done: %s", result)
+            except Exception:
+                log.exception("sweep failed")
+            today = now.strftime("%Y-%m-%d")
+            if now.hour >= SNAPSHOT_AFTER_HOUR and snapshot_day != today:
+                try:
+                    await _in_thread(snapshot, stop, conn, settings.data_dir, now)
+                    snapshot_day = today
+                except Exception:
+                    log.exception("snapshot failed")
+            await asyncio.sleep(interval_s)
+    finally:
+        stop.set()
+        conn.close()

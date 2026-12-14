@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 import sqlite3
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -5,9 +7,10 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from starlette.responses import JSONResponse
 from starlette.types import ASGIApp
 
-from drop.server import db, devices, downloads, routes_items, uploads
+from drop.server import db, devices, downloads, routes_items, sweeper, uploads
 from drop.server.access import (
     AccessVerifier,
     Identity,
@@ -75,7 +78,18 @@ def build_web_app(
             db.migrate(conn)
         finally:
             conn.close()
-        yield
+        sweep_task = None
+        if settings.env != "test":
+            sweep_task = asyncio.create_task(
+                sweeper.run_forever(app.state, interval_s=sweeper.SWEEP_INTERVAL_S)
+            )
+        try:
+            yield
+        finally:
+            if sweep_task is not None:
+                sweep_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await sweep_task
 
     app = _DropApp(
         title="Drop", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
@@ -99,6 +113,35 @@ def build_web_app(
     @app.get("/healthz")
     def healthz() -> dict[str, bool]:
         return {"ok": True}
+
+    @app.get("/readyz")
+    def readyz(request: Request) -> JSONResponse:
+        # Not under /api and not owner-checked, like /healthz: it only says whether the server
+        # can take writes and has room, and names no item.
+        body: dict[str, Any] = {
+            "ok": False,
+            "used_bytes": None,
+            "quota_bytes": settings.quota_bytes,
+            "last_sweep_at": getattr(request.app.state, "last_sweep_at", None),
+        }
+        try:
+            conn = db.connect(settings.data_dir / "drop.db")
+            try:
+                # A real write, rolled back: a read-only or locked database fails here.
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    conn.execute(
+                        "INSERT INTO schema_version (version, applied_at) VALUES (-1, '')"
+                    )
+                finally:
+                    conn.execute("ROLLBACK")
+                body["used_bytes"] = uploads.used_bytes(conn)
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError):
+            return JSONResponse(body, status_code=503)
+        body["ok"] = body["used_bytes"] < settings.quota_bytes
+        return JSONResponse(body, status_code=200 if body["ok"] else 503)
 
     app.include_router(api)
     mount_web(app, settings.web_dist)

@@ -230,7 +230,7 @@ def _walk(routes, prefix=""):
 
 def test_every_route_but_exempt_ones_requires_owner(access_settings, access_keys, tmp_path):
     # Walks app.routes (including routes hidden from the OpenAPI schema and mounts) and checks
-    # that each /api/ route answers 401 without a token. Exempt by name: /healthz and the static
+    # that each /api/ route answers 401 without a token. Exempt by name: /healthz, /readyz and the static
     # catch-all. Any other route outside /api/ fails the test rather than being skipped.
     import re
     from dataclasses import replace
@@ -240,7 +240,7 @@ def test_every_route_but_exempt_ones_requires_owner(access_settings, access_keys
     from drop.server.app_web import build_web_app
     from drop.server.static import STATIC_ROUTE_PATH
 
-    exempt = {"/healthz", STATIC_ROUTE_PATH}
+    exempt = {"/healthz", "/readyz", STATIC_ROUTE_PATH}
     dist = tmp_path / "dist"
     dist.mkdir()
     (dist / "index.html").write_text("<!doctype html>")
