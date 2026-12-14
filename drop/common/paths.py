@@ -23,6 +23,10 @@ def _is_control(ch: str) -> bool:
 
 
 def normalize_rel_path(raw: str) -> str:
+    try:
+        raw.encode("utf-8")
+    except UnicodeEncodeError:
+        raise PathError("control_char") from None
     path = unicodedata.normalize("NFC", raw)
     if not path:
         raise PathError("empty")
@@ -73,7 +77,7 @@ def _truncate(filename: str) -> str:
 
 
 def content_disposition(filename: str, inline: bool) -> str:
-    name = _truncate(filename)
+    name = _truncate(filename.encode("utf-8", "replace").decode("utf-8"))
     fallback = "".join(
         "_" if (ord(c) > 126 or _is_control(c) or c in '"\\') else c for c in name
     )

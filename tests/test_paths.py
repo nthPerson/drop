@@ -40,3 +40,35 @@ def test_content_disposition_hostile():
 def test_content_disposition_long():
     v = content_disposition("a" * 300 + ".pdf", inline=True)
     assert v.startswith("inline; ") and ".pdf" in v and len(v) < 700
+
+
+def test_lone_surrogate():
+    with pytest.raises(PathError) as e:
+        normalize_rel_path("a\ud800b")
+    assert e.value.code == "control_char"
+    v = content_disposition("a\ud800b.txt", False)
+    assert isinstance(v, str) and v.endswith(".txt")
+
+
+@pytest.mark.parametrize("raw", ["a/./b", "."])
+def test_dot_segment_is_dotdot(raw):
+    with pytest.raises(PathError) as e:
+        normalize_rel_path(raw)
+    assert e.value.code == "dotdot"
+
+
+def test_manifest_prefix_is_whole_segment():
+    assert validate_manifest(["a", "ab/c.txt"]) == ["a", "ab/c.txt"]
+
+
+def test_drive_letter_only_exact():
+    with pytest.raises(PathError) as e:
+        normalize_rel_path("C:/x")
+    assert e.value.code == "drive_letter"
+    assert normalize_rel_path("C:foo/bar") == "C:foo/bar"
+
+
+def test_manifest_too_many():
+    with pytest.raises(PathError) as e:
+        validate_manifest([f"f{i}" for i in range(10_001)])
+    assert e.value.code == "too_many"
