@@ -1,4 +1,4 @@
-import { entriesFromDataTransfer, entriesFromFileList, kindFor, type PendingEntry } from "./folder";
+import { entriesFromDataTransfer, entriesFromFileList, groupSelection, kindFor, type PendingEntry } from "./folder";
 
 const e = (path: string): PendingEntry => ({ path, file: new File(["x"], path.split("/").pop() as string) });
 
@@ -20,6 +20,49 @@ test("kindFor", () => {
 });
 test("entriesFromFileList keeps relative paths", () => {
   expect(entriesFromFileList(fileList([["proj/src/a.ts", "x"]]))[0].path).toBe("proj/src/a.ts");
+});
+
+describe("groupSelection splits a selection into items the server accepts", () => {
+  const paths = (groups: ReturnType<typeof groupSelection>) =>
+    groups.map((g) => ({ kind: g.kind, entries: g.entries.map((x) => x.path), emptyDirs: g.emptyDirs }));
+
+  test("one folder", () => {
+    expect(paths(groupSelection([e("p/a.txt"), e("p/s/b.txt")], ["p/logs"]))).toEqual([
+      { kind: "dir", entries: ["p/a.txt", "p/s/b.txt"], emptyDirs: ["p/logs"] },
+    ]);
+  });
+  test("two folders", () => {
+    expect(paths(groupSelection([e("p/a.txt"), e("q/b.txt"), e("p/c.txt")], ["q/empty"]))).toEqual([
+      { kind: "dir", entries: ["p/a.txt", "p/c.txt"], emptyDirs: [] },
+      { kind: "dir", entries: ["q/b.txt"], emptyDirs: ["q/empty"] },
+    ]);
+  });
+  test("a folder plus loose files", () => {
+    expect(paths(groupSelection([e("x.txt"), e("p/a.txt"), e("y.txt")], []))).toEqual([
+      { kind: "dir", entries: ["p/a.txt"], emptyDirs: [] },
+      { kind: "files", entries: ["x.txt", "y.txt"], emptyDirs: [] },
+    ]);
+  });
+  test("a single loose file", () => {
+    expect(paths(groupSelection([e("a.txt")], []))).toEqual([{ kind: "file", entries: ["a.txt"], emptyDirs: [] }]);
+  });
+  test("several loose files", () => {
+    expect(paths(groupSelection([e("a.txt"), e("b.txt"), e("c.txt")], []))).toEqual([
+      { kind: "files", entries: ["a.txt", "b.txt", "c.txt"], emptyDirs: [] },
+    ]);
+  });
+  test("an empty folder alone", () => {
+    expect(paths(groupSelection([], ["empty"]))).toEqual([{ kind: "dir", entries: [], emptyDirs: ["empty"] }]);
+  });
+  test("a loose file plus an empty folder", () => {
+    expect(paths(groupSelection([e("a.txt")], ["empty"]))).toEqual([
+      { kind: "dir", entries: [], emptyDirs: ["empty"] },
+      { kind: "file", entries: ["a.txt"], emptyDirs: [] },
+    ]);
+  });
+  test("nothing selected", () => {
+    expect(groupSelection([], [])).toEqual([]);
+  });
 });
 
 test("entriesFromFileList falls back to the file name", () => {

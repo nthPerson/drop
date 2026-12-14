@@ -2,9 +2,12 @@ import { useEffect, useEffectEvent, useRef, useState, type ChangeEvent, type Key
 import { api, SignedOutError } from "../api/client";
 import { ApiError, type Item, type ServerLimits } from "../api/types";
 import { sendEntries } from "../api/uploader";
-import { entriesFromDataTransfer, entriesFromFileList, kindFor, type PendingEntry } from "../lib/folder";
+import { entriesFromDataTransfer, entriesFromFileList, groupSelection, type PendingEntry, type SelectionGroup } from "../lib/folder";
 import { formatBytes } from "../lib/format";
 import { PendingCard } from "./PendingCard";
+
+/** At most about ten progress updates a second, however many chunks and files report. */
+const PROGRESS_INTERVAL_MS = 100;
 
 interface Props {
   limits: ServerLimits;
@@ -27,8 +30,7 @@ function describe(e: unknown): string {
   return e instanceof ApiError ? e.message : "Can't reach the Drop server.";
 }
 
-function pendingName(entries: PendingEntry[], emptyDirs: string[]): string {
-  const kind = kindFor(entries, emptyDirs);
+function pendingName({ kind, entries, emptyDirs }: SelectionGroup): string {
   if (kind === "file") return entries[0].file.name;
   if (kind === "files") return `${entries.length} files`;
   return (entries[0]?.path ?? emptyDirs[0]).split("/")[0];
@@ -57,32 +59,51 @@ export function Composer({ limits, signedOut, onSent }: Props) {
   const update = (key: number, patch: Partial<Pending>) =>
     setPending((list) => list.map((x) => (x.key === key ? { ...x, ...patch } : x)));
 
+  /** Sends a selection as one item per top-level folder plus one for the loose files. */
   function start(entries: PendingEntry[], emptyDirs: string[]) {
-    if (entries.length === 0 && emptyDirs.length === 0) return;
-    const total = entries.reduce((sum, x) => sum + x.file.size, 0);
-    if (total > limits.max_item_bytes) {
-      setError(`That's over the ${formatBytes(limits.max_item_bytes)} limit.`);
-      return;
-    }
-    setError(null);
+    const groups = groupSelection(entries, emptyDirs);
+    if (groups.length === 0) return;
+    const tooBig = groups.filter((g) => g.entries.reduce((sum, x) => sum + x.file.size, 0) > limits.max_item_bytes);
+    setError(tooBig.length > 0 ? `That's over the ${formatBytes(limits.max_item_bytes)} limit.` : null);
+    for (const group of groups) if (!tooBig.includes(group)) send(group);
+  }
+
+  function send(group: SelectionGroup) {
+    const total = group.entries.reduce((sum, x) => sum + x.file.size, 0);
     const key = nextKey.current++;
     const controller = new AbortController();
-    setPending((list) => [...list, { key, name: pendingName(entries, emptyDirs), total, sent: 0, error: null, controller }]);
-    sendEntries(entries, kindFor(entries, emptyDirs), {
+    setPending((list) => [...list, { key, name: pendingName(group), total, sent: 0, error: null, controller }]);
+
+    let latest = 0;
+    let lastShown = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const showProgress = () => {
+      timer = undefined;
+      lastShown = Date.now();
+      update(key, { sent: latest });
+    };
+    const onProgress = (sent: number) => {
+      latest = sent;
+      if (timer === undefined) timer = setTimeout(showProgress, Math.max(0, lastShown + PROGRESS_INTERVAL_MS - Date.now()));
+    };
+
+    sendEntries(group.entries, group.kind, {
       chunkBytes: limits.chunk_bytes,
       signal: controller.signal,
-      emptyDirs,
-      onProgress: (sent) => update(key, { sent }),
-    }).then(
-      (item) => {
-        setPending((list) => list.filter((x) => x.key !== key));
-        onSent(item);
-      },
-      (e: unknown) => {
-        // A cancelled upload is already gone from the list and reports nothing.
-        if (!controller.signal.aborted) update(key, { error: describe(e) });
-      },
-    );
+      emptyDirs: group.emptyDirs,
+      onProgress,
+    })
+      .then(
+        (item) => {
+          setPending((list) => list.filter((x) => x.key !== key));
+          onSent(item);
+        },
+        (e: unknown) => {
+          // A cancelled upload is already gone from the list and reports nothing.
+          if (!controller.signal.aborted) update(key, { error: describe(e) });
+        },
+      )
+      .finally(() => clearTimeout(timer));
   }
 
   function cancel(key: number) {
@@ -107,7 +128,8 @@ export function Composer({ limits, signedOut, onSent }: Props) {
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+    // Safari commits an input-method composition with an Enter whose `isComposing` is false.
+    if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     e.preventDefault();
     void sendText();
   };

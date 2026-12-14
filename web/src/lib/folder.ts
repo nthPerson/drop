@@ -55,8 +55,46 @@ export async function entriesFromDataTransfer(
   return out;
 }
 
-/** One loose file, several loose files, or a folder (any path with a `/`, or an empty folder). */
+/**
+ * The kind of one group from `groupSelection`: one loose file, several loose files, or a folder
+ * (any path with a `/`, or an empty folder).
+ */
 export function kindFor(entries: PendingEntry[], emptyDirs: string[]): "file" | "files" | "dir" {
   if (emptyDirs.length > 0 || entries.some((x) => x.path.includes("/"))) return "dir";
   return entries.length === 1 ? "file" : "files";
+}
+
+export interface SelectionGroup {
+  kind: "file" | "files" | "dir";
+  entries: PendingEntry[];
+  emptyDirs: string[];
+}
+
+/**
+ * Splits a selection into items the server accepts: a `dir` item must hold exactly one top-level
+ * folder, and `file`/`files` items only loose files. Gives one `dir` group per top-level folder
+ * (in order of first appearance, with its own entries and empty folders), then the loose
+ * top-level files together as one `file` or `files` group.
+ */
+export function groupSelection(entries: PendingEntry[], emptyDirs: string[]): SelectionGroup[] {
+  const folders = new Map<string, { entries: PendingEntry[]; emptyDirs: string[] }>();
+  const folder = (path: string) => {
+    const top = path.split("/")[0];
+    let group = folders.get(top);
+    if (!group) {
+      group = { entries: [], emptyDirs: [] };
+      folders.set(top, group);
+    }
+    return group;
+  };
+  const loose: PendingEntry[] = [];
+  for (const entry of entries) {
+    if (entry.path.includes("/")) folder(entry.path).entries.push(entry);
+    else loose.push(entry);
+  }
+  for (const dir of emptyDirs) folder(dir).emptyDirs.push(dir);
+
+  const groups = [...folders.values()];
+  if (loose.length > 0) groups.push({ entries: loose, emptyDirs: [] });
+  return groups.map((g) => ({ kind: kindFor(g.entries, g.emptyDirs), ...g }));
 }
