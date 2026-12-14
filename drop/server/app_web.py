@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from starlette.types import ASGIApp
 
-from drop.server import db, devices, uploads
+from drop.server import db, devices, routes_items, uploads
 from drop.server.access import (
     AccessVerifier,
     Identity,
@@ -18,6 +18,7 @@ from drop.server.access import (
 from drop.server.blobs import BlobStore
 from drop.server.config import Settings
 from drop.server.errors import ApiError, api_error_response, validation_error_response
+from drop.server.events import Broker
 from drop.server.guards import MutationGuard, ResponseHeaders, internal_error_response
 from drop.server.static import mount_web
 
@@ -26,6 +27,7 @@ from drop.server.static import mount_web
 api = APIRouter(prefix="/api/v1", dependencies=[Depends(require_owner)])
 api.include_router(devices.router)
 api.include_router(uploads.router)
+api.include_router(routes_items.router)
 
 
 @api.get("/me")
@@ -79,6 +81,7 @@ def build_web_app(
     )
     app.state.settings = settings
     app.state.blobs = BlobStore(settings.data_dir / "blobs")
+    app.state.broker = Broker()
     if settings.auth_mode == "access":
         app.state.access_verifier = AccessVerifier(
             settings.access_team_domain,

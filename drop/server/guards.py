@@ -93,7 +93,9 @@ class ResponseHeaders:
                 message.setdefault("headers", [])
                 headers = MutableHeaders(scope=message)
                 if is_api:
-                    headers["Cache-Control"] = "private, no-store"
+                    # An event stream is never stored either; SSE wants `no-cache` (Task 6).
+                    stream = _media_type(headers.get("content-type", "")) == "text/event-stream"
+                    headers["Cache-Control"] = "no-cache" if stream else "private, no-store"
                 else:
                     headers["Content-Security-Policy"] = CSP
                     headers["X-Content-Type-Options"] = "nosniff"
