@@ -86,31 +86,130 @@ def test_blob_kept_while_soft_deleted_item_or_thumbnail_references_it(conn, blob
     assert blobs.exists(full) and blobs.exists(thumb)
 
 
-def test_orphan_file_without_row_removed_only_when_old(conn, blobs, events):
-    old = hashlib.sha256(b"o").hexdigest()
-    young = hashlib.sha256(b"y").hexdigest()
-    for h, age in ((old, timedelta(hours=3)), (young, timedelta(minutes=5))):
-        blobs.path(h).parent.mkdir(parents=True, exist_ok=True)
-        blobs.path(h).write_bytes(b"x")
-        ts = (NOW - age).timestamp()
-        os.utime(blobs.path(h), (ts, ts))
+def orphan_file(blobs, data, age):
+    """A blob file with no `blobs` row, its mtime `age` ago."""
+    h = hashlib.sha256(data).hexdigest()
+    blobs.path(h).parent.mkdir(parents=True, exist_ok=True)
+    blobs.path(h).write_bytes(data)
+    ts = (NOW - age).timestamp()
+    os.utime(blobs.path(h), (ts, ts))
+    return h
+
+
+def quarantine_day(blobs, now=NOW):
+    return blobs.root.parent / "quarantine" / now.strftime("%Y-%m-%d")
+
+
+def test_orphan_file_without_row_quarantined_only_when_old(conn, blobs, events):
+    old = orphan_file(blobs, b"o", timedelta(hours=3))
+    young = orphan_file(blobs, b"y", timedelta(minutes=5))
     stray = blobs.root / "tmp" / "keep"
     stray.parent.mkdir(parents=True, exist_ok=True)
     stray.write_bytes(b"x")
     os.utime(stray, (0, 0))
-    assert sweep(conn, blobs, events, NOW)["blobs_deleted"] == 1
+    r = sweep(conn, blobs, events, NOW)
+    assert r["blobs_deleted"] == 0 and r["blobs_quarantined"] == 1
+    assert r["orphan_pass_skipped"] is False
     assert not blobs.exists(old) and blobs.exists(young) and stray.exists()
+    assert (quarantine_day(blobs) / old).read_bytes() == b"o"
+    assert sorted(p.name for p in quarantine_day(blobs).iterdir()) == [old]
 
 
-def test_blob_unlink_failure_is_logged_and_orphan_pass_retries(conn, blobs, events, monkeypatch):
+def test_blob_unlink_failure_is_logged_and_orphan_pass_quarantines(conn, blobs, events,
+                                                                    monkeypatch):
     old = put_blob(blobs, conn, b"old", created=NOW - timedelta(hours=2))
-    real = sweeper._unlink
     monkeypatch.setattr(sweeper, "_unlink", lambda p: False)
-    assert sweep(conn, blobs, events, NOW)["blobs_deleted"] == 1  # row gone, file left
-    assert blobs.exists(old)
-    monkeypatch.setattr(sweeper, "_unlink", real)
-    assert sweep(conn, blobs, events, NOW)["blobs_deleted"] == 1
+    r = sweep(conn, blobs, events, NOW)
+    # The row went and the unlink failed; the orphan pass of the same sweep moves the file.
+    assert r["blobs_deleted"] == 1 and r["blobs_quarantined"] == 1
     assert not blobs.exists(old)
+    assert (quarantine_day(blobs) / old).read_bytes() == b"old"
+
+
+def test_quarantine_name_collision_keeps_both(conn, blobs, events):
+    h = orphan_file(blobs, b"again", timedelta(hours=2))
+    day = quarantine_day(blobs)
+    day.mkdir(parents=True)
+    (day / h).write_bytes(b"earlier")
+    (day / f"{h}.1").write_bytes(b"earlier too")
+    assert sweep(conn, blobs, events, NOW)["blobs_quarantined"] == 1
+    assert (day / h).read_bytes() == b"earlier"
+    assert (day / f"{h}.1").read_bytes() == b"earlier too"
+    assert (day / f"{h}.2").read_bytes() == b"again"
+    assert not blobs.exists(h)
+
+
+def test_quarantine_directory_is_made_durable(conn, blobs, events, monkeypatch):
+    from drop.server import blobs as blobs_mod
+
+    synced = []
+    real = blobs_mod._fsync_dir
+    monkeypatch.setattr(blobs_mod, "_fsync_dir", lambda p: (synced.append(p), real(p)))
+    orphan_file(blobs, b"durable", timedelta(hours=2))
+    sweep(conn, blobs, events, NOW)
+    day = quarantine_day(blobs)
+    assert {day.parent.parent, day.parent, day} <= set(synced)
+
+
+@pytest.mark.parametrize("orphans, kept, skipped", [
+    (21, 0, True),    # more than 20, and more than 25 % of the files: the disk and db disagree
+    (21, 79, False),  # 21 %: not a mass orphaning
+    (20, 0, False),   # not more than 20
+])
+def test_mass_orphan_guard(conn, blobs, events, caplog, orphans, kept, skipped):
+    files = [orphan_file(blobs, f"orphan {i}".encode(), timedelta(hours=2)) for i in range(orphans)]
+    for i in range(kept):
+        put_blob(blobs, conn, f"kept {i}".encode(), created=NOW)
+    caplog.set_level("ERROR", logger="drop.sweeper")
+    r = sweep(conn, blobs, events, NOW)
+    assert r["orphan_pass_skipped"] is skipped
+    if skipped:
+        assert r["blobs_quarantined"] == 0
+        assert all(blobs.exists(h) for h in files)
+        assert not quarantine_day(blobs).exists()
+        (record,) = [x for x in caplog.records if x.name == "drop.sweeper"]
+        assert record.levelname == "ERROR"
+        assert record.getMessage() == (
+            f"orphan pass skipped: {orphans} of {orphans} blob files have no database row"
+        )
+    else:
+        assert r["blobs_quarantined"] == orphans
+        assert not any(blobs.exists(h) for h in files)
+
+
+def test_old_quarantine_days_are_purged_by_name(conn, blobs, events, tmp_path):
+    root = blobs.root.parent / "quarantine"
+    days = {n: (NOW - timedelta(days=n)).strftime("%Y-%m-%d") for n in (13, 14, 15, 40)}
+    for name in days.values():
+        (root / name).mkdir(parents=True)
+        (root / name / "f").write_bytes(b"x")
+        os.utime(root / name, (0, 0))  # an old mtime does not count; the name does
+    outside = tmp_path / "precious"
+    outside.mkdir()
+    (outside / "f").write_bytes(b"keep")
+    old_link = (NOW - timedelta(days=30)).strftime("%Y-%m-%d")
+    (root / old_link).symlink_to(outside, target_is_directory=True)
+    (root / "notes").mkdir()
+    (root / "2020-1-1").mkdir()
+    (root / "2020-01-01.bak").mkdir()
+    (root / "2020-01-02").write_bytes(b"a file, not a directory")
+    r = sweep(conn, blobs, events, NOW)
+    assert r["quarantine_purged"] == 2
+    names = {p.name for p in root.iterdir()}
+    assert days[13] in names and days[14] in names
+    assert days[15] not in names and days[40] not in names
+    assert {old_link, "notes", "2020-1-1", "2020-01-01.bak", "2020-01-02"} <= names
+    assert (outside / "f").read_bytes() == b"keep"
+
+
+def test_symlinked_quarantine_root_is_not_purged(conn, blobs, events, tmp_path):
+    outside = tmp_path / "elsewhere"
+    old = outside / (NOW - timedelta(days=30)).strftime("%Y-%m-%d")
+    old.mkdir(parents=True)
+    blobs.root.parent.mkdir(parents=True, exist_ok=True)
+    (blobs.root.parent / "quarantine").symlink_to(outside, target_is_directory=True)
+    assert sweep(conn, blobs, events, NOW)["quarantine_purged"] == 0
+    assert old.is_dir()
 
 
 def test_stale_upload_removed(conn, blobs, events):
@@ -125,7 +224,7 @@ def test_stale_upload_removed(conn, blobs, events):
     assert not blobs.tmp_path(uid).exists()
 
 
-def test_orphan_temp_files_removed_only_when_old_and_rowless(conn, blobs, events):
+def test_orphan_temp_files_quarantined_only_when_old_and_rowless(conn, blobs, events):
     tmp = blobs.root / "tmp"
     tmp.mkdir(parents=True, exist_ok=True)
     old, fresh, with_row = new_id(), new_id(), new_id()
@@ -142,8 +241,10 @@ def test_orphan_temp_files_removed_only_when_old_and_rowless(conn, blobs, events
     os.utime(outside, (0, 0))
     link = new_id()
     (tmp / link).symlink_to(outside)
-    assert sweep(conn, blobs, events, NOW)["uploads_deleted"] == 1
+    r = sweep(conn, blobs, events, NOW)
+    assert r["uploads_deleted"] == 0 and r["uploads_quarantined"] == 1
     assert not (tmp / old).exists()
+    assert (quarantine_day(blobs) / f"tmp-{old}").read_bytes() == b"x"
     assert (tmp / fresh).exists() and (tmp / with_row).exists()
     assert (tmp / "not-an-id").exists() and (tmp / link).is_symlink() and outside.exists()
 

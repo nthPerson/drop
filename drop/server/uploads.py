@@ -37,7 +37,11 @@ _HASH_BLOCK = 1 << 20
 
 
 def used_bytes(conn: sqlite3.Connection) -> int:
-    """Bytes on disk: stored blobs plus what pending uploads have received so far."""
+    """Bytes on disk: stored blobs plus what pending uploads have received so far.
+
+    Files in `<data_dir>/quarantine` (orphans the sweeper set aside) are not counted: they have no
+    row, and they go when their dated directory is purged after 14 days.
+    """
     return conn.execute(
         "SELECT (SELECT COALESCE(SUM(size), 0) FROM blobs)"
         " + (SELECT COALESCE(SUM(received), 0) FROM uploads)"
