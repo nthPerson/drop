@@ -1,0 +1,107 @@
+import { ApiError, type ApiErrorDetail } from "./types";
+
+export const API_PREFIX = "/api/v1";
+export const DEVICE_KEY = "drop.device";
+const SIGN_IN_POLL_MS = 3000;
+
+/** The Access session is gone: a 401, a 403 `signed_out`, or a redirect to the login page. */
+export class SignedOutError extends Error {
+  constructor() {
+    super("Signed out");
+    this.name = "SignedOutError";
+  }
+}
+
+/** Like `RequestInit`, but a plain object `body` is sent as JSON. */
+export type ApiInit = Omit<RequestInit, "body"> & { body?: BodyInit | object | null };
+
+type SignedOutListener = () => void;
+const signedOutListeners = new Set<SignedOutListener>();
+
+export function onSignedOut(cb: SignedOutListener): () => void {
+  signedOutListeners.add(cb);
+  return () => {
+    signedOutListeners.delete(cb);
+  };
+}
+
+function signedOut(): SignedOutError {
+  for (const cb of signedOutListeners) cb();
+  return new SignedOutError();
+}
+
+function isRawBody(body: unknown): body is BodyInit {
+  return (
+    typeof body === "string" ||
+    body instanceof Blob ||
+    body instanceof ArrayBuffer ||
+    ArrayBuffer.isView(body) ||
+    body instanceof FormData ||
+    body instanceof URLSearchParams ||
+    body instanceof ReadableStream
+  );
+}
+
+async function readJson(res: Response): Promise<unknown> {
+  const text = await res.text();
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function errorDetail(status: number, body: unknown): ApiErrorDetail {
+  const err = (body as { error?: Partial<ApiErrorDetail> } | undefined)?.error;
+  if (err && typeof err.code === "string") {
+    return { ...err, code: err.code, message: typeof err.message === "string" ? err.message : "" };
+  }
+  return { code: `http_${status}`, message: `Request failed with status ${status}.` };
+}
+
+export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set("X-Requested-With", "XMLHttpRequest");
+  const device = localStorage.getItem(DEVICE_KEY);
+  if (device) headers.set("X-Drop-Device", device);
+
+  let body: BodyInit | null | undefined;
+  if (init.body == null || isRawBody(init.body)) {
+    body = init.body;
+  } else {
+    body = JSON.stringify(init.body);
+    headers.set("Content-Type", "application/json");
+  }
+
+  const res = await fetch(API_PREFIX + path, { ...init, body, headers, redirect: "manual" });
+
+  if (res.type === "opaqueredirect" || res.status === 401) throw signedOut();
+  if (res.ok) return (await readJson(res)) as T;
+
+  const detail = errorDetail(res.status, await readJson(res));
+  if (res.status === 403 && detail.code === "signed_out") throw signedOut();
+  throw new ApiError(res.status, detail);
+}
+
+let signInWait: Promise<void> | null = null;
+
+/** Polls `GET /me` every 3 seconds; resolves on the first success. Concurrent callers share one poll. */
+export function waitForSignIn(): Promise<void> {
+  if (!signInWait) {
+    signInWait = (async () => {
+      for (;;) {
+        await new Promise((r) => setTimeout(r, SIGN_IN_POLL_MS));
+        try {
+          await api("/me");
+          return;
+        } catch {
+          // Still signed out, or the network is down: keep polling.
+        }
+      }
+    })().finally(() => {
+      signInWait = null;
+    });
+  }
+  return signInWait;
+}
