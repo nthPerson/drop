@@ -87,6 +87,16 @@ interface FakeOptions {
   statusOnPut?: { n: number; status: number };
   /** `POST /uploads` answers with this error status. */
   createStatus?: number;
+  /** ...and this error code (default `quota_exceeded`). */
+  createCode?: string;
+  /** These PUTs (1-based) find the upload gone, as after the 24-hour sweep: 404. */
+  goneOnPuts?: number[];
+  /** A status `GET` finds the upload gone: 404. */
+  goneOnStatus?: boolean;
+  /** The first n `/blobs/check` calls report every hash present; later ones only what is stored. */
+  presentUpTo?: number;
+  /** The first n `POST /items` answer 422 `unknown_blob`. */
+  unknownBlobOnItems?: number;
   /** The first finish stores the blob and removes the upload, then its response is lost. */
   dropFinishResponse?: boolean;
 }
@@ -100,6 +110,8 @@ function fakeServer(opts: FakeOptions = {}) {
   let size = 0;
   let putCount = 0;
   let finishCount = 0;
+  let checkCount = 0;
+  let itemPosts = 0;
   let uploadExists = false;
   let signedOut = false;
   const blobs = new Set<string>();
@@ -116,6 +128,9 @@ function fakeServer(opts: FakeOptions = {}) {
     creates: 0,
     deletes: 0,
     items: [] as unknown[],
+    /** The hashes asked about in each `/blobs/check`. */
+    checks: [] as string[][],
+    itemPosts: 0,
     signIn() {
       signedOut = false;
     },
@@ -155,16 +170,22 @@ function fakeServer(opts: FakeOptions = {}) {
 
       if (path === "/blobs/check" && method === "POST") {
         const { sha256 } = JSON.parse(init.body as string) as { sha256: string[] };
-        return json(200, { present: sha256.filter((h) => opts.present || blobs.has(h)) });
+        s.checks.push(sha256);
+        const all = opts.present || ++checkCount <= (opts.presentUpTo ?? 0);
+        return json(200, { present: sha256.filter((h) => all || blobs.has(h)) });
       }
       if (path === "/uploads" && method === "POST") {
         s.creates += 1;
-        if (opts.createStatus) return error(opts.createStatus, "quota_exceeded");
+        if (opts.createStatus) return error(opts.createStatus, opts.createCode ?? "quota_exceeded");
         size = (JSON.parse(init.body as string) as { size: number }).size;
         uploadExists = true;
+        stored = new Uint8Array(0); // a new upload starts empty
+        s.received = 0;
         return json(201, { id: "U1", chunk_bytes: 8, received: 0 });
       }
       if (path === "/items" && method === "POST") {
+        s.itemPosts += 1;
+        if (++itemPosts <= (opts.unknownBlobOnItems ?? 0)) return error(422, "unknown_blob");
         s.items.push(JSON.parse(init.body as string));
         return json(201, { id: "I1" });
       }
@@ -172,6 +193,10 @@ function fakeServer(opts: FakeOptions = {}) {
       if (!uploadExists) return error(404, "not_found");
 
       if (path === "/uploads/U1" && method === "GET") {
+        if (opts.goneOnStatus) {
+          uploadExists = false;
+          return error(404, "not_found");
+        }
         return json(200, { id: "U1", size, received: s.received });
       }
       if (path === "/uploads/U1" && method === "DELETE") {
@@ -184,6 +209,10 @@ function fakeServer(opts: FakeOptions = {}) {
         const offset = Number(u.searchParams.get("offset"));
         const bytes = new Uint8Array(await (init.body as Blob).arrayBuffer());
         s.puts.push({ offset, length: bytes.length, at: Date.now() });
+        if (opts.goneOnPuts?.includes(putCount)) {
+          uploadExists = false;
+          return error(404, "not_found");
+        }
         if (putCount === opts.signOutOnPut) {
           signedOut = true;
           return new Response(null, { status: 401 });
@@ -426,4 +455,69 @@ test("a failed file stops its sibling's upload and releases the sibling's reserv
   expect((error as ApiError).status).toBe(507);
   await vi.waitFor(() => expect(deletes).toEqual(["UB"]));
   expect(siblingAborted).toBe(true);
+});
+
+// ---- final review: lost blobs and lost uploads (F2, F3) ------------------------------------
+
+test("a 404 on a chunk PUT restarts that file once from a new upload", async () => {
+  const s = fakeServer({ goneOnPuts: [2] });
+  const data = new Uint8Array(20).fill(3);
+  const r = await uploadBlob(new Blob([data]), { chunkBytes: 8 });
+  expect(r.sha256).toBe(await sha256Hex(data));
+  expect(s.creates).toBe(2);
+  expect(s.puts.map((p) => p.offset)).toEqual([0, 8, 0, 8, 16]);
+  expect(s.finished).toBe(true);
+});
+
+test("a second 404 for the same file fails it", async () => {
+  const s = fakeServer({ goneOnPuts: [2, 4] });
+  const error = await uploadBlob(new Blob([new Uint8Array(20)]), { chunkBytes: 8 }).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(ApiError);
+  expect((error as ApiError).status).toBe(404);
+  expect(s.creates).toBe(2);
+});
+
+test("a 404 on the status GET restarts the file from a new upload", async () => {
+  fakeTimers();
+  const s = fakeServer({ dropResponseOnPut: 1, goneOnStatus: true });
+  const { error } = await settle(uploadBlob(new Blob([new Uint8Array(20)]), { chunkBytes: 8 }));
+  expect(error).toBeUndefined();
+  expect(s.creates).toBe(2);
+  expect(s.finished).toBe(true);
+});
+
+test("POST /uploads refused with too_many_uploads is not retried", async () => {
+  const s = fakeServer({ createStatus: 429, createCode: "too_many_uploads" });
+  const error = await uploadBlob(new Blob([new Uint8Array(20)]), { chunkBytes: 8 }).catch((e: unknown) => e);
+  expect(error).toMatchObject({ status: 429, code: "too_many_uploads" });
+  expect(s.creates).toBe(1);
+});
+
+test("before posting, every hash is checked once and a blob lost meanwhile is sent again", async () => {
+  // Both files were stored when first checked, and lost (swept) before the final check.
+  const s = fakeServer({ presentUpTo: 2 });
+  const item = await sendEntries([entry("a.txt", "aaa"), entry("b.txt", "bbbbb")], "files", { chunkBytes: 8 });
+  expect(item).toEqual({ id: "I1" });
+  const [a, b] = [await sha256Hex(new TextEncoder().encode("aaa")), await sha256Hex(new TextEncoder().encode("bbbbb"))];
+  expect(s.checks.at(-1)?.slice().sort()).toEqual([a, b].sort());
+  expect(s.checks).toHaveLength(3); // the re-uploads skip the check
+  expect(s.creates).toBe(2);
+  expect(s.finished).toBe(true);
+  expect(s.itemPosts).toBe(1);
+});
+
+test("unknown_blob from POST /items sends every file again once, then posts again", async () => {
+  const s = fakeServer({ unknownBlobOnItems: 1 });
+  const item = await sendEntries([entry("a.txt", "aaa")], "file", { chunkBytes: 8 });
+  expect(item).toEqual({ id: "I1" });
+  expect(s.itemPosts).toBe(2);
+  expect(s.creates).toBe(2); // uploaded again although the server reports it present
+  expect(s.checks).toHaveLength(2);
+});
+
+test("a second unknown_blob fails the send", async () => {
+  const s = fakeServer({ unknownBlobOnItems: 2 });
+  const error = await sendEntries([entry("a.txt", "aaa")], "file", { chunkBytes: 8 }).catch((e: unknown) => e);
+  expect(error).toMatchObject({ status: 422, code: "unknown_blob" });
+  expect(s.itemPosts).toBe(2);
 });

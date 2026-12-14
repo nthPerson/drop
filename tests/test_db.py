@@ -1,3 +1,6 @@
+import pytest
+
+
 def test_migrate_is_idempotent(tmp_path):
     from drop.server import db
     c = db.connect(tmp_path / "d.db")
@@ -62,3 +65,52 @@ def test_migrate_failure_rolls_back(tmp_path, monkeypatch):
         db.migrate(c)
     assert not c.in_transaction
     assert c.execute("SELECT max(version) FROM schema_version").fetchone()[0] == 1
+
+
+def _deferred_fk_violation(c):
+    """A write whose COMMIT fails: a deferred foreign key is checked only at COMMIT."""
+    c.execute("INSERT INTO k VALUES (42)")
+
+
+@pytest.fixture
+def conn(conn):
+    conn.execute("CREATE TABLE p (id INTEGER PRIMARY KEY)")
+    conn.execute("CREATE TABLE k (pid INTEGER REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED)")
+    return conn
+
+
+def test_tx_rolls_back_when_commit_fails(settings, conn):
+    import sqlite3
+
+    import pytest
+
+    from drop.server import db
+
+    with pytest.raises(sqlite3.IntegrityError), db.tx(conn):
+        _deferred_fk_violation(conn)
+    assert not conn.in_transaction
+    other = sqlite3.connect(settings.data_dir / "drop.db", isolation_level=None, timeout=0.05)
+    try:
+        other.execute("BEGIN IMMEDIATE")  # the write lock was released
+        other.execute("ROLLBACK")
+    finally:
+        other.close()
+    assert conn.execute("SELECT count(*) FROM k").fetchone()[0] == 0
+
+
+def test_event_log_tx_rolls_back_and_does_not_notify_when_commit_fails(conn):
+    import sqlite3
+
+    import pytest
+
+    from drop.server.events import Broker, EventLog
+
+    broker = Broker()
+    log = EventLog(conn, broker)
+    before = broker.generation
+    with pytest.raises(sqlite3.IntegrityError), log.tx():
+        log.append("item.created", item_id="x")
+        _deferred_fk_violation(conn)
+    assert not conn.in_transaction
+    assert broker.generation == before
+    assert log.since(0) == []

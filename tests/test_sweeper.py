@@ -629,3 +629,41 @@ def test_pinned_item_with_past_expiry_is_not_expired(conn, blobs, events):
                   pinned=True)
     assert sweep(conn, blobs, events, NOW)["expired"] == 0
     assert conn.execute("SELECT deleted_at FROM items WHERE id=?", (i,)).fetchone()[0] is None
+
+
+def test_run_forever_reopens_its_connection_after_a_failed_sweep(settings, conn, blobs,
+                                                                monkeypatch):
+    monkeypatch.setattr(sweeper, "FIRST_SWEEP_DELAY_S", 0)
+    monkeypatch.setattr(sweeper, "SNAPSHOT_AFTER_HOUR", 24)  # no real snapshot
+    real_connect, real_sweep = sweeper.db.connect, sweeper.sweep
+    opened, seen = [], []
+
+    def connect(path):
+        opened.append(real_connect(path))
+        return opened[-1]
+
+    def flaky(c, *a, **k):
+        seen.append(c)
+        if len(seen) == 1:
+            raise sqlite3.OperationalError("disk I/O error")
+        return real_sweep(c, *a, **k)
+
+    monkeypatch.setattr(sweeper.db, "connect", connect)
+    monkeypatch.setattr(sweeper, "sweep", flaky)
+    state = _state(settings, blobs)
+
+    async def main():
+        task = asyncio.create_task(sweeper.run_forever(state, interval_s=0.05))
+        for _ in range(100):
+            await asyncio.sleep(0.05)
+            if getattr(state, "last_sweep_at", None):
+                break
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(main())
+    assert state.last_sweep_at
+    assert len(opened) == 2 and seen[0] is opened[0] and seen[1] is opened[1]
+    with pytest.raises(sqlite3.ProgrammingError):  # the failed sweep's connection was closed
+        opened[0].execute("SELECT 1")

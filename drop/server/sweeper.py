@@ -469,6 +469,10 @@ async def run_forever(app_state: Any, interval_s: float = SWEEP_INTERVAL_S) -> N
                 log.info("sweep done: %s", result)
             except Exception:
                 log.exception("sweep failed")
+                if conn is not None:  # start the next sweep on a fresh connection
+                    with contextlib.suppress(Exception):
+                        await asyncio.to_thread(conn.close)
+                    conn = events = None
             today = now.strftime("%Y-%m-%d")
             if conn is not None and now.hour >= SNAPSHOT_AFTER_HOUR and snapshot_day != today:
                 try:

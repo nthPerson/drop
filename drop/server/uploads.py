@@ -289,22 +289,34 @@ class BlobCheck(BaseModel):
     sha256: Annotated[list[Any], Field(max_length=MAX_CHECK_HASHES)]
 
 
+def _batches(hashes: list[str]) -> list[tuple[list[str], str]]:
+    return [
+        (hashes[i : i + _CHECK_BATCH], ",".join("?" * len(hashes[i : i + _CHECK_BATCH])))
+        for i in range(0, len(hashes), _CHECK_BATCH)
+    ]
+
+
 @router.post("/blobs/check")
-def check_blobs(body: BlobCheck, conn: Conn) -> dict[str, list[str]]:
+def check_blobs(body: BlobCheck, request: Request, conn: Conn) -> dict[str, list[str]]:
+    """Which hashes the server holds: a row and its file. The client skips the upload of a blob
+    reported present and posts its item next, so the answer also restarts its grace against GC."""
     wanted = list(dict.fromkeys(_normal_sha256(h) for h in body.sha256))
+    store = _store(request)
+    # A read first, so a check of new content takes no write lock.
+    if not any(
+        conn.execute(f"SELECT 1 FROM blobs WHERE sha256 IN ({marks}) LIMIT 1", batch).fetchone()
+        for batch, marks in _batches(wanted)
+    ):
+        return {"present": []}
     present: set[str] = set()
-    for i in range(0, len(wanted), _CHECK_BATCH):
-        batch = wanted[i : i + _CHECK_BATCH]
-        marks = ",".join("?" * len(batch))
-        rows = conn.execute(f"SELECT sha256 FROM blobs WHERE sha256 IN ({marks})", batch)
-        present.update(r[0] for r in rows)
-    if present:
-        # The client skips the upload of a blob reported present and posts its item next, so
-        # the answer restarts the blob's grace period against GC (a short write transaction).
-        marks = ",".join("?" * len(present))
-        with db.tx(conn):
-            conn.execute(
-                f"UPDATE blobs SET created_at = ? WHERE sha256 IN ({marks})",
-                [to_iso(now_utc()), *present],
-            )
+    # One write transaction decides: a row this refreshes cannot be collected before the item
+    # that uses it is posted, and GC unlinks files only under this lock, so the file check holds.
+    with db.tx(conn):
+        now = to_iso(now_utc())
+        for batch, marks in _batches(wanted):
+            refreshed = conn.execute(
+                f"UPDATE blobs SET created_at = ? WHERE sha256 IN ({marks}) RETURNING sha256",
+                [now, *batch],
+            ).fetchall()
+            present.update(r[0] for r in refreshed if store.exists(r[0]))
     return {"present": [h for h in wanted if h in present]}

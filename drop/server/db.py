@@ -32,7 +32,14 @@ def tx(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     except BaseException:
         conn.execute("ROLLBACK")
         raise
-    conn.execute("COMMIT")
+    try:
+        conn.execute("COMMIT")
+    except BaseException:
+        # A failed COMMIT (a deferred constraint, an I/O error) leaves the transaction open and
+        # the write lock held; roll back so this connection does not stall every other writer.
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
 
 
 def _migration_files() -> list[tuple[int, str]]:
