@@ -259,3 +259,38 @@ def test_event_stream_route_ends_cleanly_after_max_lifetime(app, conn, monkeypat
     for c in opened:
         with pytest.raises(sqlite3.ProgrammingError):
             c.execute("SELECT 1")
+
+
+def test_stream_ends_at_cut_off_despite_a_steady_flow_of_events(settings, conn):
+    broker = Broker()
+    captured = []
+
+    class Log(EventLog):
+        def last_seq(self):
+            captured.append(super().last_seq())
+            return captured[-1]
+    reader = Log(conn, broker)
+    stop = threading.Event()
+    written = [0]
+
+    def write():
+        other = db.connect(settings.data_dir / "drop.db")
+        writer = EventLog(other, broker)
+        while not stop.is_set():
+            writer.append("item.created", item_id="X")
+            written[0] += 1
+        other.close()
+
+    async def main():
+        thread = threading.Thread(target=write)
+        thread.start()
+        try:
+            return await asyncio.wait_for(_all_frames(reader, 0, max_s=0.2), 3)
+        finally:
+            await asyncio.sleep(0.05)  # the writer keeps going after the stream ended
+            stop.set()
+            thread.join()
+    ids = _ids(asyncio.run(main()))
+    assert len(captured) == 1 and captured[0] >= 1
+    assert ids == list(range(1, captured[0] + 1))  # everything up to the cut-off, exactly once
+    assert written[0] > captured[0]

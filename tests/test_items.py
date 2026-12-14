@@ -209,3 +209,61 @@ def test_entry_mtime(dclient, upload_bytes, conn):
                 "2026-12-14T1:3:2Z", "2026-12-14 19:03:22Z", "", 1765738999, "yesterday"]:
         r = post(mtime=bad)
         assert r.status_code == 422 and r.json()["error"]["code"] == "bad_entries", bad
+
+
+# --- Fix round 1 ----------------------------------------------------------------------------
+
+def _post_raw(client, body: bytes):
+    return client.post("/api/v1/items", content=body,
+                       headers={"Content-Type": "application/json"})
+
+
+@pytest.mark.parametrize("title", [
+    "photos\u202egpj.exe", "a\u2066b", "a\x00b", "a\x1fb", "a\x7fb", "a/b", "a\\b",
+])
+def test_unsafe_titles_rejected(dclient, title):
+    r = dclient.post("/api/v1/items", json={"kind": "text", "text": "x", "title": title})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "bad_title", repr(title)
+
+
+def test_lone_surrogates_are_422_not_500(dclient):
+    r = _post_raw(dclient, b'{"kind": "text", "text": "x", "title": "a\\ud800"}')
+    assert r.status_code == 422 and r.json()["error"]["code"] == "bad_title"
+    r = _post_raw(dclient, b'{"kind": "text", "text": "a\\udc00b"}')
+    assert r.status_code == 422 and r.json()["error"]["code"] == "bad_text"
+
+
+def test_folder_title_comes_only_from_a_valid_path(dclient):
+    r = dclient.post("/api/v1/items", json={"kind": "dir", "empty_dirs": ["a\u202eb/c"]})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "bad_path"
+
+
+@pytest.mark.parametrize("text", ["a\x00b", "a\x01b", "a\x1bb", "a\x7fb", "https://ex\x00.com"])
+def test_control_characters_in_text_rejected(dclient, text):
+    r = dclient.post("/api/v1/items", json={"kind": "text", "text": text})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "bad_text", repr(text)
+
+
+def test_tab_and_newlines_allowed_in_text(dclient):
+    it = dclient.post("/api/v1/items", json={"kind": "text", "text": "a\tb\r\nc\nd"}).json()
+    assert it["kind"] == "text" and it["text"] == "a\tb\r\nc\nd"
+
+
+@pytest.mark.parametrize("text", ["https://exa\x01mple.com", "https://example.com/\x00",
+                                  "https://example.com/\x7f", "https://example.com/\x1b[0m"])
+def test_is_link_false_with_control_characters(text):
+    from drop.server.items import is_link
+    assert is_link(text) is False
+
+
+@pytest.mark.parametrize("thumb_first", [True, False])
+def test_thumbnail_may_also_be_an_entry(dclient, upload_bytes, thumb_first):
+    h1, h2 = upload_bytes(dclient, b"photo"), upload_bytes(dclient, b"th")
+    photo = {"path": "a.jpg", "sha256": h1, "size": 5, "thumb_sha256": h2}
+    thumb = {"path": "a-thumb.jpg", "sha256": h2, "size": 2}
+    entries = [photo, thumb] if thumb_first else [thumb, photo]
+    r = dclient.post("/api/v1/items", json={"kind": "files", "entries": entries})
+    assert r.status_code == 201, r.json()
+    wrong = [dict(photo), {**thumb, "size": 3}]
+    r = dclient.post("/api/v1/items", json={"kind": "files", "entries": wrong})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "unknown_blob"
