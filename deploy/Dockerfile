@@ -9,14 +9,16 @@ RUN pnpm build
 FROM python:3.13-slim AS wheel
 COPY --from=ghcr.io/astral-sh/uv:0.9.18 /uv /usr/local/bin/uv
 WORKDIR /src
-COPY pyproject.toml ./
+COPY pyproject.toml uv.lock ./
 COPY drop/ drop/
-RUN uv build --wheel --out-dir /dist
+RUN uv build --wheel --out-dir /dist \
+    && uv export --frozen --no-dev --no-emit-project --output-file /dist/requirements.txt
 
 FROM python:3.13-slim AS app
 COPY --from=ghcr.io/astral-sh/uv:0.9.18 /uv /usr/local/bin/uv
 RUN --mount=type=bind,from=wheel,source=/dist,target=/dist \
-    uv pip install --system --no-cache /dist/*.whl \
+    uv pip install --system --no-cache --require-hashes -r /dist/requirements.txt \
+    && uv pip install --system --no-cache --no-deps /dist/*.whl \
     && rm /usr/local/bin/uv
 COPY --from=web /src/web/dist /app/web
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin drop \

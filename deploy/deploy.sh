@@ -28,9 +28,11 @@ echo "previous tag: $previous_tag"
 export DROP_TAG="$new_tag"
 "${compose[@]}" pull
 "${compose[@]}" stop app
-"${compose[@]}" up -d
+up_ok=1
+"${compose[@]}" up -d || up_ok=0
 
 for _ in $(seq 1 30); do
+  [ "$up_ok" = 1 ] || break
   cid="$("${compose[@]}" ps -q app)"
   status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$cid" 2>/dev/null || echo unknown)"
   if [ "$status" = "healthy" ]; then

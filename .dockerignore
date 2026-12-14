@@ -9,6 +9,8 @@ tests
 .claude
 .env
 **/.env
+.env.*
+**/.env.*
 __pycache__
 *.pyc
 .pytest_cache
