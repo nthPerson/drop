@@ -1,4 +1,7 @@
 import hashlib
+import os
+import stat
+import sys
 
 import pytest
 
@@ -33,6 +36,30 @@ def test_commit_moves_temp_file_into_place(tmp_path):
     assert store.exists(h)
     with store.open(h) as f:
         assert f.read() == b"data"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows enforces this itself")
+def test_commit_syncs_the_temp_file_through_a_writable_handle(tmp_path, monkeypatch):
+    """Windows can only flush a handle that is open for writing: `os.fsync` on a read-only one
+    fails with EBADF there. This gives Linux the same rule, so the mistake fails on every OS."""
+    import fcntl
+
+    real_fsync = os.fsync
+    synced_files = []
+
+    def windows_like_fsync(fd):
+        if not stat.S_ISDIR(os.fstat(fd).st_mode):
+            if fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY:
+                raise OSError(9, "Bad file descriptor")
+            synced_files.append(fd)
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", windows_like_fsync)
+    store = BlobStore(tmp_path)
+    h = hashlib.sha256(b"data").hexdigest()
+    store.commit(_tmp(store, UID_A, b"data"), h)
+    assert len(synced_files) == 1  # the temp file is still flushed before the rename
+    assert store.path(h).read_bytes() == b"data"
 
 
 def test_commit_of_existing_hash_keeps_original(tmp_path):

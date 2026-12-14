@@ -65,7 +65,8 @@ class BlobStore:
         if dest.exists():
             tmp.unlink()
             return
-        with tmp.open("rb") as f:
+        # Opened for writing only because Windows cannot flush a read-only handle.
+        with tmp.open("r+b") as f:
             os.fsync(f.fileno())
         _make_dirs(dest.parent)
         os.replace(tmp, dest)
