@@ -2,6 +2,9 @@ name: ci
 on:
   push:
   pull_request:
+# Read-only by default; a job that needs more (image) says so itself.
+permissions:
+  contents: read
 jobs:
   python:
     strategy:
@@ -11,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
-      - run: uv sync
+      - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run pytest
   web:
@@ -23,7 +26,7 @@ jobs:
           version: 9
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22  # as the image (deploy/Dockerfile: node:22-slim)
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
       - run: pnpm -C web install --frozen-lockfile
@@ -40,10 +43,10 @@ jobs:
           version: 9
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22  # as the image (deploy/Dockerfile: node:22-slim)
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
-      - run: uv sync
+      - run: uv sync --locked
       - run: pnpm -C web install --frozen-lockfile
       - run: pnpm -C web exec playwright install --with-deps chromium
       - run: pnpm -C web build
@@ -61,8 +64,23 @@ jobs:
             web/playwright-report/
             web/test-results/
           retention-days: 14
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # shellcheck and Docker Compose come with the runner image.
+      - run: shellcheck deploy/*.sh
+      # Dummy values for the variables the file requires; config only parses and checks it.
+      - run: docker compose -f deploy/compose.yml config -q
+        env:
+          DROP_IMAGE: ghcr.io/example/drop
+          DROP_PUBLIC_ORIGIN: https://drop.example.com
+          DROP_ACCESS_TEAM_DOMAIN: example.cloudflareaccess.com
+          DROP_ACCESS_AUD: dummy-aud
+          DROP_OWNER_EMAILS: owner@example.com
+          TUNNEL_TOKEN: dummy-token
   image:
-    needs: [python, web, e2e]
+    needs: [python, web, e2e, deploy]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
