@@ -238,7 +238,9 @@ def _finish(
         raise ApiError(422, "hash_mismatch", "The uploaded bytes do not match the hash.")
     with db.tx(conn):
         conn.execute(
-            "INSERT OR IGNORE INTO blobs (sha256, size, created_at) VALUES (?, ?, ?)",
+            "INSERT INTO blobs (sha256, size, created_at) VALUES (?, ?, ?)"
+            # Finishing known content again restarts its grace period against blob GC.
+            " ON CONFLICT(sha256) DO UPDATE SET created_at = excluded.created_at",
             (sha256, row["size"], to_iso(now_utc())),
         )
         conn.execute("DELETE FROM uploads WHERE id = ?", (upload_id,))
@@ -292,4 +294,13 @@ def check_blobs(body: BlobCheck, conn: Conn) -> dict[str, list[str]]:
         marks = ",".join("?" * len(batch))
         rows = conn.execute(f"SELECT sha256 FROM blobs WHERE sha256 IN ({marks})", batch)
         present.update(r[0] for r in rows)
+    if present:
+        # The client skips the upload of a blob reported present and posts its item next, so
+        # the answer restarts the blob's grace period against GC (a short write transaction).
+        marks = ",".join("?" * len(present))
+        with db.tx(conn):
+            conn.execute(
+                f"UPDATE blobs SET created_at = ? WHERE sha256 IN ({marks})",
+                [to_iso(now_utc()), *present],
+            )
     return {"present": [h for h in wanted if h in present]}

@@ -281,6 +281,7 @@ def _state(settings, blobs):
 def test_run_forever_sweeps_soon_records_time_and_stops_on_cancel(settings, conn, blobs,
                                                                   monkeypatch):
     monkeypatch.setattr(sweeper, "FIRST_SWEEP_DELAY_S", 0.01)
+    monkeypatch.setattr(sweeper, "SNAPSHOT_AFTER_HOUR", 24)  # no real snapshot
     make_item(conn, created=NOW - timedelta(days=31), expires=NOW - timedelta(days=1))
     state = _state(settings, blobs)
 
@@ -301,6 +302,7 @@ def test_run_forever_sweeps_soon_records_time_and_stops_on_cancel(settings, conn
 
 def test_run_forever_survives_a_failing_sweep(settings, conn, blobs, monkeypatch, caplog):
     monkeypatch.setattr(sweeper, "FIRST_SWEEP_DELAY_S", 0)
+    monkeypatch.setattr(sweeper, "SNAPSHOT_AFTER_HOUR", 24)  # no real snapshot
     calls = []
 
     def boom(*a, **k):
@@ -341,6 +343,7 @@ def test_run_forever_snapshots_once_per_day(settings, conn, blobs, monkeypatch):
 
 def test_lifespan_starts_and_stops_the_sweeper_outside_test_env(settings, monkeypatch):
     monkeypatch.setattr(sweeper, "FIRST_SWEEP_DELAY_S", 0.01)
+    monkeypatch.setattr(sweeper, "SNAPSHOT_AFTER_HOUR", 24)  # no real snapshot
     monkeypatch.setattr(sweeper, "SWEEP_INTERVAL_S", 0.05)
     started, finished = [], []
     real = sweeper.run_forever
@@ -427,3 +430,101 @@ def test_readyz_is_not_answered_by_the_static_fallback(settings, tmp_path):
     (dist / "index.html").write_text("<!doctype html>")
     with TestClient(build_web_app(replace(settings, web_dist=dist))) as c:
         assert c.get("/readyz").json()["ok"] is True
+
+
+# --- fix round 1 ---------------------------------------------------------------------------
+
+def _age_blob(conn, h, delta=timedelta(hours=2)):
+    conn.execute("UPDATE blobs SET created_at = ? WHERE sha256 = ?", (to_iso(now_utc() - delta), h))
+
+
+def _post_file(dclient, h, size):
+    return dclient.post("/api/v1/items", json={"kind": "file", "entries": [
+        {"path": "a.bin", "sha256": h, "size": size, "mime": "application/octet-stream"}]})
+
+
+def test_refinished_old_unreferenced_blob_survives_sweep(dclient, upload_bytes, conn, blobs, events):
+    h = upload_bytes(dclient, b"again")
+    _age_blob(conn, h)
+    assert upload_bytes(dclient, b"again") == h  # the same content finished again, now
+    assert sweep(conn, blobs, events, now_utc())["blobs_deleted"] == 0
+    assert blobs.exists(h) and conn.execute("SELECT count(*) FROM blobs").fetchone()[0] == 1
+    assert _post_file(dclient, h, 5).status_code == 201
+
+
+def test_blob_reported_present_by_check_survives_sweep(dclient, upload_bytes, conn, blobs, events):
+    h = upload_bytes(dclient, b"checked")
+    _age_blob(conn, h)
+    assert dclient.post("/api/v1/blobs/check", json={"sha256": [h]}).json() == {"present": [h]}
+    assert sweep(conn, blobs, events, now_utc())["blobs_deleted"] == 0
+    assert _post_file(dclient, h, 7).status_code == 201
+
+
+def test_symlinked_shard_directories_are_not_followed(conn, blobs, events, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    h = hashlib.sha256(b"far").hexdigest()
+    victim = outside / h
+    victim.write_bytes(b"far")
+    os.utime(victim, (0, 0))
+    blobs.root.mkdir(parents=True, exist_ok=True)
+    (blobs.root / "ab").symlink_to(outside, target_is_directory=True)
+    real = blobs.root / "cd"
+    real.mkdir()
+    (real / "ef").symlink_to(outside, target_is_directory=True)
+    (real / "01").mkdir()
+    (real / "01" / h).symlink_to(victim)
+    sweep(conn, blobs, events, NOW)
+    assert victim.exists() and (real / "01" / h).is_symlink()
+
+
+def test_run_forever_logs_and_retries_when_connect_fails(settings, conn, blobs, monkeypatch,
+                                                         caplog):
+    from drop.server import db
+
+    monkeypatch.setattr(sweeper, "FIRST_SWEEP_DELAY_S", 0)
+    monkeypatch.setattr(sweeper, "SNAPSHOT_AFTER_HOUR", 24)  # no real snapshot
+    real = db.connect
+    attempts = []
+
+    def flaky(path):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise sqlite3.OperationalError("unable to open database file")
+        return real(path)
+
+    monkeypatch.setattr(sweeper.db, "connect", flaky)
+    state = _state(settings, blobs)
+
+    async def main():
+        task = asyncio.create_task(sweeper.run_forever(state, interval_s=0.05))
+        for _ in range(100):
+            await asyncio.sleep(0.05)
+            if getattr(state, "last_sweep_at", None):
+                break
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(main())
+    assert len(attempts) >= 2 and state.last_sweep_at
+    assert "database" in caplog.text
+
+
+def test_item_expiring_exactly_now_is_expired(conn, blobs, events):
+    # The boundary matches the brief: `expires_at <= now` expires.
+    make_item(conn, created=NOW - timedelta(days=30), expires=NOW)
+    assert sweep(conn, blobs, events, NOW)["expired"] == 1
+
+
+def test_unexpired_item_survives(conn, blobs, events):
+    i = make_item(conn, created=NOW, expires=NOW + timedelta(seconds=1))
+    assert sweep(conn, blobs, events, NOW)["expired"] == 0
+    assert conn.execute("SELECT deleted_at FROM items WHERE id=?", (i,)).fetchone()[0] is None
+
+
+def test_pinned_item_with_past_expiry_is_not_expired(conn, blobs, events):
+    i = make_item(conn, created=NOW - timedelta(days=40), expires=NOW - timedelta(days=1),
+                  pinned=True)
+    assert sweep(conn, blobs, events, NOW)["expired"] == 0
+    assert conn.execute("SELECT deleted_at FROM items WHERE id=?", (i,)).fetchone()[0] is None
