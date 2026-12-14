@@ -32,6 +32,56 @@ def client(app):
 
 
 @pytest.fixture
+def blobs(settings):
+    from drop.server.blobs import BlobStore
+
+    return BlobStore(settings.data_dir / "blobs")
+
+
+@pytest.fixture
+def device(client):
+    r = client.post("/api/v1/devices",
+                    json={"name": "Test browser", "kind": "browser", "platform": "test"})
+    assert r.status_code == 201
+    return r.json()
+
+
+@pytest.fixture
+def dclient(app, device):
+    with TestClient(app, headers={"Origin": "https://drop.test",
+                                  "X-Drop-Device": device["id"]}) as c:
+        yield c
+
+
+@pytest.fixture
+def small_quota_client(settings):
+    from dataclasses import replace
+
+    with TestClient(build_web_app(replace(settings, quota_bytes=10)),
+                    headers={"Origin": "https://drop.test"}) as c:
+        yield c
+
+
+@pytest.fixture
+def upload_bytes():
+    import hashlib
+
+    def upload(client, data: bytes) -> str:
+        r = client.post("/api/v1/uploads", json={"size": len(data)})
+        assert r.status_code == 201
+        uid = r.json()["id"]
+        r = client.put(f"/api/v1/uploads/{uid}?offset=0", content=data,
+                       headers={"Content-Type": "application/octet-stream"})
+        assert r.status_code == 200
+        r = client.post(f"/api/v1/uploads/{uid}/finish",
+                        json={"sha256": hashlib.sha256(data).hexdigest()})
+        assert r.status_code == 200
+        return r.json()["sha256"]
+
+    return upload
+
+
+@pytest.fixture
 def conn(settings):
     c = db.connect(settings.data_dir / "drop.db")
     db.migrate(c)

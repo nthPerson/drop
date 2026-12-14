@@ -55,13 +55,13 @@ def test_json_with_charset_passes_guard(client):
     r = client.post("/api/v1/devices", content=b"{}",
                     headers={"Content-Type": "application/json; charset=utf-8",
                              "Sec-Fetch-Site": "same-origin"})
-    assert r.status_code == 404  # no such route yet; the guard let it through
+    assert r.status_code == 422 and r.json()["error"]["code"] == "bad_name"  # reached the route
 
 
 def test_upload_put_accepts_octet_stream(client):
-    ok = client.put("/api/v1/uploads/01ABC", content=b"x",
+    ok = client.put("/api/v1/uploads/01ABC?offset=0", content=b"x",
                     headers={"Content-Type": "application/octet-stream"})
-    assert ok.status_code == 404
+    assert ok.status_code == 404 and ok.json()["error"]["code"] == "not_found"  # reached the route
     bad = client.post("/api/v1/uploads/01ABC", content=b"x",
                       headers={"Content-Type": "application/octet-stream"})
     assert bad.status_code == 415
