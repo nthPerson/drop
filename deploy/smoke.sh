@@ -2,7 +2,8 @@
 # Outside-in smoke test. Usage: smoke.sh <public-origin> [cookie-string]
 # Run from a machine on the plain internet, not through the tailnet. The optional cookie string
 # (for example "CF_Authorization=...") enables the authenticated cache-header check; it is never
-# printed.
+# printed. Set DROP_ACCESS_TEAM_DOMAIN (for example yourteam.cloudflareaccess.com) to require the
+# redirect to go to exactly that Access team; unset, any cloudflareaccess.com host passes.
 set -euo pipefail
 
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "$1" ]; then
@@ -11,6 +12,7 @@ if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "$1" ]; then
 fi
 origin="${1%/}"
 cookie="${2:-}"
+team="${DROP_ACCESS_TEAM_DOMAIN:-}"
 failed=0
 
 pass() { echo "PASS $1"; }
@@ -19,20 +21,27 @@ fail() { echo "FAIL $1"; failed=1; }
 # Unauthenticated request, redirects not followed: passes on a 302 whose Location is on
 # cloudflareaccess.com.
 check_redirect() {
-  local path="$1" out code location
+  local path="$1" out code location host
   if ! out="$(curl -sS --max-time 15 -o /dev/null -w '%{http_code} %{redirect_url}' "$origin$path" 2>&1)"; then
     fail "GET $path: request failed"
     return
   fi
   code="${out%% *}"
   location="${out#* }"
-  if [ "$code" = 302 ] && [[ "$location" =~ ^https://([^/?#]*\.)?cloudflareaccess\.com([/?#]|$) ]]; then
+  host=""
+  if [[ "$location" =~ ^https://([^/?#:@]+)([/?#:]|$) ]]; then
+    host="${BASH_REMATCH[1]}"
+  fi
+  if [ "$code" = 302 ] && [ -n "$team" ] && [ "$host" = "$team" ]; then
+    pass "GET $path redirects to the Access login of $team"
+  elif [ "$code" = 302 ] && [ -z "$team" ] && [[ "$host" =~ (^|\.)cloudflareaccess\.com$ ]]; then
     pass "GET $path redirects to Access"
   else
-    fail "GET $path: expected 302 to cloudflareaccess.com, got $code"
+    fail "GET $path: expected 302 to ${team:-cloudflareaccess.com}, got $code ${host:+(host $host)}"
   fi
 }
 
+[ -n "$team" ] || echo "NOTE Access team not checked: set DROP_ACCESS_TEAM_DOMAIN to verify it"
 check_redirect /
 check_redirect /api/v1/items
 check_redirect /healthz
