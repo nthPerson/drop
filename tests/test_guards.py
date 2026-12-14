@@ -92,3 +92,28 @@ def test_non_api_security_headers(client):
 
 def test_unknown_api_path_is_no_store(client):
     assert client.get("/api/v1/nothing").headers["cache-control"] == "private, no-store"
+
+
+def test_unhandled_errors_keep_headers_and_json_body(app, caplog):
+    import logging
+
+    from starlette.testclient import TestClient
+
+    def boom():
+        raise RuntimeError("secret detail")
+    app.add_api_route("/api/v1/boom", boom)
+    app.add_api_route("/boom", boom)
+    with caplog.at_level(logging.ERROR), \
+            TestClient(app, raise_server_exceptions=False) as c:
+        r = c.get("/api/v1/boom")
+        assert r.status_code == 500
+        assert r.json() == {"error": {"code": "internal",
+                                      "message": "Something went wrong on the server."}}
+        assert r.headers["cache-control"] == "private, no-store"
+        assert "secret detail" not in r.text
+        page = c.get("/boom")
+        assert page.status_code == 500
+        assert page.headers["content-security-policy"] == CSP
+        assert page.headers["x-content-type-options"] == "nosniff"
+        assert page.headers["referrer-policy"] == "no-referrer"
+    assert any(r.exc_info for r in caplog.records if r.name.startswith("drop."))

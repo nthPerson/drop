@@ -2,6 +2,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+NON_PRODUCTION_ENVS = frozenset({"dev", "test"})
+KNOWN_ENVS = NON_PRODUCTION_ENVS | {"prod"}
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -21,6 +24,8 @@ class Settings:
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "Settings":
         env = environ.get("DROP_ENV", "dev")
+        if env not in KNOWN_ENVS:
+            raise ValueError(f"DROP_ENV must be one of {', '.join(sorted(KNOWN_ENVS))}")
         auth_mode = environ.get("DROP_AUTH_MODE", "access")
         team_domain = environ.get("DROP_ACCESS_TEAM_DOMAIN", "")
         aud = environ.get("DROP_ACCESS_AUD", "")

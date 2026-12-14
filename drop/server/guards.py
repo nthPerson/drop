@@ -3,11 +3,15 @@
 Both are plain ASGI (not BaseHTTPMiddleware) so that streamed responses pass straight through.
 """
 
+import logging
 import re
 
 from starlette.datastructures import MutableHeaders
-from starlette.responses import JSONResponse
+from starlette.requests import Request
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+log = logging.getLogger(__name__)
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
@@ -97,3 +101,17 @@ class ResponseHeaders:
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
+
+
+def internal_error_response(request: Request, exc: Exception) -> Response:
+    """Handler for unhandled exceptions (Starlette's ServerErrorMiddleware calls it).
+
+    API clients get the project's JSON error body; the exception text never leaves the server.
+    """
+    log.error("unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
+    if _is_api(request.scope):
+        return JSONResponse(
+            {"error": {"code": "internal", "message": "Something went wrong on the server."}},
+            status_code=500,
+        )
+    return PlainTextResponse("Internal Server Error", status_code=500)
