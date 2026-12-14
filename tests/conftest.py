@@ -89,6 +89,13 @@ def conn(settings):
     c.close()
 
 
+@pytest.fixture
+def events(conn):
+    from drop.server.events import EventLog
+
+    return EventLog(conn)
+
+
 _KID = "test-key"
 
 
