@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 import sys
@@ -15,12 +16,12 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _stub(behaviour):
+def _stub(behaviour, location="https://team.cloudflareaccess.com/cdn-cgi/access/login/x"):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             if behaviour == "access":
                 self.send_response(302)
-                self.send_header("Location", "https://team.cloudflareaccess.com/cdn-cgi/access/login/x")
+                self.send_header("Location", location)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
@@ -44,13 +45,16 @@ def _stub(behaviour):
     return server
 
 
-def _run(behaviour, *extra):
-    server = _stub(behaviour)
+def _run(behaviour, *extra, location=None, team=None):
+    server = _stub(behaviour, *([location] if location else []))
     try:
         origin = f"http://127.0.0.1:{server.server_address[1]}"
+        env = {k: v for k, v in os.environ.items() if k != "DROP_ACCESS_TEAM_DOMAIN"}
+        if team:
+            env["DROP_ACCESS_TEAM_DOMAIN"] = team
         return subprocess.run(
             ["bash", str(SCRIPT), origin, *extra],
-            check=False, capture_output=True, text=True, timeout=30,
+            check=False, capture_output=True, text=True, timeout=30, env=env,
         )
     finally:
         server.shutdown()
@@ -62,6 +66,7 @@ def test_access_like_origin_passes_and_skips_the_cookie_check():
     assert r.returncode == 0, r.stdout
     assert r.stdout.count("PASS") == 4
     assert "SKIP authenticated check" in r.stdout
+    assert "team not checked" in r.stdout
 
 
 def test_origin_answering_200_fails_every_redirect_check():
@@ -80,3 +85,30 @@ def test_cacheable_response_fails_the_cookie_check():
     r = _run("origin-cacheable", "CF_Authorization=sekrit-value")
     assert "FAIL GET /api/v1/me" in r.stdout
     assert r.returncode != 0
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://cloudflareaccess.com.evil.example/login",
+        "https://evilcloudflareaccess.com/login",
+    ],
+)
+def test_look_alike_access_host_fails(location):
+    r = _run("access", location=location)
+    assert r.returncode != 0
+    assert r.stdout.count("FAIL") == 4
+
+
+def test_expected_team_domain_must_match_exactly():
+    other = "https://other.cloudflareaccess.com/cdn-cgi/access/login/x"
+    r = _run("access", location=other, team="team.cloudflareaccess.com")
+    assert r.returncode != 0
+    assert r.stdout.count("FAIL") == 4
+
+
+def test_expected_team_domain_passes_for_the_right_team():
+    r = _run("access", team="team.cloudflareaccess.com")
+    assert r.returncode == 0, r.stdout
+    assert r.stdout.count("PASS") == 4
+    assert "team not checked" not in r.stdout

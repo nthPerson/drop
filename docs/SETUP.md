@@ -35,7 +35,9 @@ network) and `cloudflared` (a remotely managed tunnel). Cloudflare Access sits i
      Then, once, on `lark-server`:
 
      ```bash
-     echo '<the token>' | docker login ghcr.io -u <your-github-user> --password-stdin
+     read -rs -p 'GitHub token: ' GHT && echo
+     printf '%s' "$GHT" | docker login ghcr.io -u <your-github-user> --password-stdin
+     unset GHT
      ```
 
      Docker keeps the credential in `~/.docker/config.json` of the user who runs `deploy.sh`.
@@ -99,7 +101,7 @@ The server already sends `Cache-Control: private, no-store`; this rule is the se
 
 ## Part C: lark-server (once, except where marked)
 
-Over Tailscale SSH, as the user that runs Docker. No `sudo` is needed for anything but step 1.
+Over Tailscale SSH, as the user that runs Docker. `sudo` is needed only in step 1 and in the restore procedure under Day-two (the data directory belongs to user 10001).
 
 1. Create the data directory, owned by the container's user. **This is required before the first
    deploy**: the container runs as `10001:10001` with a read-only root filesystem, and if it cannot
@@ -170,12 +172,17 @@ Run it from a machine on the plain internet, not through the tailnet: a laptop o
 for example. It needs `bash` and `curl`.
 
 ```bash
+export DROP_ACCESS_TEAM_DOMAIN=<your-team>.cloudflareaccess.com
 ./deploy/smoke.sh https://drop.nthperson.dev
 ```
 
+Setting `DROP_ACCESS_TEAM_DOMAIN` (the same value as in `.env`) is recommended: the redirect must
+then go to exactly your team's Access login. Without it, a redirect to any `cloudflareaccess.com`
+team passes, and the script prints a note that the team was not checked.
+
 Four unauthenticated checks (`/`, `/api/v1/items`, `/healthz` and `/readyz` each answer 302 to
 `cloudflareaccess.com`, without following the redirect) and one authenticated check. Expect four
-`PASS` lines, a `SKIP` notice for the fifth and exit code 0. Any `FAIL` means something
+`PASS` lines, a `SKIP` notice for the authenticated check and exit code 0. Any `FAIL` means something
 is reachable without the login, or the tunnel or Access is misconfigured: do not use the service
 until it passes.
 
@@ -243,22 +250,43 @@ All commands run in `/srv/drop-stack` on `lark-server`.
   (the blobs of pinned items only); the newest 14 days are kept. A directory without `drop.db`
   is incomplete: do not restore from it. These are not in the restic backup; copy one off the
   machine yourself if you want it elsewhere.
-- **Restore a snapshot.** Items that were not pinned are not in the blobs copy, so after a restore
-  only pinned items still have their files.
+- **Restore a snapshot.** Read the whole procedure first. A snapshot holds the database and the
+  contents of pinned items only. After a restore:
+  - everything posted since the snapshot is gone;
+  - unpinned items in the restored database may point at file contents that have since been
+    removed, so their downloads fail until they expire;
+  - removing the `-wal` and `-shm` files discards any writes of the current database that were not
+    yet flushed into `drop.db`.
+
+  First note the tag that is running, because the restore must bring the same version back (a bare
+  `docker compose up -d` would start `main`, which may be newer than the data):
 
   ```bash
   cd /srv/drop-stack
-  docker compose stop app
-  S=/srv/drop/snapshots/<YYYY-MM-DD>
-  sudo mv /srv/drop/drop.db /srv/drop/drop.db.broken
-  sudo rm -f /srv/drop/drop.db-wal /srv/drop/drop.db-shm
-  sudo cp "$S/drop.db" /srv/drop/drop.db
-  sudo cp -a "$S/blobs/." /srv/drop/blobs/
-  sudo chown -R 10001:10001 /srv/drop/drop.db /srv/drop/blobs
-  docker compose up -d
+  TAG="$(docker inspect --format '{{.Config.Image}}' "$(docker compose ps -q app)")"; TAG="${TAG##*:}"
+  echo "running tag: $TAG"
   ```
 
-  Then check the logs and `/readyz`. Delete `drop.db.broken` once you are happy.
+  Then the restore. The steps are chained: stop at the first error and do not run `deploy.sh`
+  until the whole chain has succeeded.
+
+  ```bash
+  S=/srv/drop/snapshots/<YYYY-MM-DD>
+  test -f "$S/drop.db" \
+    && docker compose stop app \
+    && sudo mv /srv/drop/drop.db /srv/drop/drop.db.broken \
+    && sudo rm -f /srv/drop/drop.db-wal /srv/drop/drop.db-shm \
+    && sudo cp "$S/drop.db" /srv/drop/drop.db \
+    && { [ ! -d "$S/blobs" ] || sudo cp -a "$S/blobs/." /srv/drop/blobs/; } \
+    && sudo chown -R 10001:10001 /srv/drop/drop.db /srv/drop/blobs \
+    && ./deploy.sh "$TAG"
+  ```
+
+  `deploy.sh` starts the stack on that tag and waits for it to be healthy. Then check the logs and
+  `/readyz`, and delete `drop.db.broken` once you are happy. If `$TAG` is lost, use the tag you
+  last deployed. The other `docker compose` commands in this guide (`logs`, `exec`) never
+  recreate a container and are safe; only `up`, `restart` and `pull` can change the running
+  version, and `deploy.sh` is the one place that does them, with an explicit tag.
 - **Upgrade.** Wait for the `image` job of the new commit to finish, then
   `./deploy.sh <new tag>`, then run the smoke test.
 - **Roll back.** `deploy.sh` printed `previous tag: <tag>` when you upgraded; run
