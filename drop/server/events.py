@@ -21,6 +21,9 @@ from drop.server import db
 EVENT_TYPES = frozenset({"item.created", "item.updated", "item.deleted", "item.expired"})
 
 PING = ": ping\n\n"
+# A stream is authorised once, when it opens; ending it after this long makes the client
+# reconnect and pass `require_owner` again (expired Access token, revoked device).
+MAX_STREAM_S = 600.0
 
 
 def _wake(fut: asyncio.Future[None]) -> None:
@@ -148,13 +151,18 @@ def _frame(event: dict[str, Any]) -> str:
     return f"id: {event['seq']}\nevent: {event['type']}\ndata: {json.dumps(data)}\n\n"
 
 
-async def sse_frames(log: EventLog, since: int, ping_s: float = 20) -> AsyncIterator[str]:
+async def sse_frames(
+    log: EventLog, since: int, ping_s: float = 20, max_s: float | None = None
+) -> AsyncIterator[str]:
     """One frame per event after `since`, then a ping whenever `ping_s` passes with nothing new.
 
     Reads run in a worker thread, each a short query, so the event loop never blocks on SQLite.
-    Endless; the caller stops iterating (or is cancelled) when the client goes away.
+    Ends normally once `max_s` (default `MAX_STREAM_S`) has passed and every event committed by
+    then has been sent: a stream is authorised only when it opens, so the client must reconnect
+    (with `Last-Event-ID`) and pass the owner check again. The caller may also stop early.
     """
     loop = asyncio.get_running_loop()
+    deadline = loop.time() + (MAX_STREAM_S if max_s is None else max_s)
     last = since
     quiet_since = loop.time()
     while True:
@@ -166,11 +174,16 @@ async def sse_frames(log: EventLog, since: int, ping_s: float = 20) -> AsyncIter
         if events:
             quiet_since = loop.time()
             continue
-        remaining = ping_s - (loop.time() - quiet_since)
-        if remaining <= 0:
+        now = loop.time()
+        if now >= deadline:  # the query above found nothing left to send
+            return
+        until_ping = ping_s - (now - quiet_since)
+        if until_ping <= 0:
             yield PING
             quiet_since = loop.time()
-        elif log.broker is None:
+            continue
+        remaining = min(until_ping, deadline - now)
+        if log.broker is None:
             await asyncio.sleep(remaining)
         else:
             await log.broker.wait(remaining, seen=seen)

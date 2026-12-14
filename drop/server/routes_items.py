@@ -87,10 +87,11 @@ def _start_after(last_event_id: str | None, since: str | None) -> int | None:
 
 
 class _EventStream(StreamingResponse):
-    """An endless SSE response that owns its log's connection and closes it when it ends.
+    """An SSE response that owns its log's connection and closes it when it ends.
 
-    Starlette cancels the stream when the client disconnects; the `finally` here then closes the
-    frame generator and the connection, so neither outlives the request.
+    It ends normally after `events.MAX_STREAM_S`, so the browser reconnects with `Last-Event-ID`
+    and is authorised again. Starlette cancels it earlier if the client disconnects. Either way
+    the `finally` here closes the frame generator and the connection.
     """
 
     def __init__(self, log: EventLog, since: int) -> None:

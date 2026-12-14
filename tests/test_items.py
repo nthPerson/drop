@@ -193,3 +193,19 @@ def test_mime_kept_only_when_plain(dclient, upload_bytes):
     assert mime_of("Image/PNG") == "image/png"
     assert mime_of("text/html\r\nX-Evil: 1") == "application/octet-stream"
     assert mime_of("") == "application/octet-stream"
+
+
+def test_entry_mtime(dclient, upload_bytes, conn):
+    h = upload_bytes(dclient, b"x")
+    def post(**extra):
+        return dclient.post("/api/v1/items", json={"kind": "file", "entries": [
+            {"path": "a", "sha256": h, "size": 1, **extra}]})
+    ok = post(mtime="2026-12-14T19:03:22Z")
+    assert ok.status_code == 201
+    assert post().status_code == 201 and post(mtime=None).status_code == 201
+    stored = [r[0] for r in conn.execute("SELECT mtime FROM item_entries ORDER BY item_id")]
+    assert stored == ["2026-12-14T19:03:22Z", None, None]
+    for bad in ["2026-12-14T19:03:22", "2026-12-14T19:03:22.5Z", "2026-12-14T19:03:22+00:00",
+                "2026-12-14T1:3:2Z", "2026-12-14 19:03:22Z", "", 1765738999, "yesterday"]:
+        r = post(mtime=bad)
+        assert r.status_code == 422 and r.json()["error"]["code"] == "bad_entries", bad

@@ -100,10 +100,13 @@ def _entry(raw: Any) -> dict[str, Any]:
         raise _bad_entries("mode_exec is true or false.")
     mtime = raw.get("mtime")
     if mtime is not None:
+        # Exactly the project's timestamp form; strptime alone would also take `T1:3:2Z`.
         try:
-            mtime = to_iso(from_iso(mtime))
+            exact = to_iso(from_iso(mtime)) == mtime
         except (TypeError, ValueError):
-            raise _bad_entries("mtime is a UTC timestamp such as 2026-12-14T19:03:22Z.") from None
+            exact = False
+        if not exact:
+            raise _bad_entries("mtime is a UTC timestamp such as 2026-12-14T19:03:22Z.")
     thumb = raw.get("thumb_sha256")
     return {
         "path": raw["path"],
