@@ -1,0 +1,14 @@
+.superpowers/
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+node_modules/
+web/dist/
+web/test-results/
+web/playwright-report/
+*.egg-info/
+deploy/.env
+.env
+.claude/worktrees/
