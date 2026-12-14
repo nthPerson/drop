@@ -14,7 +14,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, BinaryIO
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
@@ -255,6 +255,28 @@ async def finish_upload(
     sha256 = _normal_sha256(body.sha256)
     async with _locks.hold(upload_id):
         return await run_in_threadpool(_finish, conn, _store(request), upload_id, sha256)
+
+
+def _delete(conn: sqlite3.Connection, store: BlobStore, upload_id: str) -> bool:
+    with db.tx(conn):
+        deleted = conn.execute("DELETE FROM uploads WHERE id = ?", (upload_id,)).rowcount
+    if deleted:
+        store.tmp_path(upload_id).unlink(missing_ok=True)
+    return bool(deleted)
+
+
+@router.delete("/uploads/{upload_id}", status_code=204, response_class=Response)
+async def delete_upload(upload_id: str, request: Request, conn: Conn) -> Response:
+    """Abandon an unfinished upload, releasing its quota reservation."""
+    if not is_id(upload_id):
+        raise not_found()
+    # The same lock as PUT and finish: a streaming chunk completes first, and a chunk queued
+    # behind this finds no row and answers 404 without touching the (gone) temp file.
+    async with _locks.hold(upload_id):
+        deleted = await run_in_threadpool(_delete, conn, _store(request), upload_id)
+    if not deleted:
+        raise not_found()
+    return Response(status_code=204)
 
 
 class BlobCheck(BaseModel):
