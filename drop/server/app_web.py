@@ -1,13 +1,55 @@
-from collections.abc import AsyncIterator
+import sqlite3
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from typing import Annotated, Any
 
-from fastapi import FastAPI
+from fastapi import APIRouter, Depends, FastAPI, Request
 
 from drop.server import db
+from drop.server.access import (
+    AccessVerifier,
+    Identity,
+    SignedOut,
+    require_owner,
+    signed_out_response,
+)
 from drop.server.config import Settings
+from drop.server.guards import MutationGuard, ResponseHeaders
+
+# Every route under /api/v1 belongs on this router: its dependency makes `require_owner` run
+# before any handler. Add routes here, never on the app directly. /healthz is the only exemption.
+api = APIRouter(prefix="/api/v1", dependencies=[Depends(require_owner)])
 
 
-def build_web_app(settings: Settings) -> FastAPI:
+@api.get("/me")
+def me(
+    request: Request,
+    identity: Annotated[Identity, Depends(require_owner)],
+    conn: Annotated[sqlite3.Connection, Depends(db.get_conn)],
+) -> dict[str, Any]:
+    settings = request.app.state.settings
+    device = None
+    if identity.device_id is not None:
+        row = conn.execute(
+            "SELECT id, name, kind FROM devices WHERE id = ?", (identity.device_id,)
+        ).fetchone()
+        device = dict(row) if row else None
+    return {
+        "email": identity.email,
+        "device": device,
+        "server": {
+            "chunk_bytes": settings.chunk_bytes,
+            "max_item_bytes": settings.max_item_bytes,
+            "quota_bytes": settings.quota_bytes,
+            "used_bytes": 0,
+            "expiry_days": settings.expiry_days,
+        },
+    }
+
+
+def build_web_app(
+    settings: Settings, *, fetch_jwks: Callable[[], dict] | None = None
+) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         settings.data_dir.mkdir(parents=True, exist_ok=True)
@@ -22,9 +64,21 @@ def build_web_app(settings: Settings) -> FastAPI:
         title="Drop", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
     )
     app.state.settings = settings
+    if settings.auth_mode == "access":
+        app.state.access_verifier = AccessVerifier(
+            settings.access_team_domain,
+            settings.access_aud,
+            settings.owner_emails,
+            fetch_jwks=fetch_jwks,
+        )
+    app.add_exception_handler(SignedOut, signed_out_response)
+    # add_middleware wraps outward: ResponseHeaders is outermost, so guard refusals get it too.
+    app.add_middleware(MutationGuard, public_origin=settings.public_origin)
+    app.add_middleware(ResponseHeaders)
 
     @app.get("/healthz")
     def healthz() -> dict[str, bool]:
         return {"ok": True}
 
+    app.include_router(api)
     return app
