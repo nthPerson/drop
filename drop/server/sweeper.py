@@ -118,12 +118,29 @@ def _collect_blobs(
     return deleted
 
 
+def _subdirs(path: Path) -> Iterator[os.DirEntry[str]]:
+    with os.scandir(path) as it:
+        yield from (e for e in list(it) if e.is_dir(follow_symlinks=False))
+
+
 def _blob_files(root: Path) -> Iterator[Path]:
-    """Files at `root/ab/cd/<sha256>`; anything else (tmp/, stray names) is not ours to touch."""
-    for first in root.glob("[0-9a-f][0-9a-f]"):
-        for second in first.glob("[0-9a-f][0-9a-f]"):
-            if second.is_dir():
-                yield from (f for f in second.iterdir() if is_sha256(f.name) and f.is_file())
+    """Real files at `root/ab/cd/<sha256>`; symlinks at any level, tmp/ and stray names are
+    not ours to touch."""
+    try:
+        for first in _subdirs(root):
+            if not re.fullmatch(r"[0-9a-f]{2}", first.name):
+                continue
+            for second in _subdirs(Path(first.path)):
+                if not re.fullmatch(r"[0-9a-f]{2}", second.name):
+                    continue
+                with os.scandir(second.path) as it:
+                    files = list(it)
+                yield from (
+                    Path(f.path) for f in files
+                    if is_sha256(f.name) and f.is_file(follow_symlinks=False)
+                )
+    except FileNotFoundError:
+        return
 
 
 def _collect_orphan_files(
@@ -339,24 +356,31 @@ async def _in_thread(fn: Callable[..., Any], cancel: threading.Event, *args: Any
         raise
 
 
+def _snapshot_exists(data_dir: Path, day: str) -> bool:
+    return (data_dir / "snapshots" / day / "drop.db").exists()
+
+
 async def run_forever(app_state: Any, interval_s: float = SWEEP_INTERVAL_S) -> None:
     """Sweep every `interval_s` and snapshot once per UTC day after 03:00; never raises, except
     for cancellation, on which it stops promptly and closes its own connection."""
     settings = app_state.settings
     stop = threading.Event()
     loop = asyncio.get_running_loop()
-    conn = await asyncio.to_thread(db.connect, settings.data_dir / "drop.db")
-    events = EventLog(conn, getattr(app_state, "broker", None))
     guard: UploadGuard = lambda upload_id: _upload_guard(loop, upload_id)
+    conn: sqlite3.Connection | None = None
+    events: EventLog | None = None
     snapshot_day = ""
-    today_db = settings.data_dir / "snapshots" / now_utc().strftime("%Y-%m-%d") / "drop.db"
-    if today_db.exists():  # restarted after today's snapshot: do not repeat it
-        snapshot_day = now_utc().strftime("%Y-%m-%d")
+    today = now_utc().strftime("%Y-%m-%d")
+    if await asyncio.to_thread(_snapshot_exists, settings.data_dir, today):
+        snapshot_day = today  # restarted after today's snapshot: do not repeat it
     try:
         await asyncio.sleep(FIRST_SWEEP_DELAY_S)
         while True:
             now = now_utc()
             try:
+                if conn is None:
+                    conn = await asyncio.to_thread(db.connect, settings.data_dir / "drop.db")
+                    events = EventLog(conn, getattr(app_state, "broker", None))
                 result = await _in_thread(
                     sweep, stop, conn, app_state.blobs, events, now,
                     upload_guard=guard, stop=stop,
@@ -366,7 +390,7 @@ async def run_forever(app_state: Any, interval_s: float = SWEEP_INTERVAL_S) -> N
             except Exception:
                 log.exception("sweep failed")
             today = now.strftime("%Y-%m-%d")
-            if now.hour >= SNAPSHOT_AFTER_HOUR and snapshot_day != today:
+            if conn is not None and now.hour >= SNAPSHOT_AFTER_HOUR and snapshot_day != today:
                 try:
                     await _in_thread(snapshot, stop, conn, settings.data_dir, now)
                     snapshot_day = today
@@ -375,7 +399,9 @@ async def run_forever(app_state: Any, interval_s: float = SWEEP_INTERVAL_S) -> N
             await asyncio.sleep(interval_s)
     finally:
         stop.set()
-        conn.close()
+        if conn is not None:
+            # Shielded, so the connection is closed even though this task is being cancelled.
+            await asyncio.shield(asyncio.to_thread(conn.close))
 
 
 def _expire_item_now(settings: Any, item_id: str) -> tuple[int, dict[str, int]] | str:
