@@ -12,8 +12,14 @@ export class SignedOutError extends Error {
   }
 }
 
-/** Like `RequestInit`, but a plain object `body` is sent as JSON. */
-export type ApiInit = Omit<RequestInit, "body"> & { body?: BodyInit | object | null };
+/**
+ * Like `RequestInit`, but `body` is either binary (sent as is, with the caller's `Content-Type`)
+ * or any other value, which is sent as JSON.
+ */
+export type ApiInit = Omit<RequestInit, "body"> & { body?: Blob | BufferSource | object | null };
+
+/** The server's MutationGuard requires `Content-Type: application/json` on these, body or not. */
+const JSON_METHODS = new Set(["POST", "PUT", "PATCH"]);
 
 type SignedOutListener = () => void;
 const signedOutListeners = new Set<SignedOutListener>();
@@ -30,16 +36,8 @@ function signedOut(): SignedOutError {
   return new SignedOutError();
 }
 
-function isRawBody(body: unknown): body is BodyInit {
-  return (
-    typeof body === "string" ||
-    body instanceof Blob ||
-    body instanceof ArrayBuffer ||
-    ArrayBuffer.isView(body) ||
-    body instanceof FormData ||
-    body instanceof URLSearchParams ||
-    body instanceof ReadableStream
-  );
+function isBinary(body: unknown): body is Blob | BufferSource {
+  return body instanceof Blob || body instanceof ArrayBuffer || ArrayBuffer.isView(body);
 }
 
 async function readJson(res: Response): Promise<unknown> {
@@ -66,11 +64,11 @@ export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
   const device = localStorage.getItem(DEVICE_KEY);
   if (device) headers.set("X-Drop-Device", device);
 
-  let body: BodyInit | null | undefined;
-  if (init.body == null || isRawBody(init.body)) {
+  let body: BodyInit | undefined;
+  if (isBinary(init.body)) {
     body = init.body;
-  } else {
-    body = JSON.stringify(init.body);
+  } else if (init.body != null || JSON_METHODS.has((init.method ?? "GET").toUpperCase())) {
+    body = JSON.stringify(init.body ?? {});
     headers.set("Content-Type", "application/json");
   }
 
