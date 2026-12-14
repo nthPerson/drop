@@ -176,6 +176,33 @@ def _delete_stale_uploads(
     return deleted
 
 
+def _collect_orphan_temp_files(
+    conn: sqlite3.Connection, blobs: BlobStore, now: datetime, stop: threading.Event | None
+) -> int:
+    """Temp files with no upload row (a crash between row delete and unlink), over an hour old."""
+    tmp_dir = blobs.root / "tmp"
+    if not tmp_dir.is_dir():
+        return 0
+    cutoff = (now - BLOB_GRACE).timestamp()
+    deleted = 0
+    with os.scandir(tmp_dir) as it:
+        entries = [e for e in it if is_id(e.name) and e.is_file(follow_symlinks=False)]
+    for entry in entries:
+        _check(stop)
+        try:
+            if entry.stat(follow_symlinks=False).st_mtime >= cutoff:
+                continue
+        except OSError:
+            continue
+        has_row = "SELECT 1 FROM uploads WHERE id = ?"
+        if conn.execute(has_row, (entry.name,)).fetchone():
+            continue
+        with db.tx(conn):  # an upload being created inserts its row and file in one write tx
+            if not conn.execute(has_row, (entry.name,)).fetchone() and _unlink(Path(entry.path)):
+                deleted += 1
+    return deleted
+
+
 def _prune_events(conn: sqlite3.Connection, now: datetime) -> int:
     with db.tx(conn):
         return conn.execute(
@@ -203,6 +230,7 @@ def sweep(
     blobs_deleted = _collect_blobs(conn, blobs, now, stop)
     blobs_deleted += _collect_orphan_files(conn, blobs, now, stop)
     uploads_deleted = _delete_stale_uploads(conn, blobs, now, upload_guard, stop)
+    uploads_deleted += _collect_orphan_temp_files(conn, blobs, now, stop)
     events_pruned = _prune_events(conn, now)
     return {
         "expired": expired,

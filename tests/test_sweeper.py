@@ -125,6 +125,29 @@ def test_stale_upload_removed(conn, blobs, events):
     assert not blobs.tmp_path(uid).exists()
 
 
+def test_orphan_temp_files_removed_only_when_old_and_rowless(conn, blobs, events):
+    tmp = blobs.root / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    old, fresh, with_row = new_id(), new_id(), new_id()
+    for name, age in ((old, timedelta(hours=2)), (fresh, timedelta(minutes=5)),
+                      (with_row, timedelta(hours=2))):
+        (tmp / name).write_bytes(b"x")
+        ts = (NOW - age).timestamp()
+        os.utime(tmp / name, (ts, ts))
+    conn.execute("INSERT INTO uploads VALUES (?, NULL, 1, 1, ?)", (with_row, to_iso(NOW)))
+    (tmp / "not-an-id").write_bytes(b"x")
+    os.utime(tmp / "not-an-id", (0, 0))
+    outside = blobs.root / "elsewhere"
+    outside.write_bytes(b"x")
+    os.utime(outside, (0, 0))
+    link = new_id()
+    (tmp / link).symlink_to(outside)
+    assert sweep(conn, blobs, events, NOW)["uploads_deleted"] == 1
+    assert not (tmp / old).exists()
+    assert (tmp / fresh).exists() and (tmp / with_row).exists()
+    assert (tmp / "not-an-id").exists() and (tmp / link).is_symlink() and outside.exists()
+
+
 def test_old_events_pruned(conn, blobs, events):
     conn.execute("INSERT INTO events (at, type) VALUES (?, 'item.created')",
                  (to_iso(NOW - timedelta(days=366)),))
