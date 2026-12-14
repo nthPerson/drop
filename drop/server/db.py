@@ -1,11 +1,12 @@
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
 
 from fastapi import Request
+
+from drop.common.timeutil import now_utc, to_iso
 
 _PRAGMAS = (
     "PRAGMA journal_mode=WAL",
@@ -16,7 +17,7 @@ _PRAGMAS = (
 
 
 def connect(path: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(path, isolation_level=None)
+    conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     for pragma in _PRAGMAS:
         conn.execute(pragma)
@@ -51,13 +52,18 @@ def migrate(conn: sqlite3.Connection) -> int:
     for version, sql in _migration_files():
         if version <= current:
             continue
-        applied_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        applied_at = to_iso(now_utc())
         # executescript manages its own transaction handling, so BEGIN/COMMIT live in the script.
-        conn.executescript(
-            f"BEGIN IMMEDIATE;\n{sql}\n"
-            f"INSERT INTO schema_version (version, applied_at) VALUES ({version}, '{applied_at}');\n"
-            "COMMIT;"
-        )
+        try:
+            conn.executescript(
+                f"BEGIN IMMEDIATE;\n{sql}\n"
+                f"INSERT INTO schema_version (version, applied_at) "
+                f"VALUES ({version}, '{applied_at}');\nCOMMIT;"
+            )
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
         current = version
     return current
 
