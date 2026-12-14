@@ -52,20 +52,22 @@ class StderrHandler(logging.StreamHandler):
         pass
 
 
-def _level(environ: Mapping[str, str]) -> str:
-    level = environ.get("DROP_LOG_LEVEL", "INFO").upper()
-    if level not in _LEVELS:
-        raise ValueError(f"DROP_LOG_LEVEL must be one of {', '.join(_LEVELS)}")
-    return level
+def _level(environ: Mapping[str, str]) -> str | None:
+    """`DROP_LOG_LEVEL` in upper case, or None when it is not a level name."""
+    level = environ.get("DROP_LOG_LEVEL", "INFO").strip().upper()
+    return level if level in _LEVELS else None
 
 
 def configure_logging(environ: Mapping[str, str], *, uvicorn: bool = False) -> None:
     """`drop.*` at INFO (or `DROP_LOG_LEVEL`) as JSON on stderr. With `uvicorn`, its error log at
-    INFO as JSON too, and its access log off in prod (Cloudflare and the tunnel log requests)."""
+    INFO as JSON too, and its access log off in prod (Cloudflare and the tunnel log requests).
+    An unknown `DROP_LOG_LEVEL` must not keep the server from starting: it logs at INFO and says
+    so in one WARNING line."""
+    level = _level(environ)
     loggers: dict[str, Any] = {
         # Propagates as well, so a handler on the root (pytest's) still sees the records; in the
         # server the root has no handler, so each record is written once.
-        "drop": {"level": _level(environ), "handlers": ["json"], "propagate": True},
+        "drop": {"level": level or "INFO", "handlers": ["json"], "propagate": True},
     }
     if uvicorn:
         loggers["uvicorn"] = {"level": "INFO", "handlers": ["json"], "propagate": False}
@@ -81,3 +83,6 @@ def configure_logging(environ: Mapping[str, str], *, uvicorn: bool = False) -> N
         "handlers": {"json": {"()": StderrHandler, "formatter": "json"}},
         "loggers": loggers,
     })
+    if level is None:
+        logging.getLogger(__name__).warning(
+            "DROP_LOG_LEVEL is not one of %s; logging at INFO", ", ".join(_LEVELS))

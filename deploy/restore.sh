@@ -627,7 +627,7 @@ do_undo() {
 [ "$#" -ge 1 ] || usage
 case "$1" in
   --list) [ "$#" -eq 1 ] || usage; do_list; DONE=1 ;;
-  --undo) [ "$#" -ge 2 ] && [ "$#" -le 3 ] || usage; do_undo "$2" "${3:-}" ;;
+  --undo) if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then usage; fi; do_undo "$2" "${3:-}" ;;
   -*) usage ;;
   *) [ "$#" -le 2 ] || usage; do_restore "$1" "${2:-}" ;;
 esac

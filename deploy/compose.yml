@@ -29,6 +29,8 @@ services:
       DROP_ACCESS_TEAM_DOMAIN: ${DROP_ACCESS_TEAM_DOMAIN:?set DROP_ACCESS_TEAM_DOMAIN in .env}
       DROP_ACCESS_AUD: ${DROP_ACCESS_AUD:?set DROP_ACCESS_AUD in .env}
       DROP_OWNER_EMAILS: ${DROP_OWNER_EMAILS:?set DROP_OWNER_EMAILS in .env}
+      # Optional; an unknown level logs one WARNING and keeps INFO.
+      DROP_LOG_LEVEL: ${DROP_LOG_LEVEL:-INFO}
       # Fixed values: set here, never from .env, so .env cannot switch the server to dev mode.
       DROP_ENV: prod
       DROP_AUTH_MODE: access
