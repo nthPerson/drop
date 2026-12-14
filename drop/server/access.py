@@ -1,0 +1,187 @@
+"""Origin-side verification of the Cloudflare Access JWT.
+
+Cloudflare Access sits in front of the server, but the server does not trust that alone: every
+request under /api/v1 must carry a valid `Cf-Access-Jwt-Assertion` signed by the team's Access
+keys, addressed to this application's AUD and naming an owner.
+"""
+
+import json
+import logging
+import sqlite3
+import threading
+import time
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Annotated, Any
+
+import jwt
+from fastapi import Depends, Request
+from fastapi.responses import JSONResponse
+from jwt.algorithms import RSAAlgorithm
+
+from drop.server import db
+
+log = logging.getLogger(__name__)
+
+_ALGORITHMS = ["RS256"]  # fixed; never taken from the token
+_CACHE_SECONDS = 3600
+_MIN_REFETCH_SECONDS = 60
+_FETCH_TIMEOUT_SECONDS = 5
+_MAX_JWKS_BYTES = 1 << 20
+
+
+class AuthError(Exception):
+    """Authentication failed; `code` is for server logs only, never for the client."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class Identity:
+    email: str
+    device_id: str | None
+
+
+class SignedOut(Exception):
+    """Raised by `require_owner`; answered with a uniform 401 by `signed_out_response`."""
+
+
+def signed_out_response(_request: Request, _exc: Exception) -> JSONResponse:
+    return JSONResponse(
+        {"error": {"code": "signed_out", "message": "Sign in through Cloudflare Access."}},
+        status_code=401,
+    )
+
+
+def _https_fetcher(url: str) -> Callable[[], dict]:
+    def fetch() -> dict:
+        with urllib.request.urlopen(url, timeout=_FETCH_TIMEOUT_SECONDS) as resp:
+            return json.loads(resp.read(_MAX_JWKS_BYTES))
+
+    return fetch
+
+
+def _parse_jwks(jwks: dict) -> dict[str, Any]:
+    keys = {}
+    for jwk in jwks.get("keys", []):
+        if not isinstance(jwk, dict) or jwk.get("kty") != "RSA":
+            continue
+        if jwk.get("alg", "RS256") != "RS256" or jwk.get("use", "sig") != "sig":
+            continue
+        kid = jwk.get("kid")
+        if isinstance(kid, str) and kid:
+            keys[kid] = RSAAlgorithm.from_jwk(jwk)
+    return keys
+
+
+class AccessVerifier:
+    def __init__(
+        self,
+        team_domain: str,
+        aud: str,
+        owner_emails: frozenset[str],
+        fetch_jwks: Callable[[], dict] | None = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if not team_domain or not aud or not owner_emails:
+            raise ValueError("Access verification needs a team domain, an AUD and owner emails")
+        self._aud = aud
+        self._issuer = f"https://{team_domain}"
+        self._owners = frozenset(e.lower() for e in owner_emails)
+        self._fetch = fetch_jwks or _https_fetcher(
+            f"https://{team_domain}/cdn-cgi/access/certs"
+        )
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._keys: dict[str, Any] = {}
+        self._fetched_at: float | None = None
+        self._attempted_at: float | None = None
+
+    def verify(self, token: str) -> str:
+        if not token:
+            raise AuthError("missing")
+        try:
+            kid = jwt.get_unverified_header(token).get("kid")
+        except jwt.InvalidTokenError:
+            raise AuthError("invalid") from None
+        if not isinstance(kid, str) or not kid:
+            raise AuthError("invalid")
+        key = self._key_for(kid)
+        if key is None:
+            raise AuthError("invalid")
+        try:
+            claims = jwt.decode(
+                token,
+                key,
+                algorithms=_ALGORITHMS,
+                audience=self._aud,
+                issuer=self._issuer,
+                options={"require": ["exp", "aud", "iss", "email"]},
+            )
+        except jwt.ExpiredSignatureError:
+            raise AuthError("expired") from None
+        except jwt.InvalidAudienceError:
+            raise AuthError("wrong_audience") from None
+        except jwt.InvalidIssuerError:
+            raise AuthError("wrong_issuer") from None
+        except jwt.InvalidTokenError:
+            raise AuthError("invalid") from None
+        email = claims["email"]
+        if not isinstance(email, str):
+            raise AuthError("invalid")
+        email = email.lower()
+        if email not in self._owners:
+            raise AuthError("not_owner")
+        return email
+
+    def _key_for(self, kid: str) -> Any:
+        with self._lock:
+            now = self._clock()
+            stale = self._fetched_at is None or now - self._fetched_at >= _CACHE_SECONDS
+            if stale or kid not in self._keys:
+                self._refresh(now)
+            return self._keys.get(kid)
+
+    def _refresh(self, now: float) -> None:
+        # At most one fetch per minute, whatever triggered it, so tokens with made-up key ids
+        # cannot be used to hammer Cloudflare. A failed fetch keeps the keys already cached.
+        if self._attempted_at is not None and now - self._attempted_at < _MIN_REFETCH_SECONDS:
+            return
+        self._attempted_at = now
+        try:
+            keys = _parse_jwks(self._fetch())
+        except Exception as exc:  # noqa: BLE001 -- network, JSON or key format; fail closed
+            log.warning("access jwks fetch failed: %s", type(exc).__name__)
+            return
+        self._keys = keys
+        self._fetched_at = now
+
+
+def require_owner(
+    request: Request, conn: Annotated[sqlite3.Connection, Depends(db.get_conn)]
+) -> Identity:
+    # Plain `def`: FastAPI runs it in a worker thread, where a blocking JWKS fetch is fine.
+    settings = request.app.state.settings
+    if settings.auth_mode == "dev" and settings.env != "prod" and settings.owner_emails:
+        email = min(settings.owner_emails)
+    elif settings.auth_mode == "access":
+        token = request.headers.get("cf-access-jwt-assertion", "")
+        try:
+            email = request.app.state.access_verifier.verify(token)
+        except AuthError as exc:
+            log.info("access denied: %s", exc.code)
+            raise SignedOut from None
+    else:
+        log.warning("access denied: auth_mode %r unusable", settings.auth_mode)
+        raise SignedOut
+    device_id = request.headers.get("x-drop-device")
+    if device_id:
+        row = conn.execute(
+            "SELECT id FROM devices WHERE id = ? AND revoked_at IS NULL", (device_id,)
+        ).fetchone()
+        device_id = row["id"] if row else None
+    return Identity(email=email, device_id=device_id or None)
