@@ -57,9 +57,16 @@ def test_debug_is_dropped_unless_drop_log_level_asks_for_it(capsys):
     assert json.loads(lines(capsys)[0])["message"] == "shown"
 
 
-def test_an_unknown_log_level_is_refused():
-    with pytest.raises(ValueError, match="DROP_LOG_LEVEL"):
-        logs.configure_logging({"DROP_LOG_LEVEL": "loud"})
+def test_an_unknown_log_level_falls_back_to_info_with_a_warning(capsys):
+    # A typo in .env must not keep the server from starting: it logs at INFO and says so.
+    logs.configure_logging({"DROP_LOG_LEVEL": "loud"})
+    (line,) = lines(capsys)
+    record = json.loads(line)
+    assert record["level"] == "WARNING" and record["logger"] == "drop.server.logs"
+    assert "DROP_LOG_LEVEL" in record["message"] and "INFO" in record["message"]
+    logging.getLogger("drop.x").debug("hidden")
+    logging.getLogger("drop.x").info("shown")
+    assert [json.loads(x)["message"] for x in lines(capsys)] == ["shown"]
 
 
 def test_pytest_capture_still_sees_drop_records(caplog, capsys):
