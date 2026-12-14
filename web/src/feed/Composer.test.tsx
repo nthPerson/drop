@@ -1,0 +1,125 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import type { Item, ServerLimits } from "../api/types";
+import { Composer } from "./Composer";
+
+const limits: ServerLimits = {
+  chunk_bytes: 8388608,
+  max_item_bytes: 104857600,
+  quota_bytes: 21474836480,
+  used_bytes: 0,
+  expiry_days: 30,
+};
+
+const item = (over: Partial<Item> = {}): Item => ({
+  id: "01JFAKE",
+  kind: "text",
+  title: "",
+  text: "hi",
+  sender: null,
+  target_device: null,
+  origin: "web",
+  total_bytes: 0,
+  file_count: 0,
+  created_at: "2026-12-14T10:42:00Z",
+  expires_at: "2027-01-13T10:42:00Z",
+  pinned: false,
+  entries: [],
+  deliveries: [],
+  ...over,
+});
+
+type Handler = (path: string, init: RequestInit) => Promise<Response>;
+
+function serve(handler: Handler) {
+  const f = vi.fn((url: string, init: RequestInit = {}) => handler(url.replace("/api/v1", ""), init));
+  vi.stubGlobal("fetch", f);
+  return f;
+}
+
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+
+function bigFile(name: string, size: number): File {
+  const file = new File([], name);
+  Object.defineProperty(file, "size", { value: size });
+  return file;
+}
+
+test("Enter sends the text, Shift+Enter does not", async () => {
+  const f = serve(async () => json(201, item()));
+  const onSent = vi.fn();
+  render(<Composer limits={limits} signedOut={false} onSent={onSent} />);
+  const box = screen.getByPlaceholderText("Type, paste or drop anything…");
+  fireEvent.change(box, { target: { value: "hi" } });
+  fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+  expect(f).not.toHaveBeenCalled();
+  fireEvent.keyDown(box, { key: "Enter" });
+  await vi.waitFor(() => expect(onSent).toHaveBeenCalledWith(item()));
+  const [path, init] = f.mock.calls[0];
+  expect(path).toBe("/api/v1/items");
+  expect(JSON.parse(init?.body as string)).toEqual({ kind: "text", text: "hi" });
+  expect(box).toHaveValue("");
+});
+
+test("a selection over the item limit is refused before uploading", () => {
+  const f = serve(async () => json(500, {}));
+  render(<Composer limits={limits} signedOut={false} onSent={() => {}} />);
+  fireEvent.change(screen.getByTestId("file-input"), {
+    target: { files: [bigFile("a.bin", 60 * 1024 * 1024), bigFile("b.bin", 50 * 1024 * 1024)] },
+  });
+  expect(screen.getByRole("alert")).toHaveTextContent("That's over the 100 MB limit.");
+  expect(screen.queryByTestId("pending-card")).toBeNull();
+  expect(f).not.toHaveBeenCalled();
+});
+
+test("picked files are sent as one item and the pending card goes away", async () => {
+  const sent = item({ kind: "files", file_count: 2 });
+  let posted: unknown;
+  serve(async (path, init) => {
+    if (path === "/blobs/check") return json(200, { present: JSON.parse(init.body as string).sha256 });
+    posted = JSON.parse(init.body as string);
+    return json(201, sent);
+  });
+  const onSent = vi.fn();
+  render(<Composer limits={limits} signedOut={false} onSent={onSent} />);
+  fireEvent.change(screen.getByTestId("file-input"), {
+    target: { files: [new File(["a"], "a.txt", { type: "text/plain" }), new File(["b"], "b.txt")] },
+  });
+  expect(screen.getByTestId("pending-card")).toHaveTextContent("2 files");
+  await vi.waitFor(() => expect(onSent).toHaveBeenCalledWith(sent));
+  expect(screen.queryByTestId("pending-card")).toBeNull();
+  expect(posted).toMatchObject({
+    kind: "files",
+    entries: [
+      { path: "a.txt", size: 1, mime: "text/plain" },
+      { path: "b.txt", size: 1 },
+    ],
+  });
+});
+
+test("the server's refusal is shown on the pending card", async () => {
+  serve(async (path, init) => {
+    if (path === "/blobs/check") return json(200, { present: JSON.parse(init.body as string).sha256 });
+    return json(428, { error: { code: "device_required", message: "Name this device first." } });
+  });
+  render(<Composer limits={limits} signedOut={false} onSent={() => {}} />);
+  fireEvent.change(screen.getByTestId("file-input"), { target: { files: [new File(["a"], "a.txt")] } });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Name this device first.");
+});
+
+test("a paused upload says so, and Cancel removes it without an error", async () => {
+  // Every request hangs until it is aborted.
+  serve(
+    (_path, init) =>
+      new Promise((_, fail) => init.signal?.addEventListener("abort", () => fail(init.signal?.reason))),
+  );
+  render(<Composer limits={limits} signedOut onSent={() => {}} />);
+  fireEvent.change(screen.getByTestId("file-input"), { target: { files: [new File(["a"], "a.txt")] } });
+  const card = screen.getByTestId("pending-card");
+  expect(card).toHaveTextContent("a.txt");
+  expect(card).toHaveTextContent("Paused — sign in to continue");
+  expect(card.querySelector("progress")).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByTestId("pending-card")).toBeNull();
+  await new Promise((r) => setTimeout(r, 20));
+  expect(screen.queryByRole("alert")).toBeNull();
+});

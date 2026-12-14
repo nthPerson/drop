@@ -79,6 +79,26 @@ test("refresh keeps live items newer than the page", () => {
   expect(ids(s)).toEqual(["04", "05", "07", "08"]);
 });
 
+test("refresh resets the feed when more than a page arrived while away, leaving no gap", () => {
+  // 03..06 are unseen and older than the fresh page; appending would hide them between the ranges.
+  const s = refreshMerge(state(["01", "02"], null), page(["09", "08", "07"], "07"));
+  expect(ids(s)).toEqual(["07", "08", "09"]);
+  expect(s.nextBefore).toBe("07");
+  expect(s.loaded).toBe(true);
+});
+
+test("refresh still merges a page that reaches the start of the feed", () => {
+  const s = refreshMerge(state(["01", "02"], null), page(["09", "08"], null));
+  expect(ids(s)).toEqual(["08", "09"]);
+  expect(s.nextBefore).toBeNull();
+});
+
+test("the item.created echo of a just-sent item does not duplicate it", () => {
+  let s = upsert(state(["01"], null), item("02"));
+  s = upsert(s, item("02", { pinned: true }));
+  expect(ids(s)).toEqual(["01", "02"]);
+});
+
 test("refresh replaces stale copies with the server's", () => {
   const s = refreshMerge(state(["04", "05"], null), { items: [item("05", { pinned: true }), item("04")], next_before: null });
   expect(s.items.find((x) => x.id === "05")?.pinned).toBe(true);

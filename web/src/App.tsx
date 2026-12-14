@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, onSignedOut, waitForSignIn } from "./api/client";
-import type { Device, Me } from "./api/types";
+import type { Device, Item, Me } from "./api/types";
 import { DeviceGate, type RegisteredMe } from "./device/DeviceGate";
+import { Composer } from "./feed/Composer";
 import { Feed } from "./feed/Feed";
 import { formatBytes } from "./lib/format";
 
@@ -24,7 +25,7 @@ export function App() {
   return (
     <div className="app">
       {signedOut && <SignedOutBanner />}
-      <DeviceGate>{(me) => <Shell me={me} />}</DeviceGate>
+      <DeviceGate>{(me) => <Shell me={me} signedOut={signedOut} />}</DeviceGate>
     </div>
   );
 }
@@ -41,9 +42,17 @@ function SignedOutBanner() {
   );
 }
 
-function Shell({ me }: { me: RegisteredMe }) {
+function Shell({ me, signedOut }: { me: RegisteredMe; signedOut: boolean }) {
   const [activity, setActivity] = useState(0);
+  const [sent, setSent] = useState<Item | null>(null);
   const onActivity = useCallback(() => setActivity((n) => n + 1), []);
+  const onSent = useCallback(
+    (item: Item) => {
+      setSent(item);
+      onActivity();
+    },
+    [onActivity],
+  );
 
   return (
     <div className="shell">
@@ -54,9 +63,10 @@ function Shell({ me }: { me: RegisteredMe }) {
         </span>
       </header>
       <Rail me={me} refreshKey={activity} />
-      <Feed onActivity={onActivity} />
-      {/* Task 10: the composer mounts here. */}
-      <footer className="composer-slot" />
+      <Feed onActivity={onActivity} sent={sent} />
+      <footer className="composer-slot">
+        <Composer limits={me.server} signedOut={signedOut} onSent={onSent} />
+      </footer>
     </div>
   );
 }
