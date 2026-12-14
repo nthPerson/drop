@@ -31,7 +31,7 @@ check_redirect() {
   host=""
   # Only a plain host (letters, digits, dots, hyphens), an optional port, then a path, query,
   # fragment or the end. Userinfo ("a@b"), backslashes and anything else do not parse: FAIL.
-  if [[ "$location" =~ ^https://([A-Za-z0-9.-]+)(:[0-9]*)?([/?#]|$) ]]; then
+  if [[ "$location" =~ ^https://([A-Za-z0-9.-]+)(:[0-9]+)?([/?#]|$) ]]; then
     host="$(printf '%s' "${BASH_REMATCH[1]}" | tr 'A-Z' 'a-z')"
   fi
   if [ "$code" = 302 ] && [ -n "$team" ] && [ "$host" = "$team" ]; then
