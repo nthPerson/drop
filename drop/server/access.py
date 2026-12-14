@@ -21,11 +21,14 @@ from fastapi.responses import JSONResponse
 from jwt.algorithms import RSAAlgorithm
 
 from drop.server import db
+from drop.server.config import NON_PRODUCTION_ENVS
 
 log = logging.getLogger(__name__)
 
 _ALGORITHMS = ["RS256"]  # fixed; never taken from the token
 _CACHE_SECONDS = 3600
+_MAX_KEY_AGE_SECONDS = 24 * 3600  # without a successful refresh, cached keys are dropped
+_LEEWAY_SECONDS = 30  # clock skew tolerated for iat and nbf
 _MIN_REFETCH_SECONDS = 60
 _FETCH_TIMEOUT_SECONDS = 5
 _MAX_JWKS_BYTES = 1 << 20
@@ -121,7 +124,12 @@ class AccessVerifier:
                 audience=self._aud,
                 issuer=self._issuer,
                 options={"require": ["exp", "aud", "iss", "email"]},
+                leeway=_LEEWAY_SECONDS,
             )
+            # The leeway is for tokens minted slightly "in the future" by Cloudflare's clock;
+            # expiry stays strict, so a token is never honoured after its exp.
+            if int(claims["exp"]) <= time.time():  # PyJWT has checked int() works
+                raise jwt.ExpiredSignatureError
         except jwt.ExpiredSignatureError:
             raise AuthError("expired") from None
         except jwt.InvalidAudienceError:
@@ -144,6 +152,9 @@ class AccessVerifier:
             stale = self._fetched_at is None or now - self._fetched_at >= _CACHE_SECONDS
             if stale or kid not in self._keys:
                 self._refresh(now)
+            if self._keys and now - self._fetched_at >= _MAX_KEY_AGE_SECONDS:
+                log.warning("access jwks dropped: no successful refresh for 24 hours")
+                self._keys = {}
             return self._keys.get(kid)
 
     def _refresh(self, now: float) -> None:
@@ -156,28 +167,42 @@ class AccessVerifier:
             keys = _parse_jwks(self._fetch())
         except Exception as exc:  # noqa: BLE001 -- network, JSON or key format; fail closed
             log.warning("access jwks fetch failed: %s", type(exc).__name__)
+            if self._keys:
+                log.warning(
+                    "access jwks: serving cached keys %d s old", now - self._fetched_at
+                )
             return
         self._keys = keys
         self._fetched_at = now
 
 
-def require_owner(
-    request: Request, conn: Annotated[sqlite3.Connection, Depends(db.get_conn)]
-) -> Identity:
-    # Plain `def`: FastAPI runs it in a worker thread, where a blocking JWKS fetch is fine.
+def _verified_email(request: Request) -> str:
+    # No database access here: an unauthenticated request must never reach SQLite.
     settings = request.app.state.settings
-    if settings.auth_mode == "dev" and settings.env != "prod" and settings.owner_emails:
-        email = min(settings.owner_emails)
-    elif settings.auth_mode == "access":
+    if settings.auth_mode == "dev":
+        if settings.env in NON_PRODUCTION_ENVS and settings.owner_emails:
+            return min(settings.owner_emails)
+        log.warning("access denied: dev auth refused for env %r", settings.env)
+        raise SignedOut
+    if settings.auth_mode == "access":
         token = request.headers.get("cf-access-jwt-assertion", "")
         try:
-            email = request.app.state.access_verifier.verify(token)
+            return request.app.state.access_verifier.verify(token)
         except AuthError as exc:
             log.info("access denied: %s", exc.code)
             raise SignedOut from None
-    else:
-        log.warning("access denied: auth_mode %r unusable", settings.auth_mode)
-        raise SignedOut
+    log.warning("access denied: auth_mode %r unusable", settings.auth_mode)
+    raise SignedOut
+
+
+def require_owner(
+    request: Request,
+    email: Annotated[str, Depends(_verified_email)],
+    conn: Annotated[sqlite3.Connection, Depends(db.get_conn)],
+) -> Identity:
+    # Plain `def`s: FastAPI runs them in worker threads, where a blocking JWKS fetch is fine.
+    # FastAPI resolves sub-dependencies in parameter order, so `_verified_email` has passed
+    # before `get_conn` opens a connection (pinned by a test).
     device_id = request.headers.get("x-drop-device")
     if device_id:
         row = conn.execute(

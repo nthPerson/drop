@@ -190,15 +190,29 @@ def test_device_header(client, conn):
     assert me("nope") is None
 
 
-def test_dev_mode_refused_in_prod(settings):
+@pytest.mark.parametrize("env", ["prod", "staging", "production", ""])
+def test_dev_identity_only_in_dev_and_test(settings, env):
     from dataclasses import replace
 
     from starlette.testclient import TestClient
 
     from drop.server.app_web import build_web_app
-    app = build_web_app(replace(settings, env="prod"))
+    app = build_web_app(replace(settings, env=env))
     with TestClient(app) as c:
         assert c.get("/api/v1/me").status_code == 401
+
+
+@pytest.mark.parametrize("env", ["staging", "production", "PROD", ""])
+def test_from_env_rejects_unknown_env(env):
+    from drop.server.config import Settings
+    with pytest.raises(ValueError, match="DROP_ENV"):
+        Settings.from_env({"DROP_ENV": env, "DROP_AUTH_MODE": "dev"})
+
+
+@pytest.mark.parametrize("env", ["dev", "test"])
+def test_from_env_accepts_non_production_envs(env):
+    from drop.server.config import Settings
+    assert Settings.from_env({"DROP_ENV": env, "DROP_AUTH_MODE": "dev"}).env == env
 
 
 def test_every_route_but_healthz_requires_owner(access_client):
@@ -229,3 +243,51 @@ def test_default_fetcher_url_and_timeout(access_keys, monkeypatch):
     v = AccessVerifier("team.cloudflareaccess.com", "AUD", OWNERS)
     assert v.verify(access_keys.make_token(**GOOD)) == "owner@example.com"
     assert seen == {"url": "https://team.cloudflareaccess.com/cdn-cgi/access/certs", "timeout": 5}
+
+
+def test_clock_skew_leeway_for_iat_and_nbf(access_keys):
+    v = _verifier(access_keys.jwks, [], [0.0])
+    soon = int(time.time()) + 10
+    assert v.verify(access_keys.make_token(**GOOD, iat=soon, nbf=soon)) == "owner@example.com"
+    assert _code(v, access_keys.make_token(**{**GOOD, "exp": int(time.time()) - 60})) == "expired"
+    assert _code(v, access_keys.make_token(**GOOD, nbf=int(time.time()) + 120)) == "invalid"
+    assert _code(v, access_keys.make_token(**{**GOOD, "exp": str(int(time.time()) - 5)})) == "expired"
+    assert v.verify(access_keys.make_token(**{**GOOD, "exp": str(int(time.time()) + 60)}))
+
+
+def test_stale_cache_warns_then_is_dropped_after_a_day(access_keys, caplog):
+    import logging
+    calls, now, fail = [], [1000.0], [False]
+    def jwks():
+        if fail[0]:
+            raise OSError("down")
+        return access_keys.jwks
+    v = _verifier(jwks, calls, now)
+    v.verify(access_keys.make_token(**GOOD))
+    fail[0] = True
+    now[0] += 3601
+    with caplog.at_level(logging.WARNING, logger="drop.server.access"):
+        assert v.verify(access_keys.make_token(**GOOD)) == "owner@example.com"
+    assert any("cached" in r.getMessage() for r in caplog.records)
+    now[0] += 86400 - 3601 - 1
+    assert v.verify(access_keys.make_token(**GOOD)) == "owner@example.com"
+    now[0] += 2
+    assert _code(v, access_keys.make_token(**GOOD)) == "invalid"
+    fail[0] = False
+    now[0] += 61
+    assert v.verify(access_keys.make_token(**GOOD)) == "owner@example.com"
+
+
+def test_unauthenticated_request_never_touches_database(access_client, monkeypatch):
+    from drop.server import db
+
+    def unusable_conn():
+        raise RuntimeError("database must not be touched")
+    def unusable_connect(*_args):
+        raise RuntimeError("database must not be touched")
+    access_client.app.dependency_overrides[db.get_conn] = unusable_conn
+    monkeypatch.setattr(db, "connect", unusable_connect)
+    r = access_client.get("/api/v1/me", headers={"X-Drop-Device": "D1"})
+    assert r.status_code == 401 and r.json()["error"]["code"] == "signed_out"
+    r = access_client.get("/api/v1/me", headers={"Cf-Access-Jwt-Assertion": "garbage"})
+    assert r.status_code == 401

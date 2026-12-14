@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, FastAPI, Request
+from starlette.types import ASGIApp
 
 from drop.server import db
 from drop.server.access import (
@@ -14,7 +15,7 @@ from drop.server.access import (
     signed_out_response,
 )
 from drop.server.config import Settings
-from drop.server.guards import MutationGuard, ResponseHeaders
+from drop.server.guards import MutationGuard, ResponseHeaders, internal_error_response
 
 # Every route under /api/v1 belongs on this router: its dependency makes `require_owner` run
 # before any handler. Add routes here, never on the app directly. /healthz is the only exemption.
@@ -47,6 +48,13 @@ def me(
     }
 
 
+class _DropApp(FastAPI):
+    def build_middleware_stack(self) -> ASGIApp:
+        # Starlette puts ServerErrorMiddleware outside every add_middleware layer, so a 500
+        # would skip ResponseHeaders. Wrapping the finished stack covers every response.
+        return ResponseHeaders(super().build_middleware_stack())
+
+
 def build_web_app(
     settings: Settings, *, fetch_jwks: Callable[[], dict] | None = None
 ) -> FastAPI:
@@ -60,7 +68,7 @@ def build_web_app(
             conn.close()
         yield
 
-    app = FastAPI(
+    app = _DropApp(
         title="Drop", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
     )
     app.state.settings = settings
@@ -72,9 +80,8 @@ def build_web_app(
             fetch_jwks=fetch_jwks,
         )
     app.add_exception_handler(SignedOut, signed_out_response)
-    # add_middleware wraps outward: ResponseHeaders is outermost, so guard refusals get it too.
+    app.add_exception_handler(Exception, internal_error_response)
     app.add_middleware(MutationGuard, public_origin=settings.public_origin)
-    app.add_middleware(ResponseHeaders)
 
     @app.get("/healthz")
     def healthz() -> dict[str, bool]:
