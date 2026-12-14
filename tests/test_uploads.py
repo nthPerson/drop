@@ -328,3 +328,150 @@ def test_oversized_body_is_cut_off_early(app, client, conn, settings):
     status, pieces_read = _asgi_put(app, uid, (b"z" * 30 for _ in range(1000)))
     assert status == 413 and pieces_read == 4
     assert _received(conn, uid) == 0 and _tmp_len(settings, uid) == 0
+
+
+# --- DELETE /uploads/{id} -------------------------------------------------------------------
+
+
+def test_delete_releases_reservation(small_quota_client, settings):
+    c = small_quota_client
+    uid = c.post("/api/v1/uploads", json={"size": 10}).json()["id"]
+    _put(c, uid, 0, b"12345")
+    assert c.post("/api/v1/uploads", json={"size": 1}).status_code == 507
+    r = c.delete(f"/api/v1/uploads/{uid}")
+    assert r.status_code == 204 and r.content == b""
+    assert c.post("/api/v1/uploads", json={"size": 10}).status_code == 201
+    assert not (settings.data_dir / "blobs" / "tmp" / uid).exists()
+
+
+def test_after_delete_everything_is_not_found(client, settings):
+    uid = client.post("/api/v1/uploads", json={"size": 3}).json()["id"]
+    _put(client, uid, 0, b"abc")
+    assert client.delete(f"/api/v1/uploads/{uid}").status_code == 204
+    for r in (client.get(f"/api/v1/uploads/{uid}"), _put(client, uid, 0, b"abc"),
+              _finish(client, uid, b"abc"), client.delete(f"/api/v1/uploads/{uid}")):
+        assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
+    assert not (settings.data_dir / "blobs" / "tmp" / uid).exists()
+
+
+def test_delete_of_finished_upload_is_not_found(client, blobs):
+    uid = client.post("/api/v1/uploads", json={"size": 2}).json()["id"]
+    _put(client, uid, 0, b"ok")
+    h = _finish(client, uid, b"ok").json()["sha256"]
+    assert client.delete(f"/api/v1/uploads/{uid}").status_code == 404
+    assert blobs.exists(h)
+
+
+def test_delete_with_missing_temp_file(client, settings):
+    uid = client.post("/api/v1/uploads", json={"size": 2}).json()["id"]
+    (settings.data_dir / "blobs" / "tmp" / uid).unlink()
+    assert client.delete(f"/api/v1/uploads/{uid}").status_code == 204
+
+
+@pytest.mark.parametrize("uid", ["%2E%2E", "nope", "0" * 25, "8" + "0" * 25, "01" + "0" * 24])
+def test_delete_bad_or_unknown_id(client, uid):
+    r = client.delete(f"/api/v1/uploads/{uid}")
+    assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
+
+
+def _traced(monkeypatch):
+    """Log the order in which a chunk is recorded and an upload is deleted."""
+    from drop.server import uploads
+
+    events = []
+    record, delete = uploads._record, uploads._delete
+
+    def traced_record(*args):
+        record(*args)
+        events.append("record")
+
+    def traced_delete(*args):
+        result = delete(*args)
+        events.append("delete")
+        return result
+
+    monkeypatch.setattr(uploads, "_record", traced_record)
+    monkeypatch.setattr(uploads, "_delete", traced_delete)
+    return events
+
+
+def _async_client(app):
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver",
+                             headers={"Origin": "https://drop.test"})
+
+
+def test_delete_waits_for_a_streaming_put(app, client, conn, settings, monkeypatch):
+    events = _traced(monkeypatch)
+    data = bytes(range(256)) * 4
+    uid = client.post("/api/v1/uploads", json={"size": len(data)}).json()["id"]
+
+    async def slow_body():
+        for i in range(0, len(data), 128):
+            await asyncio.sleep(0.02)
+            yield data[i:i + 128]
+
+    async def race():
+        async with _async_client(app) as ac:
+            put = asyncio.create_task(ac.put(
+                f"/api/v1/uploads/{uid}?offset=0", content=slow_body(),
+                headers={"Content-Type": "application/octet-stream"}))
+            await asyncio.sleep(0.05)  # the PUT is streaming and holds the upload
+            deleted = await ac.delete(f"/api/v1/uploads/{uid}")
+            return await put, deleted
+
+    put, deleted = asyncio.run(race())
+    assert put.json() == {"received": len(data)} and deleted.status_code == 204
+    assert events == ["record", "delete"]  # the DELETE waited for the PUT to finish
+    assert not (settings.data_dir / "blobs" / "tmp" / uid).exists()
+    assert client.get(f"/api/v1/uploads/{uid}").status_code == 404
+
+
+def test_put_queued_behind_a_delete_is_not_found(app, client, settings, monkeypatch):
+    from drop.server import uploads
+
+    events = _traced(monkeypatch)
+    uid = client.post("/api/v1/uploads", json={"size": 4}).json()["id"]
+
+    async def race():
+        async with _async_client(app) as ac:
+            async with uploads._locks.hold(uid):  # stand-in for a request already in progress
+                deleted = asyncio.create_task(ac.delete(f"/api/v1/uploads/{uid}"))
+                await asyncio.sleep(0.05)  # the DELETE is queued on the lock first
+                put = asyncio.create_task(ac.put(
+                    f"/api/v1/uploads/{uid}?offset=0", content=b"abcd",
+                    headers={"Content-Type": "application/octet-stream"}))
+                await asyncio.sleep(0.05)  # then the PUT
+            return await deleted, await put
+
+    deleted, put = asyncio.run(race())
+    assert deleted.status_code == 204
+    assert put.status_code == 404 and put.json()["error"]["code"] == "not_found"
+    assert events == ["delete"]
+    assert not (settings.data_dir / "blobs" / "tmp" / uid).exists()
+
+
+@pytest.mark.parametrize("delay", [0, 0.01, 0.03, 0.06])
+def test_put_racing_delete_never_errors_or_leaves_a_file(app, client, settings, delay):
+    data = b"q" * 1024
+    uid = client.post("/api/v1/uploads", json={"size": len(data)}).json()["id"]
+
+    async def body():
+        for i in range(0, len(data), 256):
+            await asyncio.sleep(0.01)
+            yield data[i:i + 256]
+
+    async def race():
+        async with _async_client(app) as ac:
+            put = asyncio.create_task(ac.put(
+                f"/api/v1/uploads/{uid}?offset=0", content=body(),
+                headers={"Content-Type": "application/octet-stream"}))
+            await asyncio.sleep(delay)
+            deleted = await ac.delete(f"/api/v1/uploads/{uid}")
+            return await put, deleted
+
+    put, deleted = asyncio.run(race())
+    assert deleted.status_code == 204
+    completed = put.status_code == 200 and put.json() == {"received": len(data)}
+    refused = put.status_code == 404 and put.json()["error"]["code"] == "not_found"
+    assert completed or refused
+    assert not (settings.data_dir / "blobs" / "tmp" / uid).exists()
