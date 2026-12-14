@@ -1,6 +1,7 @@
 import pytest
 from starlette.testclient import TestClient
 
+from drop.server import db
 from drop.server.app_web import build_web_app
 from drop.server.config import Settings
 
@@ -28,3 +29,11 @@ def app(settings):
 def client(app):
     with TestClient(app, headers={"Origin": "https://drop.test"}) as c:
         yield c
+
+
+@pytest.fixture
+def conn(settings):
+    c = db.connect(settings.data_dir / "drop.db")
+    db.migrate(c)
+    yield c
+    c.close()
