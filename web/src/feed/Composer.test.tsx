@@ -60,6 +60,17 @@ test("Enter sends the text, Shift+Enter does not", async () => {
   expect(box).toHaveValue("");
 });
 
+test("the Enter that commits an input-method composition does not send", () => {
+  const f = serve(async () => json(201, item()));
+  render(<Composer limits={limits} signedOut={false} onSent={() => {}} />);
+  const box = screen.getByPlaceholderText("Type, paste or drop anything…");
+  fireEvent.change(box, { target: { value: "にほん" } });
+  fireEvent.keyDown(box, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(box, { key: "Enter", keyCode: 229 }); // Safari: isComposing is already false
+  expect(f).not.toHaveBeenCalled();
+  expect(box).toHaveValue("にほん");
+});
+
 test("a selection over the item limit is refused before uploading", () => {
   const f = serve(async () => json(500, {}));
   render(<Composer limits={limits} signedOut={false} onSent={() => {}} />);
@@ -94,6 +105,58 @@ test("picked files are sent as one item and the pending card goes away", async (
       { path: "b.txt", size: 1 },
     ],
   });
+});
+
+/** Files as a folder picker gives them, each with its `webkitRelativePath`. */
+function inFolder(path: string, file: File): File {
+  Object.defineProperty(file, "webkitRelativePath", { value: path });
+  return file;
+}
+
+const hangUntilAborted = (_path: string, init: RequestInit) =>
+  new Promise<Response>((_, fail) => init.signal?.addEventListener("abort", () => fail(init.signal?.reason)));
+
+test("a selection spanning two folders is sent as two items, each with its own card", async () => {
+  const posted: unknown[] = [];
+  serve(async (path, init) => {
+    if (path === "/blobs/check") return json(200, { present: JSON.parse(init.body as string).sha256 });
+    posted.push(JSON.parse(init.body as string));
+    return json(201, item({ id: `I${posted.length}`, kind: "dir" }));
+  });
+  const onSent = vi.fn();
+  render(<Composer limits={limits} signedOut={false} onSent={onSent} />);
+  fireEvent.change(screen.getByTestId("folder-input"), {
+    target: { files: [inFolder("p/a.txt", new File(["a"], "a.txt")), inFolder("q/b.txt", new File(["b"], "b.txt"))] },
+  });
+  expect(screen.getAllByTestId("pending-card").map((c) => c.querySelector(".file-name")?.textContent)).toEqual([
+    "p",
+    "q",
+  ]);
+  await vi.waitFor(() => expect(onSent).toHaveBeenCalledTimes(2));
+  expect(posted).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ kind: "dir", entries: [expect.objectContaining({ path: "p/a.txt" })] }),
+      expect.objectContaining({ kind: "dir", entries: [expect.objectContaining({ path: "q/b.txt" })] }),
+    ]),
+  );
+});
+
+test("the item limit applies to each item of a split selection", () => {
+  serve(hangUntilAborted);
+  render(<Composer limits={limits} signedOut={false} onSent={() => {}} />);
+  fireEvent.change(screen.getByTestId("folder-input"), {
+    target: {
+      files: [
+        inFolder("p/a.bin", bigFile("a.bin", 60 * 1024 * 1024)),
+        inFolder("q/b.bin", bigFile("b.bin", 50 * 1024 * 1024)),
+        inFolder("r/c.bin", bigFile("c.bin", 101 * 1024 * 1024)),
+      ],
+    },
+  });
+  // p and q are each under the limit and go; r alone is over it and is refused.
+  expect(screen.getAllByTestId("pending-card")).toHaveLength(2);
+  expect(screen.getByRole("alert")).toHaveTextContent("That's over the 100 MB limit.");
+  for (const button of screen.getAllByRole("button", { name: "Cancel" })) fireEvent.click(button);
 });
 
 test("the server's refusal is shown on the pending card", async () => {

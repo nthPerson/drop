@@ -8,6 +8,7 @@ const HASH_SLICE_BYTES = 4 * 1024 * 1024;
 const MAX_RETRIES = 5;
 const RETRY_BASE_MS = 1000;
 const PARALLEL_FILES = 2;
+const MIN_CHUNK_BYTES = 256 * 1024;
 
 export interface UploadOptions {
   chunkBytes: number;
@@ -97,25 +98,41 @@ async function isPresent(sha256: string, signal?: AbortSignal): Promise<boolean>
   return r.present.includes(sha256);
 }
 
+/** A PUT answered 200 whose `received` did not move past its offset: the link is stalling. */
+class NoProgressError extends Error {
+  constructor() {
+    super("The upload is not making progress.");
+    this.name = "NoProgressError";
+  }
+}
+
 /**
- * Sends `file` from `start` in chunks. After a sign-out (once signed in again) or a dropped
- * connection (after a back-off) it asks the server how much arrived and continues from there; a
- * 409 `offset_gap` says the same in its body.
+ * Sends `file` from `start` in chunks. After a sign-out (once signed in again) or a failed PUT
+ * (after a back-off) it asks the server how much arrived and continues from there; a 409
+ * `offset_gap` says the same in its body. A failed PUT halves the chunk (a slow link gets cut by
+ * proxies mid-chunk) and each successful one doubles it back up to `chunkBytes`. The retry budget
+ * counts failures in a row without progress: whenever the server's count moved past the failed
+ * attempt's offset, it starts again.
  */
 async function putChunks(file: Blob, id: string, start: number, opts: UploadOptions): Promise<void> {
   const { chunkBytes, signal, onProgress } = opts;
+  const minChunk = Math.min(MIN_CHUNK_BYTES, chunkBytes);
+  let chunk = chunkBytes;
   let offset = start;
   let failures = 0;
   while (offset < file.size) {
+    const attempt = offset;
     try {
       const r = await api<{ received: number }>(`/uploads/${id}?offset=${offset}`, {
         method: "PUT",
-        body: file.slice(offset, offset + chunkBytes),
+        body: file.slice(offset, offset + chunk),
         headers: { "Content-Type": "application/octet-stream" },
         signal,
       });
+      if (r.received <= attempt) throw new NoProgressError();
       offset = r.received;
       failures = 0;
+      chunk = Math.min(chunk * 2, chunkBytes);
       onProgress?.(offset);
       continue;
     } catch (e) {
@@ -124,12 +141,18 @@ async function putChunks(file: Blob, id: string, start: number, opts: UploadOpti
         offset = e.detail.received;
         continue;
       }
-      if (e instanceof SignedOutError) await abortable(waitForSignIn(), signal);
-      else if (isTransient(e) && ++failures <= MAX_RETRIES) await sleep(backoffMs(failures), signal);
-      else throw e;
+      if (e instanceof SignedOutError) {
+        await abortable(waitForSignIn(), signal);
+      } else if (isTransient(e) && ++failures <= MAX_RETRIES) {
+        chunk = Math.max(Math.floor(chunk / 2), minChunk);
+        await sleep(backoffMs(failures), signal);
+      } else {
+        throw e;
+      }
     }
     const status = await call(() => api<{ received: number }>(`/uploads/${id}`, { signal }), signal);
     offset = status.received;
+    if (offset > attempt) failures = 0;
     onProgress?.(offset);
   }
 }
@@ -144,9 +167,19 @@ async function finish(id: string, sha256: string, signal?: AbortSignal): Promise
 }
 
 /**
+ * Gives back the quota the server reserved for an upload that will not finish. Best effort: one
+ * attempt, deliberately not under the (possibly aborted) signal, and failures are ignored — the
+ * server's sweep removes what is left.
+ */
+function release(id: string): void {
+  api(`/uploads/${id}`, { method: "DELETE" }).catch(() => {});
+}
+
+/**
  * Stores `file` as a blob unless the server has it already: hash, `/blobs/check`, then a resumable
  * chunked upload. Pauses while signed out and survives dropped connections; an abort rejects with
- * an `AbortError` and is never retried.
+ * an `AbortError` and is never retried. An upload that was created but does not finish, for any
+ * reason, is released.
  */
 export async function uploadBlob(file: Blob, opts: UploadOptions): Promise<{ sha256: string; size: number }> {
   const { signal, onProgress } = opts;
@@ -157,16 +190,31 @@ export async function uploadBlob(file: Blob, opts: UploadOptions): Promise<{ sha
       () => api<{ id: string; received: number }>("/uploads", { method: "POST", body: { size }, signal }),
       signal,
     );
-    await putChunks(file, upload.id, upload.received, opts);
-    await finish(upload.id, sha256, signal);
+    try {
+      await putChunks(file, upload.id, upload.received, opts);
+      await finish(upload.id, sha256, signal);
+    } catch (e) {
+      release(upload.id);
+      throw e;
+    }
   }
   onProgress?.(size);
   return { sha256, size };
 }
 
+let thumbnailTurn: Promise<unknown> = Promise.resolve();
+
+/** Decoding an image takes a lot of memory, so thumbnails are made one at a time across uploads. */
+function makeThumbnailInTurn(file: File, signal?: AbortSignal): Promise<Blob | null> {
+  const made = thumbnailTurn.then(() => (signal?.aborted ? null : makeThumbnail(file)));
+  thumbnailTurn = made.catch(() => {});
+  return made;
+}
+
 /** A thumbnail is a nicety: without one (or if it fails to upload) the item is sent anyway. */
 async function uploadThumbnail(file: File, opts: UploadOptions): Promise<string | undefined> {
-  const thumb = await makeThumbnail(file);
+  const thumb = await makeThumbnailInTurn(file, opts.signal);
+  opts.signal?.throwIfAborted();
   if (!thumb) return undefined;
   try {
     return (await uploadBlob(thumb, { chunkBytes: opts.chunkBytes, signal: opts.signal })).sha256;
@@ -179,28 +227,20 @@ async function uploadThumbnail(file: File, opts: UploadOptions): Promise<string 
 /** `2026-12-14T19:03:22Z`: UTC, whole seconds. */
 const isoSeconds = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 
-/** Runs `task(0..count-1)`, `limit` at a time; after a failure no further task starts. */
+/** Runs `task(0..count-1)`, `limit` at a time. */
 async function inParallel(count: number, limit: number, task: (i: number) => Promise<void>): Promise<void> {
   let next = 0;
-  let failed = false;
   const worker = async () => {
-    while (!failed && next < count) {
-      const i = next++;
-      try {
-        await task(i);
-      } catch (e) {
-        failed = true;
-        throw e;
-      }
-    }
+    while (next < count) await task(next++);
   };
   await Promise.all(Array.from({ length: Math.min(limit, count) }, worker));
 }
 
 /**
  * Uploads every file (two at a time) and its thumbnail, then creates the item. `onProgress`
- * reports the bytes of all files stored so far. The item request is repeated after a sign-out but
- * not after a dropped connection, which could otherwise create the item twice.
+ * reports the bytes of all files stored so far. The first failure aborts the other uploads. The
+ * item request is repeated after a sign-out but not after a dropped connection, which could
+ * otherwise create the item twice.
  */
 export async function sendEntries(
   entries: PendingEntry[],
@@ -208,28 +248,42 @@ export async function sendEntries(
   opts: SendOptions,
 ): Promise<Item> {
   const { chunkBytes, signal, onProgress, emptyDirs = [] } = opts;
+  const uploads = new AbortController();
+  const follow = () => uploads.abort(signal?.reason);
+  signal?.addEventListener("abort", follow, { once: true });
+  if (signal?.aborted) follow();
+
   const sent = entries.map(() => 0);
+  let total = 0;
   const manifest: ManifestEntry[] = [];
-  await inParallel(entries.length, PARALLEL_FILES, async (i) => {
-    const { path, file } = entries[i];
-    const blob = await uploadBlob(file, {
-      chunkBytes,
-      signal,
-      onProgress: (n) => {
-        sent[i] = n;
-        onProgress?.(sent.reduce((a, b) => a + b, 0));
-      },
+  try {
+    await inParallel(entries.length, PARALLEL_FILES, async (i) => {
+      const { path, file } = entries[i];
+      const blob = await uploadBlob(file, {
+        chunkBytes,
+        signal: uploads.signal,
+        onProgress: (n) => {
+          total += n - sent[i];
+          sent[i] = n;
+          onProgress?.(total);
+        },
+      });
+      const thumb = await uploadThumbnail(file, { chunkBytes, signal: uploads.signal });
+      manifest[i] = {
+        path,
+        sha256: blob.sha256,
+        size: blob.size,
+        ...(file.type ? { mime: file.type } : {}),
+        mtime: isoSeconds(file.lastModified),
+        ...(thumb ? { thumb_sha256: thumb } : {}),
+      };
     });
-    const thumb = await uploadThumbnail(file, { chunkBytes, signal });
-    manifest[i] = {
-      path,
-      sha256: blob.sha256,
-      size: blob.size,
-      ...(file.type ? { mime: file.type } : {}),
-      mtime: isoSeconds(file.lastModified),
-      ...(thumb ? { thumb_sha256: thumb } : {}),
-    };
-  });
+  } catch (e) {
+    uploads.abort(); // stop the sibling upload; its reservation is released as it unwinds
+    throw e;
+  } finally {
+    signal?.removeEventListener("abort", follow);
+  }
   const body = { kind, entries: manifest, ...(emptyDirs.length > 0 ? { empty_dirs: emptyDirs } : {}) };
   return call(() => api<Item>("/items", { method: "POST", body, signal }), signal, false);
 }
