@@ -22,7 +22,12 @@ from drop.server.blobs import BlobStore
 from drop.server.config import Settings
 from drop.server.errors import ApiError, api_error_response, validation_error_response
 from drop.server.events import Broker
-from drop.server.guards import MutationGuard, ResponseHeaders, internal_error_response
+from drop.server.guards import (
+    JsonBodyLimit,
+    MutationGuard,
+    ResponseHeaders,
+    internal_error_response,
+)
 from drop.server.static import mount_web
 
 # Every route under /api/v1 belongs on this router: its dependency makes `require_owner` run
@@ -108,6 +113,7 @@ def build_web_app(
     app.add_exception_handler(Exception, internal_error_response)
     app.add_exception_handler(ApiError, api_error_response)
     app.add_exception_handler(RequestValidationError, validation_error_response)
+    app.add_middleware(JsonBodyLimit)  # inside MutationGuard: a refused request is never read
     app.add_middleware(MutationGuard, public_origin=settings.public_origin)
 
     @app.get("/healthz")

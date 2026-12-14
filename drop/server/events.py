@@ -43,11 +43,18 @@ class Broker:
         self._lock = threading.Lock()
         self._waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Future[None]]] = set()
         self._generation = 0
+        self.closed = False
 
     @property
     def generation(self) -> int:
         with self._lock:
             return self._generation
+
+    def close(self) -> None:
+        """The server is shutting down: every stream ends now instead of holding it up (its
+        client reconnects to the next server with `Last-Event-ID`)."""
+        self.closed = True
+        self.notify()
 
     def notify(self) -> None:
         with self._lock:
@@ -64,7 +71,7 @@ class Broker:
         loop = asyncio.get_running_loop()
         waiter = (loop, loop.create_future())
         with self._lock:
-            if seen is not None and seen != self._generation:
+            if self.closed or (seen is not None and seen != self._generation):
                 return True
             self._waiters.add(waiter)
         try:
@@ -168,6 +175,8 @@ async def sse_frames(
     last = since
     quiet_since = loop.time()
     while True:
+        if log.broker is not None and log.broker.closed:
+            return  # shutting down
         if cut_off is None and loop.time() >= deadline:
             cut_off = await run_in_threadpool(log.last_seq)
         seen = log.broker.generation if log.broker is not None else None

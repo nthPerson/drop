@@ -85,3 +85,21 @@ def test_commit_fsyncs_every_new_directory_entry(tmp_path, monkeypatch):
     store.commit(_tmp(store, UID_B, b"x"), sibling)  # content irrelevant to the store
     # ab/ already exists: only ab/ (gains cd2/) and cd2/ (gains the blob) are synced.
     assert set(synced) == {tmp_path / sibling[:2], tmp_path / sibling[:2] / sibling[2:4]}
+
+
+def test_tmp_dir_is_where_temp_files_go(tmp_path):
+    from drop.server.blobs import BlobStore
+
+    store = BlobStore(tmp_path)
+    assert store.tmp_dir == tmp_path / "tmp"
+    assert store.tmp_path(UID_A).parent == store.tmp_dir
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("AB" * 32, "ab" * 32), ("ab" * 32, "ab" * 32), ("g" * 64, None), ("a" * 63, None),
+    (None, None), (7, None),
+])
+def test_normal_sha256(value, expected):
+    from drop.server.blobs import normal_sha256
+
+    assert normal_sha256(value) == expected

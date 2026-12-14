@@ -58,21 +58,24 @@ def get_item(item_id: str, conn: Conn) -> dict[str, Any]:
     return items.get_item(conn, item_id)
 
 
+Owner = Annotated[Identity, Depends(require_owner)]
+
+
 @router.put("/items/{item_id}/pin")
-def pin_item(item_id: str, request: Request, conn: Conn) -> dict[str, Any]:
+def pin_item(item_id: str, request: Request, identity: Owner, conn: Conn) -> dict[str, Any]:
     return items.set_pinned(conn, _events(request, conn), request.app.state.settings,
-                            item_id, True, now_utc())
+                            item_id, True, now_utc(), identity.device_id)
 
 
 @router.delete("/items/{item_id}/pin")
-def unpin_item(item_id: str, request: Request, conn: Conn) -> dict[str, Any]:
+def unpin_item(item_id: str, request: Request, identity: Owner, conn: Conn) -> dict[str, Any]:
     return items.set_pinned(conn, _events(request, conn), request.app.state.settings,
-                            item_id, False, now_utc())
+                            item_id, False, now_utc(), identity.device_id)
 
 
 @router.delete("/items/{item_id}", status_code=204)
-def delete_item(item_id: str, request: Request, conn: Conn) -> Response:
-    items.delete_item(conn, _events(request, conn), item_id, now_utc())
+def delete_item(item_id: str, request: Request, identity: Owner, conn: Conn) -> Response:
+    items.delete_item(conn, _events(request, conn), item_id, now_utc(), identity.device_id)
     return Response(status_code=204)
 
 

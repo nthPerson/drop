@@ -244,7 +244,7 @@ def _quarantine_orphan_temp_files(
 ) -> int:
     """Temp files with no upload row (a crash between row delete and unlink, or another
     database's upload), over an hour old: moved to the quarantine as `tmp-<upload id>`."""
-    tmp_dir = blobs.root / "tmp"
+    tmp_dir = blobs.tmp_dir
     if not tmp_dir.is_dir():
         return 0
     cutoff = (now - BLOB_GRACE).timestamp()

@@ -533,3 +533,20 @@ def test_finishing_again_puts_back_a_file_whose_row_survived(dclient, upload_byt
     r = dclient.post("/api/v1/items", json={"kind": "file", "entries": [
         {"path": "a.bin", "sha256": h, "size": 9}]})
     assert r.status_code == 201
+
+
+def test_pending_uploads_are_capped(client, monkeypatch):
+    from drop.server import uploads
+
+    monkeypatch.setattr(uploads, "MAX_PENDING_UPLOADS", 3)
+    ids = [client.post("/api/v1/uploads", json={"size": 1}).json()["id"] for _ in range(3)]
+    r = client.post("/api/v1/uploads", json={"size": 1})
+    assert r.status_code == 429 and r.json()["error"]["code"] == "too_many_uploads"
+    assert client.delete(f"/api/v1/uploads/{ids[0]}").status_code == 204
+    assert client.post("/api/v1/uploads", json={"size": 1}).status_code == 201
+
+
+def test_pending_upload_cap_is_1000():
+    from drop.server import uploads
+
+    assert uploads.MAX_PENDING_UPLOADS == 1000

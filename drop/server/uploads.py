@@ -23,7 +23,7 @@ from drop.common.ids import is_id, new_id
 from drop.common.timeutil import now_utc, to_iso
 from drop.server import db
 from drop.server.access import Identity, require_owner
-from drop.server.blobs import BlobStore, is_sha256
+from drop.server.blobs import BlobStore, normal_sha256
 from drop.server.errors import ApiError, not_found
 
 # Included into app_web's `api` router; carries `require_owner` itself so it is never open.
@@ -32,6 +32,7 @@ router = APIRouter(dependencies=[Depends(require_owner)])
 Conn = Annotated[sqlite3.Connection, Depends(db.get_conn)]
 
 MAX_CHECK_HASHES = 10_000
+MAX_PENDING_UPLOADS = 1000  # unfinished uploads at once; each holds a temp file and a reservation
 _CHECK_BATCH = 500
 _HASH_BLOCK = 1 << 20
 
@@ -115,6 +116,9 @@ def create_upload(
         # still fit together. Finishing or deleting an upload releases its reservation.
         if _committed_bytes(conn) + body.size > settings.quota_bytes:
             raise ApiError(507, "quota_exceeded", "The server has no room left for this item.")
+        if conn.execute("SELECT count(*) FROM uploads").fetchone()[0] >= MAX_PENDING_UPLOADS:
+            raise ApiError(429, "too_many_uploads",
+                           "Too many uploads are unfinished; finish or cancel some first.")
         conn.execute(
             "INSERT INTO uploads (id, device_id, size, received, created_at) "
             "VALUES (?, ?, ?, 0, ?)",
@@ -212,8 +216,8 @@ class Finish(BaseModel):
 
 def _normal_sha256(value: Any) -> str:
     """Lower-case hex digest, or 422 `bad_sha256`: clients may send either case."""
-    sha256 = value.lower() if isinstance(value, str) else ""
-    if not is_sha256(sha256):
+    sha256 = normal_sha256(value)
+    if sha256 is None:
         raise ApiError(422, "bad_sha256", "A hash is 64 hexadecimal characters.")
     return sha256
 

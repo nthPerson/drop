@@ -15,7 +15,7 @@ from drop.common.ids import is_id, new_id
 from drop.common.paths import PathError, has_unsafe_chars, validate_manifest
 from drop.common.timeutil import from_iso, now_utc, to_iso
 from drop.server.access import Identity
-from drop.server.blobs import BlobStore, is_sha256
+from drop.server.blobs import BlobStore, normal_sha256
 from drop.server.config import Settings
 from drop.server.errors import ApiError, not_found
 from drop.server.events import EventLog
@@ -94,9 +94,10 @@ def _text(payload: dict[str, Any]) -> str:
 
 
 def _sha(value: Any) -> str:
-    if not is_sha256(value):
-        raise _bad_entries("A hash is 64 lower-case hexadecimal characters.")
-    return value
+    sha256 = normal_sha256(value)  # either case, as finish and /blobs/check accept
+    if sha256 is None:
+        raise _bad_entries("A hash is 64 hexadecimal characters.")
+    return sha256
 
 
 def _entry(raw: Any) -> dict[str, Any]:
@@ -372,8 +373,10 @@ def set_pinned(
     item_id: str,
     pinned: bool,
     now: datetime,
+    device_id: str | None = None,
 ) -> dict[str, Any]:
-    """Pin (no expiry) or unpin (see `unpinned_expiry`). Pinning a pinned item changes nothing."""
+    """Pin (no expiry) or unpin (see `unpinned_expiry`). Pinning a pinned item changes nothing.
+    `device_id` is the acting device, recorded in the event."""
     with events.tx():
         row = _live_row(conn, item_id)
         if (row["pinned_at"] is not None) != pinned:
@@ -387,15 +390,20 @@ def set_pinned(
                 "UPDATE items SET pinned_at = ?, expires_at = ? WHERE id = ?",
                 (pinned_at, expires, item_id),
             )
-            events.append("item.updated", item_id=item_id)
+            events.append("item.updated", item_id=item_id, device_id=device_id)
     return get_item(conn, item_id)
 
 
 def delete_item(
-    conn: sqlite3.Connection, events: EventLog, item_id: str, now: datetime
+    conn: sqlite3.Connection,
+    events: EventLog,
+    item_id: str,
+    now: datetime,
+    device_id: str | None = None,
 ) -> None:
-    """Soft-delete: sets `deleted_at`, so the item leaves the feed and `get_item`."""
+    """Soft-delete: sets `deleted_at`, so the item leaves the feed and `get_item`. `device_id` is
+    the acting device, recorded in the event."""
     with events.tx():
         _live_row(conn, item_id)
         conn.execute("UPDATE items SET deleted_at = ? WHERE id = ?", (to_iso(now), item_id))
-        events.append("item.deleted", item_id=item_id)
+        events.append("item.deleted", item_id=item_id, device_id=device_id)

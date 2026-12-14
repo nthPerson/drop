@@ -267,3 +267,26 @@ def test_thumbnail_may_also_be_an_entry(dclient, upload_bytes, thumb_first):
     wrong = [dict(photo), {**thumb, "size": 3}]
     r = dclient.post("/api/v1/items", json={"kind": "files", "entries": wrong})
     assert r.status_code == 422 and r.json()["error"]["code"] == "unknown_blob"
+
+
+# --- final review: the audit log records who (F11), one hash rule (F12) -------------------
+
+
+def test_update_and_delete_events_record_the_acting_device(dclient, device, conn):
+    item = dclient.post("/api/v1/items", json={"kind": "text", "text": "who"}).json()
+    assert dclient.put(f"/api/v1/items/{item['id']}/pin", json={}).status_code == 200
+    assert dclient.delete(f"/api/v1/items/{item['id']}/pin").status_code == 200
+    assert dclient.delete(f"/api/v1/items/{item['id']}").status_code == 204
+    rows = conn.execute("SELECT type, device_id FROM events ORDER BY seq").fetchall()
+    assert [tuple(r) for r in rows] == [
+        ("item.created", device["id"]), ("item.updated", device["id"]),
+        ("item.updated", device["id"]), ("item.deleted", device["id"]),
+    ]
+
+
+def test_upper_case_hashes_are_accepted_like_finish_and_check(dclient, upload_bytes):
+    h = upload_bytes(dclient, b"case")
+    r = dclient.post("/api/v1/items", json={"kind": "file", "entries": [
+        {"path": "a.txt", "sha256": h.upper(), "size": 4, "thumb_sha256": h.upper()}]})
+    assert r.status_code == 201, r.text
+    assert r.json()["entries"][0]["has_thumb"] is True

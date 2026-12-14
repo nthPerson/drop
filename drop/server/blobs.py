@@ -14,6 +14,12 @@ def is_sha256(value: object) -> bool:
     return isinstance(value, str) and _SHA256.fullmatch(value) is not None
 
 
+def normal_sha256(value: object) -> str | None:
+    """The lower-case form of a hex digest in either case, or None. Clients may send either."""
+    sha256 = value.lower() if isinstance(value, str) else None
+    return sha256 if is_sha256(sha256) else None
+
+
 def _fsync_dir(path: Path) -> None:
     if os.name == "nt":  # directories cannot be opened for fsync on Windows
         return
@@ -38,6 +44,7 @@ def _make_dirs(path: Path) -> None:
 class BlobStore:
     def __init__(self, root: Path) -> None:
         self.root = root
+        self.tmp_dir = root / "tmp"  # upload temp files, named by upload id
 
     def path(self, sha256: str) -> Path:
         # Only 64 lower-case hex characters: the result can never leave `root`.
@@ -51,7 +58,7 @@ class BlobStore:
     def tmp_path(self, upload_id: str) -> Path:
         if not is_id(upload_id):
             raise ValueError("not an upload id")
-        return self.root / "tmp" / upload_id
+        return self.tmp_dir / upload_id
 
     def commit(self, tmp: Path, sha256: str) -> None:
         dest = self.path(sha256)

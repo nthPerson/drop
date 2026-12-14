@@ -1,4 +1,5 @@
-"""Pure ASGI request guards: refuse cross-site mutations and set response security headers.
+"""Pure ASGI request guards: refuse cross-site mutations and oversized JSON bodies, and set
+response security headers.
 
 Both are plain ASGI (not BaseHTTPMiddleware) so that streamed responses pass straight through.
 """
@@ -11,6 +12,9 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from drop.common.paths import MAX_DEPTH, MAX_MANIFEST_ENTRIES, MAX_SEGMENT_BYTES
+from drop.server.items import MAX_TEXT_CHARS
+
 log = logging.getLogger(__name__)
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -20,8 +24,18 @@ _UPLOAD_PATH = re.compile(r"/api/v1/uploads/[^/]+")
 CSP = (
     "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; "
     "img-src 'self' blob: data:; media-src 'self' blob:; object-src 'none'; "
-    "frame-ancestors 'none'; base-uri 'none'"
+    "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 )
+
+# The largest JSON body a valid request can have, so anything larger is refused unread.
+# A folder item has at most MAX_MANIFEST_ENTRIES (10,000) entries and empty folders. Each has a
+# path of at most MAX_DEPTH (32) segments of MAX_SEGMENT_BYTES (255) bytes and 31 slashes
+# (8,191 bytes), two hashes (2 x 64), a media type (at most 255), a timestamp (20) and at most
+# 300 bytes of keys, numbers, quotes and commas: 10,000 x 8,794 = 87,940,000 bytes. A text item
+# has at most MAX_TEXT_CHARS (1,048,576) characters, each at most 12 bytes once JSON-escaped (a
+# surrogate pair, \uXXXX\uXXXX): 12,582,912 bytes. The larger, plus 64 KiB for the rest.
+_ENTRY_JSON_BYTES = MAX_DEPTH * MAX_SEGMENT_BYTES + (MAX_DEPTH - 1) + 2 * 64 + 255 + 20 + 300
+MAX_JSON_BODY_BYTES = max(MAX_MANIFEST_ENTRIES * _ENTRY_JSON_BYTES, MAX_TEXT_CHARS * 12) + 65536
 
 
 def _route_path(scope: Scope) -> str:
@@ -78,6 +92,61 @@ class MutationGuard:
         return None
 
 
+class JsonBodyLimit:
+    """Answers 413 `body_too_large` to a JSON request on /api/ whose body is larger than
+    `MAX_JSON_BODY_BYTES`, before the app parses it: at once when Content-Length says so,
+    otherwise as soon as the bytes read pass the bound. It holds at most that many bytes. Chunk
+    uploads (application/octet-stream) are not JSON and stream through untouched."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if not (
+            scope["type"] == "http"
+            and scope["method"] in _BODY_METHODS
+            and _is_api(scope)
+            and [_media_type(v) for v in _header_values(scope, b"content-type")]
+            == ["application/json"]
+        ):
+            await self.app(scope, receive, send)
+            return
+        limit = MAX_JSON_BODY_BYTES
+        if any(v.strip().isdigit() and int(v) > limit
+               for v in _header_values(scope, b"content-length")):
+            await self._refuse(scope, receive, send)
+            return
+        body = bytearray()
+        while True:
+            message = await receive()
+            if message["type"] != "http.request":
+                return  # the client went away
+            body += message.get("body", b"")
+            if len(body) > limit:
+                await self._refuse(scope, receive, send)
+                return
+            if not message.get("more_body", False):
+                break
+        replayed = False
+
+        async def replay() -> Message:
+            nonlocal replayed
+            if replayed:
+                return await receive()
+            replayed = True
+            return {"type": "http.request", "body": bytes(body), "more_body": False}
+
+        await self.app(scope, replay, send)
+
+    @staticmethod
+    async def _refuse(scope: Scope, receive: Receive, send: Send) -> None:
+        response = JSONResponse(
+            {"error": {"code": "body_too_large", "message": "This request is too large."}},
+            status_code=413,
+        )
+        await response(scope, receive, send)
+
+
 class ResponseHeaders:
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -96,6 +165,8 @@ class ResponseHeaders:
                     # An event stream is never stored either; SSE wants `no-cache` (Task 6).
                     stream = _media_type(headers.get("content-type", "")) == "text/event-stream"
                     headers["Cache-Control"] = "no-cache" if stream else "private, no-store"
+                    if "x-content-type-options" not in headers:  # file responses set their own
+                        headers["X-Content-Type-Options"] = "nosniff"
                 else:
                     headers["Content-Security-Policy"] = CSP
                     headers["X-Content-Type-Options"] = "nosniff"
@@ -109,8 +180,10 @@ def internal_error_response(request: Request, exc: Exception) -> Response:
     """Handler for unhandled exceptions (Starlette's ServerErrorMiddleware calls it).
 
     API clients get the project's JSON error body; the exception text never leaves the server.
+    The log names the route's pattern, not the path, which could carry whatever was typed.
     """
-    log.error("unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
+    route = getattr(request.scope.get("route"), "path", "(no route)")
+    log.error("unhandled error on %s %s", request.method, route, exc_info=exc)
     if _is_api(request.scope):
         return JSONResponse(
             {"error": {"code": "internal", "message": "Something went wrong on the server."}},
