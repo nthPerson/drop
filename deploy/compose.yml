@@ -50,7 +50,8 @@ services:
 
   cloudflared:
     <<: *hardening
-    image: cloudflare/cloudflared:2025.11.1
+    # pinned 2026-12-14 (newest stable tag on Docker Hub)
+    image: cloudflare/cloudflared:2026.12.0
     user: "65532:65532"
     command: tunnel --no-autoupdate run
     environment:
