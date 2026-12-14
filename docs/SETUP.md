@@ -117,7 +117,8 @@ Over Tailscale SSH, as the user that runs Docker. `sudo` is needed only in step 
    means what it says: an expired item must not live on in a backup. Drop's own nightly snapshots
    in `/srv/drop/snapshots` are separate (see Day-two). Check your restic configuration and
    confirm `/srv/drop` is neither a backup path nor under one that is not excluded.
-3. Copy the three stack files into `/srv/drop-stack`. From your development machine:
+3. Copy the four stack files (`compose.yml`, `deploy.sh`, `restore.sh` and `.env.example`) into
+   `/srv/drop-stack`. From your development machine:
 
    ```bash
    scp deploy/compose.yml deploy/deploy.sh deploy/restore.sh deploy/.env.example lark-server:/srv/drop-stack/
@@ -267,31 +268,90 @@ All commands run in `/srv/drop-stack` on `lark-server`.
   ./restore.sh <YYYY-MM-DD>
   ```
 
-  It checks everything first and refuses, changing nothing, if something is wrong. The version
-  to start is read from the app container (a stopped one counts); if that is not possible it asks
-  you to pass the tag: `./restore.sh <YYYY-MM-DD> <tag>`. Then it stops the app, copies the
-  snapshot database aside and checks it, moves the live database files into the `replaced-...`
-  directory, puts the copy in place, copies the pinned blob files that are missing (existing
-  files are never overwritten), fixes ownership and runs `deploy.sh <tag>`. Success ends with
-  `restored snapshot ... on tag ...` and the exact undo command; `deploy.sh` reports the app
-  healthy. Then check the logs and `/readyz`.
+  The version to start is read from the app container (a stopped one counts); if that is not
+  possible the script says so and you pass the tag: `./restore.sh <YYYY-MM-DD> <tag>`.
 
-  If it fails after stopping the app, it prints the state things are in and the one command to run
-  next; it does not roll back by itself. To put the previous state back:
+  **What it does.** It checks everything first, and asks for your `sudo` password while the app
+  is still running. Then it stops the app, copies the snapshot database to
+  `/srv/drop/drop.db.restoring` and checks the copy, and only then moves the live `drop.db`,
+  `drop.db-wal` and `drop.db-shm` into a new `/srv/drop/replaced-<UTC timestamp>/` and renames the
+  copy into place. It copies the pinned blob files that are missing (existing files are never
+  overwritten), fixes ownership and runs `deploy.sh <tag>`. It never deletes a database file;
+  the only thing it removes is its own temporary copy.
+
+  The check of the copy uses the `sqlite3` command if it is installed (`sudo apt install sqlite3`
+  to have it). If `sqlite3` is missing or cannot run, the script prints a line starting with
+  `notice:` and carries on without the check. If the check runs and fails, the restore stops
+  before any live file is moved (see "If it ends early" below; the next step is then just to
+  start the app again).
+
+  **On success** you see `restoring <snapshot>, then starting tag <tag>; the live state goes to
+  /srv/drop/replaced-<UTC timestamp>`, then `integrity check of the copy: ok` (or the `notice:`
+  line), the output of `deploy.sh` ending with `app healthy on tag <tag>`, and finally:
+
+  ```text
+  restored snapshot <YYYY-MM-DD> on tag <tag>.
+  The previous state is kept in /srv/drop/replaced-<UTC timestamp>. To put it back: ./restore.sh --undo /srv/drop/replaced-<UTC timestamp> <tag>
+  ```
+
+  Then check the logs and `/readyz`.
+
+  **If it refuses**, it prints one line starting with `restore.sh:` that says why (no such
+  snapshot, a symlink where a directory should be, a directory that already exists, a leftover
+  `drop.db.restoring` from an earlier run, a `drop.db-wal` without its `drop.db`, ...) and exits
+  with status 1, or prints the usage and exits with status 2. The app was not stopped and nothing
+  was changed.
+
+  **If it ends early** (an error, or you press Ctrl-C) after it has started stopping the app, it
+  does not roll back by itself. It looks at the disk and prints a report like this:
+
+  ```text
+  restore.sh: FAILED (exit 1). The restore did not complete.
+  Database files on disk now:
+    /srv/drop/drop.db-wal
+    /srv/drop/drop.db-shm
+    /srv/drop/replaced-20261214T210000Z/drop.db
+
+  The live database files were only partly moved into /srv/drop/replaced-20261214T210000Z.
+  Do not start the app and do not run --undo before they are back. The command below
+  first moves them back where they came from, then starts the app on the unchanged state.
+  Next step. Run exactly this in /srv/drop-stack (one command; it stops at the first error):
+
+      sudo mv -n -- /srv/drop/replaced-20261214T210000Z/drop.db /srv/drop/drop.db \
+        && ./deploy.sh <tag>
+
+  Nothing was deleted.
+  ```
+
+  (After Ctrl-C the first line reads `INTERRUPTED (exit 130)`.) The list shows where every
+  database file is at that moment, and the next step is chosen from it: `./deploy.sh <tag>` when
+  nothing was changed or when only the start failed, `./restore.sh --undo ...` when the previous
+  state is complete in `replaced-...`, or, if the files were only partly moved, the exact `mv`
+  commands that put them back followed by the start. Run exactly that command and nothing else
+  first; in particular do not start the app while the report says the files are not together.
+  The moves themselves take a few milliseconds and Ctrl-C is held until they have finished, so an
+  interruption cannot split them; a failing `mv` still can, and that is what the report is for.
+
+  **To put the previous state back** (after a restore, or when the report says so):
 
   ```bash
   ./restore.sh --undo /srv/drop/replaced-<UTC timestamp>
   ```
 
-  This moves the current database files into `/srv/drop/undone-<UTC timestamp>/` (so a leftover
-  `-wal` of the restored database cannot be applied to the old one), moves the old ones back and
-  starts the same tag. Blob files copied by the restore stay; the sweep collects any that nothing
-  uses.
+  This moves the current database files, if there are any, into
+  `/srv/drop/undone-<UTC timestamp>/` (so a leftover `-wal` of the restored database cannot be
+  applied to the old one), moves the old ones back and starts the same tag. If the data directory
+  has no database files (a restore that stopped after moving them aside), nothing is set aside.
+  It refuses, changing nothing, if the directory is not a real `replaced-...` directory directly
+  inside `/srv/drop` (a symlink, a path through a symlink or with `..` is refused) or has no
+  `drop.db`, or if `/srv/drop` holds a `drop.db-wal` or `drop.db-shm` without a `drop.db`, since
+  it cannot tell which database they belong to. If the undo ends early it prints the same kind of
+  report; if only the start failed, the files are in place and `./deploy.sh <tag>` is all that is
+  needed. Blob files copied by the restore stay; the sweep collects any that nothing uses.
 
-  The script never deletes a database file. The `replaced-...` and `undone-...` directories are
-  yours to delete by hand (`sudo rm -r`), once the restored app has been healthy for a few days
-  and you no longer need the earlier state; until then they hold the only copy of everything
-  posted after the snapshot.
+  The `replaced-...` and `undone-...` directories are yours to delete by hand (`sudo rm -r`), once
+  the app has been healthy for a few days and you no longer need the earlier state; until then
+  they hold the only copy of everything posted after the snapshot.
 - **Upgrade.** Wait for the `image` job of the new commit to finish, then
   `./deploy.sh <new tag>`, then run the smoke test.
 - **Roll back.** `deploy.sh` printed `previous tag: <tag>` when you upgraded; run
