@@ -8,7 +8,7 @@ import { ItemCard } from "./ItemCard";
 const PAGE_SIZE = 50;
 const STICK_THRESHOLD_PX = 80;
 
-interface FeedState {
+export interface FeedState {
   /** Oldest first; ULIDs sort by creation time. */
   items: Item[];
   /** Cursor for the next older page; `null` once the oldest item is loaded. */
@@ -18,7 +18,7 @@ interface FeedState {
 
 const byId = (a: Item, b: Item) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
-function upsert(state: FeedState, item: Item): FeedState {
+export function upsert(state: FeedState, item: Item): FeedState {
   const i = state.items.findIndex((x) => x.id === item.id);
   if (i >= 0) {
     const items = state.items.slice();
@@ -31,14 +31,36 @@ function upsert(state: FeedState, item: Item): FeedState {
   return { ...state, items: [...state.items, item].sort(byId) };
 }
 
-/** Adds a page (newest first, as the server sends it) and moves the cursor. */
-function mergePage(state: FeedState, page: ItemPage): FeedState {
+/** Adds an older page (newest first, as the server sends it) and moves the cursor. */
+export function mergePage(state: FeedState, page: ItemPage): FeedState {
   const known = new Set(state.items.map((x) => x.id));
   const items = [...state.items, ...page.items.filter((x) => !known.has(x.id))].sort(byId);
   return { items, nextBefore: page.next_before, loaded: true };
 }
 
-function removeItem(state: FeedState, id: string): FeedState {
+/**
+ * Merges a fresh copy of the newest page. The page is authoritative for its own id range — from
+ * its oldest item (or the start of the feed when `next_before` is null) up to its newest — so items
+ * in that range it no longer lists are dropped (deleted or expired meanwhile) and listed ones
+ * replace stale copies. Older pages already loaded, their cursor, and live items newer than the
+ * page are kept.
+ */
+export function refreshMerge(state: FeedState, page: ItemPage): FeedState {
+  const fresh = page.items;
+  const freshIds = new Set(fresh.map((x) => x.id));
+  const newest = fresh[0]?.id;
+  const oldest = page.next_before === null ? undefined : fresh[fresh.length - 1]?.id;
+  const covered = (id: string) => (oldest === undefined || id >= oldest) && (newest === undefined || id <= newest);
+  const kept = state.items.filter((x) => !freshIds.has(x.id) && !covered(x.id));
+  const olderLoaded = oldest !== undefined && kept.some((x) => x.id < oldest);
+  return {
+    items: [...kept, ...fresh].sort(byId),
+    nextBefore: state.loaded && olderLoaded ? state.nextBefore : page.next_before,
+    loaded: true,
+  };
+}
+
+export function removeItem(state: FeedState, id: string): FeedState {
   return { ...state, items: state.items.filter((x) => x.id !== id) };
 }
 
@@ -64,7 +86,7 @@ export function Feed({ onActivity }: Props) {
     for (;;) {
       try {
         const page = await api<ItemPage>(`/items?limit=${PAGE_SIZE}`);
-        setState((s) => mergePage(s, page));
+        setState((s) => refreshMerge(s, page));
         return;
       } catch (e) {
         if (e instanceof SignedOutError) {
@@ -90,6 +112,17 @@ export function Feed({ onActivity }: Props) {
     }
   }, []);
 
+  // On every stream (re)open: catch up on whatever happened while no resume point existed.
+  const refreshNewest = useCallback(async () => {
+    try {
+      const page = await api<ItemPage>(`/items?limit=${PAGE_SIZE}`);
+      setState((s) => refreshMerge(s, page));
+      setLoadError(null);
+    } catch {
+      // Signed out: the banner shows, and the stream reopens after sign-in. Offline: same on reconnect.
+    }
+  }, []);
+
   const refetch = useCallback(async (id: string) => {
     try {
       const item = await api<Item>(`/items/${id}`);
@@ -105,16 +138,19 @@ export function Feed({ onActivity }: Props) {
 
   useEffect(
     () =>
-      subscribe((e) => {
-        notifyActivity();
-        if (!e.item_id) return;
-        if (e.type === "item.deleted" || e.type === "item.expired") {
-          setState((s) => removeItem(s, e.item_id as string));
-        } else {
-          void refetch(e.item_id);
-        }
-      }),
-    [refetch],
+      subscribe(
+        (e) => {
+          notifyActivity();
+          if (!e.item_id) return;
+          if (e.type === "item.deleted" || e.type === "item.expired") {
+            setState((s) => removeItem(s, e.item_id as string));
+          } else {
+            void refetch(e.item_id);
+          }
+        },
+        { onOpen: () => void refreshNewest() },
+      ),
+    [refetch, refreshNewest],
   );
 
   // Keep the view pinned to the newest item, or steady while an older page is prepended.
