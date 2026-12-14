@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from starlette.types import ASGIApp
 
-from drop.server import db, devices, routes_items, uploads
+from drop.server import db, devices, downloads, routes_items, uploads
 from drop.server.access import (
     AccessVerifier,
     Identity,
@@ -28,6 +28,7 @@ api = APIRouter(prefix="/api/v1", dependencies=[Depends(require_owner)])
 api.include_router(devices.router)
 api.include_router(uploads.router)
 api.include_router(routes_items.router)
+api.include_router(downloads.router)
 
 
 @api.get("/me")
