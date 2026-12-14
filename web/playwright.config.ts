@@ -15,6 +15,11 @@ if (!process.env.DROP_E2E_DATA_DIR) {
   process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 }
 
+// The web app is built first unless the caller already built it (the CI job does, as its own step).
+const build = process.env.DROP_E2E_WEB_BUILT ? "" : "pnpm -s -C web build --logLevel warn && ";
+// No access log and no startup chatter; the app's errors and tracebacks are logged at ERROR.
+const quiet = "--no-access-log --log-level warning";
+
 export default defineConfig({
   testDir: "e2e",
   globalSetup: "./e2e/global-setup.ts",
@@ -32,11 +37,12 @@ export default defineConfig({
   webServer: {
     // Run from the repository root, so the server finds `web/dist` as the brief names it.
     cwd: "..",
-    command: `pnpm -C web build && uv run uvicorn --factory drop.server.main:create_app --host 127.0.0.1 --port ${port}`,
+    command: `${build}uv run uvicorn --factory drop.server.main:create_app --host 127.0.0.1 --port ${port} ${quiet}`,
     url: `${origin}/healthz`,
     reuseExistingServer: false,
     timeout: 180_000,
-    stdout: "ignore",
+    // Quiet on success; build errors (stdout) and server warnings and tracebacks (stderr) still show.
+    stdout: "pipe",
     stderr: "pipe",
     env: {
       DROP_ENV: "test",

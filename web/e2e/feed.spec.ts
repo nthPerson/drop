@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
-import { test as base, expect, type Download, type Page } from "@playwright/test";
+import { test as base, expect, type BrowserContext, type Download, type Page, type Request } from "@playwright/test";
 import { unzipSync } from "fflate";
 
 /**
@@ -60,6 +60,51 @@ async function nameDevice(page: Page, name: string) {
 const composer = (page: Page) => page.getByPlaceholder("Type, paste or drop anything…");
 const card = (page: Page, text: string) => page.getByTestId("item-card").filter({ hasText: text });
 
+const apiPath = (r: Request) => new URL(r.url()).pathname;
+/** `GET /api/v1/items?limit=…`: the newest page (first load or the catch-up refresh), not an older one. */
+const isNewestPage = (r: Request) => {
+  const url = new URL(r.url());
+  return url.pathname === "/api/v1/items" && url.searchParams.has("limit") && !url.searchParams.has("before");
+};
+
+/**
+ * Opens another tab and returns once its `/api/v1/events` stream is open and the catch-up refresh
+ * that follows the opening has answered. From then on, a change made elsewhere can only reach this
+ * tab as a live event. `requests` lists the tab's API requests (path and query) in order.
+ */
+async function openLiveTab(context: BrowserContext): Promise<{ tab: Page; requests: string[] }> {
+  const tab = await context.newPage();
+  const requests: string[] = [];
+  let streamOpen = false;
+  let refreshIssued!: (r: Request) => void;
+  const refresh = new Promise<Request>((resolve) => (refreshIssued = resolve));
+  tab.on("request", (r) => {
+    const url = new URL(r.url());
+    if (url.pathname.startsWith("/api/")) requests.push(url.pathname + url.search);
+    if (streamOpen && isNewestPage(r)) refreshIssued(r);
+  });
+  const opened = tab.waitForResponse((r) => apiPath(r.request()) === "/api/v1/events");
+  tab.on("response", (r) => {
+    if (apiPath(r.request()) === "/api/v1/events") streamOpen = true;
+  });
+  await tab.goto("/");
+  expect((await opened).status()).toBe(200);
+  await expect(composer(tab)).toBeVisible();
+  const refreshed = await (await refresh).response();
+  expect(refreshed?.ok()).toBe(true);
+  await refreshed?.finished();
+  return { tab, requests };
+}
+
+/** The id of the next item `page` creates. */
+async function nextCreatedId(page: Page, create: () => Promise<void>): Promise<string> {
+  const created = page.waitForResponse((r) => r.request().method() === "POST" && apiPath(r.request()) === "/api/v1/items");
+  await create();
+  const res = await created;
+  expect(res.status()).toBe(201);
+  return ((await res.json()) as { id: string }).id;
+}
+
 test("post text, upload a file and a folder, pin, delete", async ({ page }) => {
   await nameDevice(page, "e2e-browser");
 
@@ -87,11 +132,14 @@ test("post text, upload a file and a folder, pin, delete", async ({ page }) => {
 
 test("a second tab sees a new item without reloading", async ({ page, context }) => {
   await nameDevice(page, "e2e-live");
-  const other = await context.newPage();
-  await other.goto("/");
-  await composer(page).fill("live update");
-  await page.keyboard.press("Enter");
+  const { tab: other, requests } = await openLiveTab(context);
+  const id = await nextCreatedId(page, async () => {
+    await composer(page).fill("live update");
+    await page.keyboard.press("Enter");
+  });
   await expect(card(other, "live update")).toBeVisible({ timeout: 5000 });
+  // It arrived as an `item.created` event, which the tab follows by fetching that one item.
+  expect(requests).toContain(`/api/v1/items/${id}`);
 });
 
 const FIXTURES = resolve("e2e/fixtures");
@@ -222,14 +270,19 @@ test("deleting in one tab removes the item from another open tab", async ({ page
   await page.keyboard.press("Enter");
   await expect(card(page, "delete me everywhere")).toBeVisible();
 
-  const other = await context.newPage();
-  await other.goto("/");
+  const { tab: other, requests } = await openLiveTab(context);
   await expect(card(other, "delete me everywhere")).toBeVisible();
 
   page.once("dialog", (d) => d.accept());
+  const deleted = page.waitForResponse((r) => r.request().method() === "DELETE");
+  const seenBeforeDelete = requests.length;
   await card(page, "delete me everywhere").getByRole("button", { name: "Delete" }).click();
+  expect((await deleted).status()).toBe(204);
   await expect(card(page, "delete me everywhere")).toHaveCount(0);
   await expect(card(other, "delete me everywhere")).toHaveCount(0, { timeout: 5000 });
+  // It left as an `item.deleted` event: the tab did not reload its newest page to find out.
+  const newestPage = (path: string) => /^\/api\/v1\/items\?(?!.*before=).*limit=/.test(path);
+  expect(requests.slice(seenBeforeDelete).filter(newestPage)).toEqual([]);
 });
 
 test("after a reload the feed keeps its order and the pin", async ({ page }) => {
