@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from drop.common.ids import is_id, new_id
-from drop.common.paths import PathError, validate_manifest
+from drop.common.paths import PathError, has_unsafe_chars, validate_manifest
 from drop.common.timeutil import from_iso, now_utc, to_iso
 from drop.server.access import Identity
 from drop.server.blobs import BlobStore, is_sha256
@@ -28,6 +28,7 @@ _KINDS = frozenset({"text", "file", "files", "dir"})
 _DEFAULT_MIME = "application/octet-stream"
 _MIME = re.compile(r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}")
 _BATCH = 500
+_TEXT_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # all C0 but \t \n \r, and DEL
 
 _ITEM_COLUMNS = (
     "i.id, i.kind, i.title, i.body_text, i.origin, i.total_bytes, i.file_count, i.created_at, "
@@ -41,9 +42,18 @@ def unpinned_expiry(created_at: datetime, now: datetime, expiry_days: int) -> da
     return max(created_at + timedelta(days=expiry_days), now + UNPIN_GRACE)
 
 
+def _encodable(text: str) -> bool:
+    """False for text holding lone surrogates (valid JSON escapes, but not storable)."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def is_link(text: str) -> bool:
-    """True when all of `text` is one http(s) URL with a host and no whitespace."""
-    if not text or any(c.isspace() for c in text):
+    """True when all of `text` is one http(s) URL with a host, no whitespace, no controls."""
+    if not text or any(c.isspace() for c in text) or has_unsafe_chars(text):
         return False
     try:
         url = urlsplit(text)
@@ -67,6 +77,9 @@ def _title(payload: dict[str, Any]) -> str:
         title = ""
     if not isinstance(title, str) or len(title.strip()) > MAX_TITLE_CHARS:
         raise ApiError(422, "bad_title", f"A title has at most {MAX_TITLE_CHARS} characters.")
+    # The title becomes a download name: no controls, bidi tricks or path separators.
+    if not _encodable(title) or has_unsafe_chars(title) or "/" in title or "\\" in title:
+        raise ApiError(422, "bad_title", "A title has no control characters or slashes.")
     return title.strip()
 
 
@@ -75,6 +88,8 @@ def _text(payload: dict[str, Any]) -> str:
     text = text.strip() if isinstance(text, str) else ""
     if not 1 <= len(text) <= MAX_TEXT_CHARS:
         raise ApiError(422, "bad_text", f"A text has 1 to {MAX_TEXT_CHARS} characters.")
+    if not _encodable(text) or _TEXT_CONTROL.search(text):
+        raise ApiError(422, "bad_text", "A text has no control characters but tabs and newlines.")
     return text
 
 
@@ -144,11 +159,11 @@ def _check_shape(kind: str, files: list[str], dirs: list[str]) -> None:
 
 
 def _check_blobs(conn: sqlite3.Connection, blobs: BlobStore, entries: list[dict]) -> None:
-    stated: dict[str, int | None] = {}  # thumbnails have no stated size
+    stated: dict[str, int | None] = {}
     for e in entries:
-        if stated.get(e["sha256"], e["size"]) != e["size"]:
+        if stated.setdefault(e["sha256"], e["size"]) != e["size"]:
             raise _unknown_blob()
-        stated[e["sha256"]] = e["size"]
+    for e in entries:  # a second pass: thumbnails have no stated size, and may also be entries
         if e["thumb_sha256"] is not None:
             stated.setdefault(e["thumb_sha256"], None)
     hashes = list(stated)

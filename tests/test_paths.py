@@ -72,3 +72,13 @@ def test_manifest_too_many():
     with pytest.raises(PathError) as e:
         validate_manifest([f"f{i}" for i in range(10_001)])
     assert e.value.code == "too_many"
+
+
+@pytest.mark.parametrize("text,unsafe", [
+    ("photos", False), ("ünïcode name.txt", False), ("a b", False),
+    ("a\x00b", True), ("a\nb", True), ("a\tb", True), ("a\x7fb", True),
+    ("photos\u202egpj.exe", True), ("x\u2066y", True), ("x\u2069", True),
+])
+def test_has_unsafe_chars(text, unsafe):
+    from drop.common.paths import has_unsafe_chars
+    assert has_unsafe_chars(text) is unsafe

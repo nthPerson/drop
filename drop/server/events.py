@@ -157,26 +157,34 @@ async def sse_frames(
     """One frame per event after `since`, then a ping whenever `ping_s` passes with nothing new.
 
     Reads run in a worker thread, each a short query, so the event loop never blocks on SQLite.
-    Ends normally once `max_s` (default `MAX_STREAM_S`) has passed and every event committed by
-    then has been sent: a stream is authorised only when it opens, so the client must reconnect
-    (with `Last-Event-ID`) and pass the owner check again. The caller may also stop early.
+    A stream is authorised only when it opens, so it ends normally after `max_s` (default
+    `MAX_STREAM_S`) and the client must reconnect (with `Last-Event-ID`) and pass the owner check
+    again. At the deadline the current highest sequence is read once; events up to it are still
+    sent, later ones are left for the next stream. The caller may also stop early.
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + (MAX_STREAM_S if max_s is None else max_s)
+    cut_off: int | None = None
     last = since
     quiet_since = loop.time()
     while True:
+        if cut_off is None and loop.time() >= deadline:
+            cut_off = await run_in_threadpool(log.last_seq)
         seen = log.broker.generation if log.broker is not None else None
         events = await run_in_threadpool(log.since, last)
+        if cut_off is not None:
+            events = [e for e in events if e["seq"] <= cut_off]
         for event in events:
             yield _frame(event)
             last = event["seq"]
         if events:
             quiet_since = loop.time()
             continue
+        if cut_off is not None:
+            return  # everything up to the cut-off has been sent
         now = loop.time()
-        if now >= deadline:  # the query above found nothing left to send
-            return
+        if now >= deadline:
+            continue  # take the cut-off, then send what is left up to it
         until_ping = ping_s - (now - quiet_since)
         if until_ping <= 0:
             yield PING

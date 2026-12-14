@@ -22,6 +22,11 @@ def _is_control(ch: str) -> bool:
     return ch < " " or ch == "\x7f"
 
 
+def has_unsafe_chars(text: str) -> bool:
+    """True if `text` holds a control character or a bidi override/isolate (as paths reject)."""
+    return any(_is_control(c) or c in _BIDI for c in text)
+
+
 def normalize_rel_path(raw: str) -> str:
     try:
         raw.encode("utf-8")
