@@ -255,38 +255,118 @@ All commands run in `/srv/drop-stack` on `lark-server`.
   - everything posted since the snapshot is gone;
   - unpinned items in the restored database may point at file contents that have since been
     removed, so their downloads fail until they expire;
-  - removing the `-wal` and `-shm` files discards any writes of the current database that were not
-    yet flushed into `drop.db`.
+  - the database you replace, with its `-wal` and `-shm` files, is kept in a dated directory
+    `/srv/drop/replaced-<UTC timestamp>/`, so you can put the state before the restore back
+    exactly (see "If a step failed").
 
-  First note the tag that is running, because the restore must bring the same version back (a bare
-  `docker compose up -d` would start `main`, which may be newer than the data):
+  The restore must bring the same version back, so step 1 records the running tag first (a bare
+  `docker compose up -d` would start `main`, which may be newer than the data). Run the steps in
+  one shell, in order. Step 1 sets `ok=1`; any later failure sets `ok=0`, and every later step
+  then does nothing and says so, so a pasted run cannot carry on past an error. If you see
+  `FAILED` or `STOP`, read "If a step failed". If you open a new shell, repeat step 1.
+
+  **Step 1: checks only (nothing is changed).** Replace `<YYYY-MM-DD>` with a real snapshot
+  directory name (`ls /srv/drop/snapshots`).
 
   ```bash
   cd /srv/drop-stack
-  TAG="$(docker inspect --format '{{.Config.Image}}' "$(docker compose ps -q app)")"; TAG="${TAG##*:}"
-  echo "running tag: $TAG"
+  D=/srv/drop
+  S="$D/snapshots/<YYYY-MM-DD>"
+  OLD="$D/replaced-$(date -u +%Y%m%dT%H%M%SZ)"
+  cid="$(docker compose ps -a -q app | head -n 1)"
+  if [ -z "${TAG:-}" ] && [ -n "$cid" ]; then TAG="$(docker inspect --format '{{.Config.Image}}' "$cid")"; TAG="${TAG##*:}"; fi
+  TAG="${TAG:-}"
+  echo "tag: '$TAG'  snapshot: $S  keep old files in: $OLD"
+  ok=1
+  [ -n "$TAG" ] || { echo "STOP: no tag. The app container is gone: run TAG=<a tag you know> and repeat step 1"; ok=0; }
+  [ -f "$S/drop.db" ] || { echo "STOP: no snapshot database at $S/drop.db"; ok=0; }
+  [ ! -e "$OLD" ] || { echo "STOP: $OLD already exists"; ok=0; }
+  if [ "$ok" = 1 ]; then echo "checks passed"; else echo "STOP: fix the above, then repeat step 1"; fi
   ```
 
-  Then the restore. The steps are chained: stop at the first error and do not run `deploy.sh`
-  until the whole chain has succeeded.
+  `docker compose ps -a` also lists a stopped `app` container, and `docker inspect <container>`
+  shows its image and tag, so a stopped app still gives you the tag. If the container has been
+  removed, set `TAG=<a tag you know>` yourself (the last one you deployed) and repeat step 1: it
+  keeps a `TAG` that is already set.
+
+  **Step 2: stop the app.**
 
   ```bash
-  S=/srv/drop/snapshots/<YYYY-MM-DD>
-  test -f "$S/drop.db" \
-    && docker compose stop app \
-    && sudo mv /srv/drop/drop.db /srv/drop/drop.db.broken \
-    && sudo rm -f /srv/drop/drop.db-wal /srv/drop/drop.db-shm \
-    && sudo cp "$S/drop.db" /srv/drop/drop.db \
-    && { [ ! -d "$S/blobs" ] || sudo cp -a "$S/blobs/." /srv/drop/blobs/; } \
-    && sudo chown -R 10001:10001 /srv/drop/drop.db /srv/drop/blobs \
-    && ./deploy.sh "$TAG"
+  if [ "$ok" = 1 ] && docker compose stop app; then echo "step 2 ok"; else ok=0; echo "step 2 not done"; fi
   ```
 
-  `deploy.sh` starts the stack on that tag and waits for it to be healthy. Then check the logs and
-  `/readyz`, and delete `drop.db.broken` once you are happy. If `$TAG` is lost, use the tag you
-  last deployed. The other `docker compose` commands in this guide (`logs`, `exec`) never
-  recreate a container and are safe; only `up`, `restart` and `pull` can change the running
-  version, and `deploy.sh` is the one place that does them, with an explicit tag.
+  **Step 3: move the live database and its `-wal` and `-shm` files aside together.**
+
+  ```bash
+  if [ "$ok" = 1 ] && sudo mkdir "$OLD" && sudo sh -c 'for f in drop.db drop.db-wal drop.db-shm; do [ ! -e "$1/$f" ] || mv "$1/$f" "$2/$f" || exit 1; done' sh "$D" "$OLD"; then
+    echo "step 3 ok: old database kept in $OLD"
+  else
+    ok=0; echo "step 3 not done; see 'If a step failed'"
+  fi
+  ```
+
+  **Step 4: copy the snapshot database in under a temporary name, then rename it into place.**
+
+  ```bash
+  if [ "$ok" = 1 ] && sudo cp "$S/drop.db" "$D/drop.db.restoring" && sudo mv "$D/drop.db.restoring" "$D/drop.db"; then
+    echo "step 4 ok"
+  else
+    ok=0; echo "step 4 not done; see 'If a step failed'"
+  fi
+  ```
+
+  **Step 5: copy the pinned blobs, if the snapshot has any.** `cp -n` never overwrites a file that
+  is already there: blob files are named after the hash of their content, so a file that exists
+  already is identical to the one in the snapshot and must not be touched. (Newer coreutils print a
+  warning about `-n`; it is harmless.)
+
+  ```bash
+  if [ "$ok" != 1 ]; then
+    echo "step 5 not done"
+  elif [ ! -d "$S/blobs" ]; then
+    echo "step 5 ok: the snapshot has no blobs/, nothing to copy"
+  elif sudo mkdir -p "$D/blobs" && sudo cp -an "$S/blobs/." "$D/blobs/"; then
+    echo "step 5 ok"
+  else
+    ok=0; echo "step 5 not done; see 'If a step failed'"
+  fi
+  ```
+
+  **Step 6: ownership.**
+
+  ```bash
+  if [ "$ok" = 1 ] && sudo chown 10001:10001 "$D/drop.db" && { [ ! -d "$D/blobs" ] || sudo chown -R 10001:10001 "$D/blobs"; }; then
+    echo "step 6 ok"
+  else
+    ok=0; echo "step 6 not done; see 'If a step failed'"
+  fi
+  ```
+
+  **Step 7: start the same version and wait for it to be healthy.**
+
+  ```bash
+  if [ "$ok" = 1 ]; then ./deploy.sh "$TAG"; else echo "step 7 not done: an earlier step failed"; fi
+  ```
+
+  Then check the logs and `/readyz`.
+
+  **If a step failed** (after step 2 the app is stopped, and after step 3 there may be no live
+  database). Put the old database back exactly and start the same tag. This is safe at any point:
+  it removes only a half-finished new `drop.db`, moves back whichever of the three files are in
+  the dated directory, and starts the app. Check that `$OLD`, `$D` and `$TAG` are still set (if
+  not, set them: `OLD` is the `replaced-...` directory printed in step 1).
+
+  ```bash
+  docker compose stop app
+  sudo rm -f "$D/drop.db" "$D/drop.db.restoring"
+  sudo sh -c 'for f in drop.db drop.db-wal drop.db-shm; do [ ! -e "$1/$f" ] || mv "$1/$f" "$2/$f"; done' sh "$OLD" "$D"
+  ./deploy.sh "$TAG"
+  ```
+
+  Blob files copied in step 5 can stay: they are identical content-addressed files, and the sweep
+  collects any that nothing references. Once the restored app has been healthy for a few days
+  and you do not need the state before the restore, delete the dated directory
+  (`sudo rm -r "$OLD"`). Until then it holds the only copy of everything posted after the snapshot.
 - **Upgrade.** Wait for the `image` job of the new commit to finish, then
   `./deploy.sh <new tag>`, then run the smoke test.
 - **Roll back.** `deploy.sh` printed `previous tag: <tag>` when you upgraded; run

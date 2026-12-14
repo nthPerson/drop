@@ -41,7 +41,7 @@ def _stub(behaviour, location="https://team.cloudflareaccess.com/cdn-cgi/access/
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     return server
 
 
@@ -112,3 +112,37 @@ def test_expected_team_domain_passes_for_the_right_team():
     assert r.returncode == 0, r.stdout
     assert r.stdout.count("PASS") == 4
     assert "team not checked" not in r.stdout
+
+
+TEAM = "team.cloudflareaccess.com"
+
+
+@pytest.mark.parametrize("team", [None, TEAM])
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://team.cloudflareaccess.com:x@evil.example/p",
+        "https://team.cloudflareaccess.com:443@evil.example/p",
+        "https://evil.example\\.team.cloudflareaccess.com/",
+        "https://team.cloudflareaccess.com\\@evil.example/",
+        "https://",
+    ],
+)
+def test_tricky_locations_fail(location, team):
+    r = _run("access", location=location, team=team)
+    assert r.returncode != 0, r.stdout
+    assert r.stdout.count("FAIL") == 4
+
+
+@pytest.mark.parametrize("team", [None, TEAM])
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://team.cloudflareaccess.com:443/cdn-cgi/access/login/x",
+        "https://TEAM.CloudflareAccess.com/cdn-cgi/access/login/x",
+    ],
+)
+def test_port_and_case_variants_of_the_right_team_pass(location, team):
+    r = _run("access", location=location, team=team)
+    assert r.returncode == 0, r.stdout
+    assert r.stdout.count("PASS") == 4

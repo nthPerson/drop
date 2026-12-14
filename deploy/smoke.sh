@@ -12,7 +12,7 @@ if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "$1" ]; then
 fi
 origin="${1%/}"
 cookie="${2:-}"
-team="${DROP_ACCESS_TEAM_DOMAIN:-}"
+team="$(printf '%s' "${DROP_ACCESS_TEAM_DOMAIN:-}" | tr 'A-Z' 'a-z')"
 failed=0
 
 pass() { echo "PASS $1"; }
@@ -29,8 +29,10 @@ check_redirect() {
   code="${out%% *}"
   location="${out#* }"
   host=""
-  if [[ "$location" =~ ^https://([^/?#:@]+)([/?#:]|$) ]]; then
-    host="${BASH_REMATCH[1]}"
+  # Only a plain host (letters, digits, dots, hyphens), an optional port, then a path, query,
+  # fragment or the end. Userinfo ("a@b"), backslashes and anything else do not parse: FAIL.
+  if [[ "$location" =~ ^https://([A-Za-z0-9.-]+)(:[0-9]*)?([/?#]|$) ]]; then
+    host="$(printf '%s' "${BASH_REMATCH[1]}" | tr 'A-Z' 'a-z')"
   fi
   if [ "$code" = 302 ] && [ -n "$team" ] && [ "$host" = "$team" ]; then
     pass "GET $path redirects to the Access login of $team"
