@@ -3,6 +3,10 @@
 This is the only code that ever deletes the owner's data, so every step errs towards keeping:
 rows go before the files they describe, blobs get an hour's grace before they are collected, and
 the "is it still referenced?" check and the delete happen in one write transaction.
+
+Only a file whose row this database deletes is unlinked. A file with no row at all (an orphan)
+may belong to another database, such as the one a restore set aside, so it is never unlinked:
+it is moved to `<data_dir>/quarantine/<UTC date>/` and removed with that directory 14 days later.
 """
 
 import asyncio
@@ -15,12 +19,13 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from drop.common.ids import is_id
 from drop.common.timeutil import now_utc, to_iso
+from drop.server import blobs as blob_fs
 from drop.server import db, uploads
 from drop.server.blobs import BlobStore, is_sha256
 from drop.server.events import EventLog
@@ -36,6 +41,11 @@ PURGE_AFTER = timedelta(hours=24)
 BLOB_GRACE = timedelta(hours=1)
 UPLOAD_MAX_AGE = timedelta(hours=24)
 EVENT_MAX_AGE = timedelta(days=365)
+QUARANTINE_KEPT = timedelta(days=14)
+# An orphan pass that finds more than this many orphans, making up more than this share of all
+# blob files, moves nothing: the database and the disk disagree (a restore, a lost database).
+MASS_ORPHAN_COUNT = 20
+MASS_ORPHAN_SHARE = 0.25
 
 _SNAPSHOT_DIR = re.compile(r"\d{4}-\d{2}-\d{2}")
 
@@ -113,7 +123,7 @@ def _collect_blobs(
                 (sha256, cutoff),
             )
             if cur.rowcount:
-                _unlink(blobs.path(sha256))  # failure is logged; the orphan pass retries it
+                _unlink(blobs.path(sha256))  # failure is logged; the orphan pass quarantines it
                 deleted += 1
     return deleted
 
@@ -143,27 +153,63 @@ def _blob_files(root: Path) -> Iterator[Path]:
         return
 
 
-def _collect_orphan_files(
+def _quarantine_root(blobs: BlobStore) -> Path:
+    return blobs.root.parent / "quarantine"  # the blob store is <data_dir>/blobs
+
+
+def _quarantine(src: Path, root: Path, name: str, now: datetime) -> bool:
+    """Move `src` to `root/<UTC date>/<name>`, never replacing anything already there: a name
+    taken that day gets a numeric suffix (`<name>.1`, `<name>.2`, ...). Same filesystem, so a
+    rename. Failure is logged and the file stays where it was for a later sweep."""
+    day = root / now.astimezone(UTC).strftime("%Y-%m-%d")
+    try:
+        blob_fs._make_dirs(day)
+        dest, n = day / name, 0
+        while os.path.lexists(dest):  # the sweeper is the only writer here
+            n += 1
+            dest = day / f"{name}.{n}"
+        os.rename(src, dest)
+        blob_fs._fsync_dir(day)
+    except OSError:
+        log.exception("could not quarantine an orphan file; a later sweep will retry")
+        return False
+    return True
+
+
+def _quarantine_orphan_files(
     conn: sqlite3.Connection, blobs: BlobStore, now: datetime, stop: threading.Event | None
-) -> int:
+) -> tuple[int, bool]:
+    """Moves blob files that have no row, over an hour old, to the quarantine. Returns how many
+    were moved and whether the pass was skipped by the mass-orphan guard."""
     cutoff = (now - BLOB_GRACE).timestamp()
-    deleted = 0
+    has_row = "SELECT 1 FROM blobs WHERE sha256 = ?"
+    seen = 0
+    candidates = []
     for path in _blob_files(blobs.root):
         _check(stop)
+        seen += 1
         try:
             if path.stat().st_mtime >= cutoff:
                 continue
         except OSError:
             continue
-        has_row = "SELECT 1 FROM blobs WHERE sha256 = ?"
-        if conn.execute(has_row, (path.name,)).fetchone():
-            continue
+        if not conn.execute(has_row, (path.name,)).fetchone():
+            candidates.append(path)
+    if len(candidates) > MASS_ORPHAN_COUNT and len(candidates) > MASS_ORPHAN_SHARE * seen:
+        log.error("orphan pass skipped: %d of %d blob files have no database row",
+                  len(candidates), seen)
+        return 0, True
+    moved = 0
+    for path in candidates:
+        _check(stop)
         # Confirm under the write lock: an upload finishing places the file and inserts the row
         # inside one transaction, so a row-less file seen here is a real orphan.
         with db.tx(conn):
-            if not conn.execute(has_row, (path.name,)).fetchone() and _unlink(path):
-                deleted += 1
-    return deleted
+            if not conn.execute(has_row, (path.name,)).fetchone() and _quarantine(
+                path, _quarantine_root(blobs), path.name, now
+            ):
+                moved += 1
+    return moved, False
 
 
 def _delete_stale_uploads(
@@ -193,15 +239,16 @@ def _delete_stale_uploads(
     return deleted
 
 
-def _collect_orphan_temp_files(
+def _quarantine_orphan_temp_files(
     conn: sqlite3.Connection, blobs: BlobStore, now: datetime, stop: threading.Event | None
 ) -> int:
-    """Temp files with no upload row (a crash between row delete and unlink), over an hour old."""
-    tmp_dir = blobs.root / "tmp"
+    """Temp files with no upload row (a crash between row delete and unlink, or another
+    database's upload), over an hour old: moved to the quarantine as `tmp-<upload id>`."""
+    tmp_dir = blobs.tmp_dir
     if not tmp_dir.is_dir():
         return 0
     cutoff = (now - BLOB_GRACE).timestamp()
-    deleted = 0
+    moved = 0
     with os.scandir(tmp_dir) as it:
         entries = [e for e in it if is_id(e.name) and e.is_file(follow_symlinks=False)]
     for entry in entries:
@@ -215,9 +262,36 @@ def _collect_orphan_temp_files(
         if conn.execute(has_row, (entry.name,)).fetchone():
             continue
         with db.tx(conn):  # an upload being created inserts its row and file in one write tx
-            if not conn.execute(has_row, (entry.name,)).fetchone() and _unlink(Path(entry.path)):
-                deleted += 1
-    return deleted
+            if not conn.execute(has_row, (entry.name,)).fetchone() and _quarantine(
+                Path(entry.path), _quarantine_root(blobs), f"tmp-{entry.name}", now
+            ):
+                moved += 1
+    return moved
+
+
+def _purge_quarantine(blobs: BlobStore, now: datetime) -> int:
+    """Removes dated quarantine directories more than 14 days old, judged by their name. Only real
+    directories named YYYY-MM-DD directly inside the quarantine; symlinks are never followed."""
+    root = _quarantine_root(blobs)
+    if root.is_symlink() or not root.is_dir():
+        return 0
+    oldest_kept = (now.astimezone(UTC) - QUARANTINE_KEPT).date()
+    purged = 0
+    for entry in _subdirs(root):
+        if not _SNAPSHOT_DIR.fullmatch(entry.name):
+            continue
+        try:
+            day = date.fromisoformat(entry.name)
+        except ValueError:
+            continue
+        if day < oldest_kept:
+            try:
+                shutil.rmtree(entry.path)
+            except OSError:
+                log.exception("could not remove an old quarantine directory")
+                continue
+            purged += 1
+    return purged
 
 
 def _prune_events(conn: sqlite3.Connection, now: datetime) -> int:
@@ -235,8 +309,9 @@ def sweep(
     *,
     upload_guard: UploadGuard | None = None,
     stop: threading.Event | None = None,
-) -> dict[str, int]:
-    """One pass: expire, purge, collect blobs, drop stale uploads, prune events, in that order.
+) -> dict[str, int | bool]:
+    """One pass: expire, purge, collect blobs, quarantine orphan files, drop stale uploads,
+    quarantine orphan temp files, prune events, purge old quarantine days, in that order.
 
     `upload_guard(upload_id)` returns a context manager held while that upload is deleted;
     `stop` is checked between units of work and raises `Stopped`.
@@ -245,16 +320,21 @@ def sweep(
     _check(stop)
     purged = _purge(conn, now)
     blobs_deleted = _collect_blobs(conn, blobs, now, stop)
-    blobs_deleted += _collect_orphan_files(conn, blobs, now, stop)
+    blobs_quarantined, orphan_pass_skipped = _quarantine_orphan_files(conn, blobs, now, stop)
     uploads_deleted = _delete_stale_uploads(conn, blobs, now, upload_guard, stop)
-    uploads_deleted += _collect_orphan_temp_files(conn, blobs, now, stop)
+    uploads_quarantined = _quarantine_orphan_temp_files(conn, blobs, now, stop)
     events_pruned = _prune_events(conn, now)
+    quarantine_purged = _purge_quarantine(blobs, now)
     return {
         "expired": expired,
         "purged": purged,
         "blobs_deleted": blobs_deleted,
+        "blobs_quarantined": blobs_quarantined,
+        "orphan_pass_skipped": orphan_pass_skipped,
         "uploads_deleted": uploads_deleted,
+        "uploads_quarantined": uploads_quarantined,
         "events_pruned": events_pruned,
+        "quarantine_purged": quarantine_purged,
     }
 
 
@@ -389,6 +469,10 @@ async def run_forever(app_state: Any, interval_s: float = SWEEP_INTERVAL_S) -> N
                 log.info("sweep done: %s", result)
             except Exception:
                 log.exception("sweep failed")
+                if conn is not None:  # start the next sweep on a fresh connection
+                    with contextlib.suppress(Exception):
+                        await asyncio.to_thread(conn.close)
+                    conn = events = None
             today = now.strftime("%Y-%m-%d")
             if conn is not None and now.hour >= SNAPSHOT_AFTER_HOUR and snapshot_day != today:
                 try:

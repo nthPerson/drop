@@ -12,6 +12,8 @@ if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "$1" ]; then
 fi
 origin="${1%/}"
 cookie="${2:-}"
+# Host names compare in ASCII on purpose: [:upper:]/[:lower:] would follow the locale.
+# shellcheck disable=SC2018,SC2019
 team="$(printf '%s' "${DROP_ACCESS_TEAM_DOMAIN:-}" | tr 'A-Z' 'a-z')"
 failed=0
 
@@ -32,6 +34,7 @@ check_redirect() {
   # Only a plain host (letters, digits, dots, hyphens), an optional port, then a path, query,
   # fragment or the end. Userinfo ("a@b"), backslashes and anything else do not parse: FAIL.
   if [[ "$location" =~ ^https://([A-Za-z0-9.-]+)(:[0-9]+)?([/?#]|$) ]]; then
+    # shellcheck disable=SC2018,SC2019 # ASCII on purpose, as for $team above
     host="$(printf '%s' "${BASH_REMATCH[1]}" | tr 'A-Z' 'a-z')"
   fi
   if [ "$code" = 302 ] && [ -n "$team" ] && [ "$host" = "$team" ]; then

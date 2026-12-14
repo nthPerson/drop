@@ -23,6 +23,14 @@
 # These moves are a critical section: INT, TERM and HUP are held until it ends, and the mv
 # commands run with those signals ignored, so an interruption cannot land between two moves.
 #
+# Blob files. The database a restore sets aside refers to blob files the snapshot's database
+# knows nothing of, and the restored app's sweeps move such files out of the live store (to
+# <data dir>/quarantine/). So, before the critical section, a restore hard-links the live blob
+# store (not its tmp/) into replaced-<stamp>/blobs/: no extra space, and the files survive there.
+# An undo links back, before its critical section, every file of replaced-.../blobs/ that the live
+# store lacks, never replacing one. A failure in either step is reported like any failure before
+# the moves: no database file has moved.
+#
 # Environment overrides, for tests (production values are the defaults):
 #   DROP_DATA_DIR  data directory                       (/srv/drop)
 #   DROP_SUDO      prefix for file operations; may be empty (sudo)
@@ -51,6 +59,7 @@ SIG_RC=0        # 130, 143 or 129 once INT, TERM or HUP has arrived
 APP_STOPPING=0  # set just before the app is stopped
 FILES_DONE=0    # every file step finished; only deploy.sh was left
 RECORDED=0      # ORIG_D / ORIG_R hold what was there after the app stopped
+PUT_BACK=0      # undo: linking blob files back into the live store has begun
 ORIG_D=()       # database files in the data directory once the app was stopped
 ORIG_R=()       # undo: database files in the replaced- directory at that moment
 MODE="" TAG="" DATE="" DATA="" R="" U=""
@@ -179,6 +188,10 @@ report_restore() {
   if [ "$RECORDED" = 0 ] || { [ "${#ORIG_D[@]}" -gt 0 ] && [ "${#moved[@]}" -eq 0 ]; }; then
     for f in "${ORIG_D[@]}"; do present "$DATA/$f" || { unrecognised; return; }; done
     echo "The database files are where they were: nothing was changed. The app may be stopped."
+    if [ -n "$R" ] && real_dir "$R/blobs"; then
+      echo "$R holds no database file, only links to (or copies of) the live blob files; it can"
+      echo "be deleted."
+    fi
     print_next "$(deploy_cmd)"
   elif [ "${#moved[@]}" -lt "${#ORIG_D[@]}" ]; then
     for f in "${INTO_ORDER[@]}"; do
@@ -229,6 +242,9 @@ report_undo() {
     for f in "${ORIG_D[@]}"; do present "$DATA/$f" || { unrecognised; return; }; done
     for f in "${ORIG_R[@]}"; do present "$R/$f" || { unrecognised; return; }; done
     echo "The database files are where they were: nothing was changed. The app may be stopped."
+    if [ "$PUT_BACK" = 1 ]; then
+      echo "Some blob files may already be linked back from $R into $DATA/blobs; that is harmless."
+    fi
     print_next "$(deploy_cmd)"
     return
   fi
@@ -372,20 +388,23 @@ uri_path() {  # escape the characters that end a path inside an SQLite URI
   printf '%s' "$p"
 }
 
-sqlite3_ro() {  # quick_check of URI $1; -init /dev/null keeps ~/.sqliterc from changing the output
-  sqlite3 -batch -init /dev/null -noheader -list -readonly "$1" 'PRAGMA quick_check;' 2>&1 </dev/null
+sqlite3_ro() {  # run SQL $2 on URI $1; -init /dev/null keeps ~/.sqliterc from changing the output
+  sqlite3 -batch -init /dev/null -noheader -list -readonly "$1" "$2" 2>&1 </dev/null
 }
 
 check_copy() {
   # Run as the owner's user on a root-owned copy in a directory that user cannot write. The URI
   # opens it read-only and immutable, so SQLite needs no -wal or -shm file even though snapshots
   # are WAL databases. "Could not run" is a notice; a failed check refuses before anything moves.
-  local f="$1" out
+  # The copy must also have the application's schema: every real snapshot records at least one
+  # migration in schema_version. An empty file is refused even when sqlite3 cannot run.
+  local f="$1" out uri
+  [ -s "$f" ] || die "the copy of the snapshot database is empty"
   if ! command -v sqlite3 >/dev/null 2>&1; then
     echo "notice: sqlite3 is not installed; the copy was not checked"
     return 0
   fi
-  out="$(sqlite3_ro 'file:/dev/null?mode=ro&immutable=1')" || true
+  out="$(sqlite3_ro 'file:/dev/null?mode=ro&immutable=1' 'PRAGMA quick_check;')" || true
   if [ "$out" != ok ]; then
     echo "notice: this sqlite3 could not run a read-only check here; the copy was not checked"
     return 0
@@ -394,8 +413,12 @@ check_copy() {
     echo "notice: $f is not readable by $(id -un); the copy was not checked"
     return 0
   fi
-  out="$(sqlite3_ro "file:$(uri_path "$f")?mode=ro&immutable=1")" || true
+  uri="file:$(uri_path "$f")?mode=ro&immutable=1"
+  out="$(sqlite3_ro "$uri" 'PRAGMA quick_check;')" || true
   [ "$out" = ok ] || die "the copy of the snapshot database failed its integrity check: $(head -n 3 <<< "$out")"
+  out="$(sqlite3_ro "$uri" 'SELECT count(*) FROM schema_version;')" || true
+  [[ "$out" =~ ^[1-9][0-9]*$ ]] \
+    || die "the copy of the snapshot database has no Drop schema (no migration recorded): $(head -n 3 <<< "$out")"
   echo "integrity check of the copy: ok"
 }
 
@@ -422,6 +445,47 @@ copy_blobs() {
     no_links_below_data "$dst"
     if [ ! -e "$dst" ]; then
       priv mkdir -p -- "$(dirname "$dst")"
+      no_links_below_data "$dst.restoring"
+      priv cp -a -- "$src/$rel" "$dst.restoring"
+      priv mv -- "$dst.restoring" "$dst"
+    fi
+  done < <(cd "$src" && find . -type f -print0 | sed -z 's|^\./||')
+}
+
+link_blobs() {
+  # Hard-link the live blob store, except tmp/, into $R/blobs in one call; copy instead if linking
+  # does not work at all. Links that were made but reported a failure are not mixed with copies:
+  # that refuses, before any database file has moved.
+  local entries=()
+  real_dir "$DATA/blobs" || return 0
+  mapfile -d '' -t entries < <(find "$DATA/blobs" -mindepth 1 -maxdepth 1 ! -name tmp -print0)
+  [ "${#entries[@]}" -gt 0 ] || return 0
+  priv mkdir -- "$R/blobs"
+  if priv cp -al -- "${entries[@]}" "$R/blobs/" </dev/null; then
+    echo "linked the live blob files into $R/blobs"
+    return 0
+  fi
+  if [ -n "$(find "$R/blobs" -mindepth 1 -print -quit)" ]; then
+    die "linking the live blob files into $R/blobs failed part-way"
+  fi
+  echo "notice: hard links did not work here; copying the live blob files into $R/blobs instead"
+  priv cp -a -- "${entries[@]}" "$R/blobs/" </dev/null
+}
+
+put_back_blobs() {
+  # Link back each file of $R/blobs that the live store lacks (the restored app's sweep may have
+  # moved it to quarantine), so every file the undone database refers to is there again. An
+  # existing file is never replaced: blob files are named after their content. A link that does
+  # not work is replaced by a copy (through a temporary name, then a rename).
+  local src="$R/blobs" rel dst
+  real_dir "$src" || return 0
+  while IFS= read -r -d '' rel; do
+    dst="$DATA/blobs/$rel"
+    no_links_below_data "$dst"
+    if present "$dst"; then continue; fi
+    PUT_BACK=1
+    priv mkdir -p -- "$(dirname "$dst")"
+    if ! priv ln -- "$src/$rel" "$dst" </dev/null && ! present "$dst"; then
       no_links_below_data "$dst.restoring"
       priv cp -a -- "$src/$rel" "$dst.restoring"
       priv mv -- "$dst.restoring" "$dst"
@@ -479,6 +543,7 @@ do_restore() {
   priv cp -- "$snap/drop.db" "$DATA/drop.db.restoring"
   check_copy "$DATA/drop.db.restoring"
   priv mkdir -- "$R"
+  link_blobs  # before the critical section: a failure here has moved no database file
 
   held_traps  # critical section: drop.db first (see the header)
   for f in "${DB_FILES[@]}"; do
@@ -493,6 +558,9 @@ do_restore() {
   "$DEPLOY" "$TAG"
   echo "restored snapshot $DATE on tag $TAG."
   echo "The previous state is kept in $R. To put it back: ./restore.sh --undo $R $TAG"
+  echo "$R holds the earlier database and links to the blob files it refers to: they take no"
+  echo "extra space until files are removed from the live store, and deleting $R is what finally"
+  echo "releases them."
   DONE=1
 }
 
@@ -505,6 +573,12 @@ validate_undo() {
   for f in "${DB_FILES[@]}"; do
     if present "$R/$f" && ! regular "$R/$f"; then die "$R/$f is not a regular file"; fi
   done
+  if present "$R/blobs"; then real_dir "$R/blobs" || die "$R/blobs is not a directory"; fi
+  if present "$DATA/blobs"; then
+    real_dir "$DATA/blobs" || die "$DATA/blobs is not a directory"
+    [ -z "$(find "$DATA/blobs" -type l -print -quit)" ] \
+      || die "$DATA/blobs contains a symlink; refusing to link blob files back through it"
+  fi
   check_live_files
   if present "$U"; then die "$U already exists; refusing to reuse it"; fi
 }
@@ -524,6 +598,7 @@ do_undo() {
   stop_app
   validate_undo  # again: now nothing else can change the data directory
   record_state
+  put_back_blobs  # before the critical section: a failure here has moved no database file
   if [ "${#ORIG_D[@]}" -gt 0 ]; then
     priv mkdir -- "$U"
   else
@@ -544,7 +619,8 @@ do_undo() {
   FILES_DONE=1
   "$DEPLOY" "$TAG"
   echo "undone. The state you undid (and any WAL beside it) is in ${U:-(nothing was set aside)}."
-  echo "Blob files copied by the restore stay in place; the sweep collects any nothing uses."
+  echo "Blob files missing from the live store were linked back from $R. Blob files the restore"
+  echo "copied stay in place; the sweep moves any that nothing uses to $DATA/quarantine."
   DONE=1
 }
 

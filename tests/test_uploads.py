@@ -475,3 +475,78 @@ def test_put_racing_delete_never_errors_or_leaves_a_file(app, client, settings, 
     refused = put.status_code == 404 and put.json()["error"]["code"] == "not_found"
     assert completed or refused
     assert not (settings.data_dir / "blobs" / "tmp" / uid).exists()
+
+
+# --- final review: a row without its file (F2) ---------------------------------------------
+
+
+def test_blob_check_reports_a_row_without_its_file_as_missing(client, upload_bytes, blobs, conn):
+    h = upload_bytes(client, b"row but no file")
+    blobs.path(h).unlink()
+    conn.execute("UPDATE blobs SET created_at = '2000-01-01T00:00:00Z' WHERE sha256 = ?", (h,))
+    assert client.post("/api/v1/blobs/check", json={"sha256": [h]}).json() == {"present": []}
+
+
+def test_blob_check_refreshes_what_it_reports_present(client, upload_bytes, conn):
+    h = upload_bytes(client, b"refresh me")
+    conn.execute("UPDATE blobs SET created_at = '2000-01-01T00:00:00Z' WHERE sha256 = ?", (h,))
+    assert client.post("/api/v1/blobs/check", json={"sha256": [h]}).json() == {"present": [h]}
+    created = conn.execute("SELECT created_at FROM blobs WHERE sha256 = ?", (h,)).fetchone()[0]
+    assert created > "2000-01-01T00:00:00Z"
+
+
+def test_blob_check_of_unknown_hashes_takes_no_write_lock(client, settings, monkeypatch):
+    import sqlite3
+
+    from drop.server import db
+
+    real = db.connect
+
+    def quick(path):  # give up on a lock after 50 ms instead of the production 5 s
+        c = real(path)
+        c.execute("PRAGMA busy_timeout=50")
+        return c
+
+    monkeypatch.setattr(db, "connect", quick)
+    blocker = sqlite3.connect(settings.data_dir / "drop.db", isolation_level=None)
+    blocker.execute("BEGIN IMMEDIATE")  # another writer holds the lock
+    try:
+        r = client.post("/api/v1/blobs/check", json={"sha256": ["a" * 64]})
+    finally:
+        blocker.execute("ROLLBACK")
+        blocker.close()
+    assert r.status_code == 200 and r.json() == {"present": []}
+
+
+def test_blob_check_across_batches(client, upload_bytes):
+    h = upload_bytes(client, b"in the second batch")
+    wanted = [f"{i:064x}" for i in range(700)] + [h]
+    assert client.post("/api/v1/blobs/check", json={"sha256": wanted}).json() == {"present": [h]}
+
+
+def test_finishing_again_puts_back_a_file_whose_row_survived(dclient, upload_bytes, blobs, conn):
+    h = upload_bytes(dclient, b"lost file")
+    blobs.path(h).unlink()  # a row without its file (a failed COMMIT after GC, a restore)
+    assert upload_bytes(dclient, b"lost file") == h
+    assert blobs.path(h).read_bytes() == b"lost file"
+    assert conn.execute("SELECT count(*) FROM blobs").fetchone()[0] == 1
+    r = dclient.post("/api/v1/items", json={"kind": "file", "entries": [
+        {"path": "a.bin", "sha256": h, "size": 9}]})
+    assert r.status_code == 201
+
+
+def test_pending_uploads_are_capped(client, monkeypatch):
+    from drop.server import uploads
+
+    monkeypatch.setattr(uploads, "MAX_PENDING_UPLOADS", 3)
+    ids = [client.post("/api/v1/uploads", json={"size": 1}).json()["id"] for _ in range(3)]
+    r = client.post("/api/v1/uploads", json={"size": 1})
+    assert r.status_code == 429 and r.json()["error"]["code"] == "too_many_uploads"
+    assert client.delete(f"/api/v1/uploads/{ids[0]}").status_code == 204
+    assert client.post("/api/v1/uploads", json={"size": 1}).status_code == 201
+
+
+def test_pending_upload_cap_is_1000():
+    from drop.server import uploads
+
+    assert uploads.MAX_PENDING_UPLOADS == 1000

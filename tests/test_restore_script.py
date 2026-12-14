@@ -34,12 +34,16 @@ def make_db(path: Path, marker: str) -> None:
     conn.close()
 
 
-def make_snapshot_db(path: Path, marker: str, scratch: Path) -> None:
-    """The way the server writes a snapshot: Connection.backup from a WAL-mode database."""
+def make_snapshot_db(path: Path, marker: str, scratch: Path, schema: bool = True) -> None:
+    """The way the server writes a snapshot: Connection.backup from a WAL-mode database that
+    has the server's migrations bookkeeping table (unless `schema` is false)."""
     src = sqlite3.connect(scratch / f"src-{marker}.db")
     src.execute("PRAGMA journal_mode=WAL")
     src.execute("CREATE TABLE marker (v TEXT)")
     src.execute("INSERT INTO marker VALUES (?)", (marker,))
+    if schema:
+        src.execute("CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT)")
+        src.execute("INSERT INTO schema_version VALUES (1, '2026-12-01T00:00:00Z')")
     src.commit()
     dst = sqlite3.connect(path)
     src.backup(dst)
@@ -172,6 +176,9 @@ class Rig:
         blobs = self.data / "blobs" / "ab" / "cd"
         blobs.mkdir(parents=True)
         (blobs / "same").write_bytes(b"live-version")
+        (blobs / "newer").write_bytes(b"posted after the snapshot")  # no row in the snapshot
+        (self.data / "blobs" / "tmp").mkdir()
+        (self.data / "blobs" / "tmp" / "01UPLOAD").write_bytes(b"half an upload")
         snap = self.data / "snapshots" / DATE
         (snap / "blobs" / "ab" / "cd").mkdir(parents=True)
         make_snapshot_db(snap / "drop.db", "snap", self.scratch)
@@ -351,11 +358,29 @@ def completed_restore(rig: Rig) -> Path:
     r = rig.run(DATE, sudo=True)
     assert r.returncode == 0, r.stdout + r.stderr
     (replaced,) = rig.dirs("replaced-")
-    # the restored app ran and left its own WAL beside the restored database
+    # the restored app ran and left its own WAL beside the restored database...
     (rig.data / "drop.db-wal").write_bytes(NEW_SIDE[0])
     (rig.data / "drop.db-shm").write_bytes(NEW_SIDE[1])
+    # ...and its sweep moved the blob file the restored database has no row for to quarantine
+    quarantine = rig.data / "quarantine" / DATE
+    quarantine.mkdir(parents=True)
+    (rig.data / "blobs/ab/cd/newer").rename(quarantine / "newer")
     rig.reset_log()
     return replaced
+
+
+def failed_call(rig: Rig, n: int) -> str:
+    """The command line of the n-th privileged call, as the sudo stand-in logged it."""
+    (line,) = [c for c in rig.calls if c.startswith(f"sudo[{n}] ")]
+    return line.split(" ", 1)[1]
+
+
+def absorbed(rig: Rig, n: int) -> bool:
+    """The n-th privileged call failed, yet the run succeeded: only a hard link may do that,
+    because a link that does not work falls back to copying."""
+    cmd = failed_call(rig, n)
+    assert cmd.startswith(("cp -al ", "ln ")), cmd
+    return True
 
 
 # ---- the existing behaviour ----------------------------------------------------------------
@@ -378,6 +403,113 @@ def test_restore_success(rig):
     assert rig.stopped()
     assert "--undo" in r.stdout
     assert r.stderr == ""
+
+
+# ---- the live blob files are kept with the replaced database (final review, F1) -------------
+
+
+def test_restore_links_the_live_blob_files_into_the_replaced_directory(rig):
+    live = {p: (rig.data / "blobs" / p).stat().st_ino for p in ("ab/cd/same", "ab/cd/newer")}
+    r = rig.run(DATE)
+    assert r.returncode == 0, r.stdout + r.stderr
+    (replaced,) = rig.dirs("replaced-")
+    for rel, ino in live.items():
+        assert (replaced / "blobs" / rel).stat().st_ino == ino  # a link: no extra space
+    assert not (replaced / "blobs" / "tmp").exists()
+    assert not (replaced / "blobs/ab/cd/pinned").exists()  # copied from the snapshot afterwards
+    assert "links to" in r.stdout and "deleting" in r.stdout
+
+
+def test_restore_copies_the_blob_files_when_links_do_not_work(rig):
+    r = rig.run(DATE, sudo=True, extra={"STUB_FAIL_MATCH": "cp -al "})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "notice:" in r.stdout and "copying" in r.stdout
+    (replaced,) = rig.dirs("replaced-")
+    copy = replaced / "blobs/ab/cd/newer"
+    assert copy.read_bytes() == b"posted after the snapshot"
+    assert copy.stat().st_ino != (rig.data / "blobs/ab/cd/newer").stat().st_ino
+    assert marker(rig.data / "drop.db") == "snap"
+
+
+def test_restore_whose_links_fail_part_way_refuses_before_any_database_file_moves(rig):
+    """The link call runs but reports failure: the links exist, so copying is not tried."""
+    r = rig.run(DATE, sudo=True, extra={"STUB_FAIL_MATCH": "cp -al ", "STUB_FAIL_MODE": "after"})
+    assert r.returncode == 1
+    assert "failed part-way" in r.stderr
+    (replaced,) = rig.dirs("replaced-")
+    assert not any((replaced / f).exists() for f in DB_FILES)
+    assert "nothing was changed" in r.stderr
+    assert "only links to" in r.stderr
+    assert shlex.split(next_command(r.stderr)) == [str(rig.bin / "deploy.sh"), "abc123"]
+    check_abnormal_end(rig, r.stderr, rig.baseline)
+    assert marker(rig.data / "drop.db") == "live"
+
+
+def test_undo_links_back_missing_blob_files_and_never_replaces_one(tmp_path):
+    rig = Rig(tmp_path)
+    replaced = completed_restore(rig)
+    assert not (rig.data / "blobs/ab/cd/newer").exists()
+    (replaced / "blobs/ab/cd/pinned").write_bytes(b"another version")
+    (replaced / "blobs/ef/01").mkdir(parents=True)
+    (replaced / "blobs/ef/01/deep").write_bytes(b"in a new shard")
+    r = rig.run("--undo", str(replaced))
+    assert r.returncode == 0, r.stdout + r.stderr
+    newer = rig.data / "blobs/ab/cd/newer"
+    assert newer.read_bytes() == b"posted after the snapshot"
+    assert newer.stat().st_ino == (replaced / "blobs/ab/cd/newer").stat().st_ino
+    assert (rig.data / "blobs/ef/01/deep").read_bytes() == b"in a new shard"
+    assert (rig.data / "blobs/ab/cd/pinned").read_bytes() == b"pinned"  # not replaced
+    assert (rig.data / "blobs/ab/cd/same").read_bytes() == b"live-version"
+    assert marker(rig.data / "drop.db") == "live"
+    assert rig.deployed() == ["deploy abc123"]
+
+
+def test_undo_of_a_replaced_directory_without_blobs_still_works(tmp_path):
+    """A replaced- directory from before blob links existed (or with no live blobs)."""
+    rig = Rig(tmp_path)
+    replaced = completed_restore(rig)
+    shutil.rmtree(replaced / "blobs")
+    r = rig.run("--undo", str(replaced))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert marker(rig.data / "drop.db") == "live"
+
+
+def test_undo_refuses_a_symlinked_blobs_directory_in_the_replaced_directory(tmp_path):
+    rig = Rig(tmp_path)
+    replaced = completed_restore(rig)
+    shutil.rmtree(replaced / "blobs")
+    (tmp_path / "outside").mkdir()
+    (replaced / "blobs").symlink_to(tmp_path / "outside")
+    before = tree(rig.data)
+    r = rig.run("--undo", str(replaced))
+    assert r.returncode == 1
+    assert tree(rig.data) == before
+    assert not rig.stopped()
+
+
+@pytest.mark.parametrize("sig", SIGNALS, ids=lambda s: s.name)
+@pytest.mark.parametrize("mode", ["restore", "undo"])
+def test_signal_while_linking_blob_files(tmp_path, sig, mode):
+    """Linking is outside the critical section: a signal ends the run there, before any database
+    file has moved, and the report says so."""
+    rig = Rig(tmp_path)
+    if mode == "restore":
+        args, pause, snap_side = [DATE], "cp -al ", (None, None)
+    else:
+        args, pause, snap_side = ["--undo", str(completed_restore(rig))], "ln ", NEW_SIDE
+    baseline = count_dbs(rig.data)
+    p = rig.start(*args, sudo=True, extra={"STUB_PAUSE_MATCH": pause})
+    rig.wait_for("paused", p)
+    os.killpg(p.pid, sig)
+    time.sleep(0.2)
+    (rig.tmp / "release").touch()
+    out, err = p.communicate(timeout=30)
+    assert p.returncode == 128 + sig, out + err
+    assert "INTERRUPTED" in err
+    assert "nothing was changed" in err
+    assert rig.deployed() == []
+    check_abnormal_end(rig, err, baseline, snap_side=snap_side)
+    assert marker(rig.data / "drop.db") == ("live" if mode == "restore" else "snap")
 
 
 @pytest.mark.parametrize(
@@ -610,6 +742,7 @@ def test_restore_with_each_privileged_call_failing(tmp_path, mode, start):
     start: what the data directory holds once the app has stopped (after a clean stop SQLite
     has usually removed -wal and -shm; 'empty' is a data directory whose database was lost)."""
     n = 0
+    links_failed = 0
     live_side = (None, None) if start != "db-wal-shm" else LIVE_SIDE
     while True:
         n += 1
@@ -625,6 +758,14 @@ def test_restore_with_each_privileged_call_failing(tmp_path, mode, start):
         if rig.priv_calls() < n:  # the run had fewer privileged calls: it succeeded
             assert r.returncode == 0, r.stdout + r.stderr
             break
+        if failed_call(rig, n).startswith("cp -al "):
+            links_failed += 1
+        if r.returncode == 0 and absorbed(rig, n):  # a link failed and was copied instead
+            assert marker(rig.data / "drop.db") == "snap"
+            if start != "empty":
+                (replaced,) = rig.dirs("replaced-")
+                assert (replaced / "blobs/ab/cd/newer").read_bytes() == b"posted after the snapshot"
+            continue
         assert r.returncode != 0, (n, r.stdout + r.stderr)
         if not rig.stopped():  # refused while checking sudo, before the app was stopped
             assert tree(rig.data) == before
@@ -632,12 +773,15 @@ def test_restore_with_each_privileged_call_failing(tmp_path, mode, start):
         check_abnormal_end(rig, r.stderr, baseline, live_side=live_side)
         if start == "empty":
             assert marker(rig.data / "drop.db") == "snap"
-    assert n > 8  # cp, mkdir, the moves, rename, blobs, chowns
+    assert n > 10  # cp, mkdir, the blob links, the moves, rename, blobs, chowns
+    assert links_failed == 1  # the link step was among the calls that failed
+
 
 
 @pytest.mark.parametrize("mode", ["before", "after"])
 def test_undo_with_each_privileged_call_failing(tmp_path, mode):
     n = 0
+    put_back_failed = 0
     while True:
         n += 1
         rig = Rig(tmp_path / f"n{n}")
@@ -648,11 +792,18 @@ def test_undo_with_each_privileged_call_failing(tmp_path, mode):
         if rig.priv_calls() < n:
             assert r.returncode == 0, r.stdout + r.stderr
             break
+        if failed_call(rig, n).startswith("ln "):
+            put_back_failed += 1
+        if r.returncode == 0 and absorbed(rig, n):  # a link failed and was copied instead
+            assert marker(rig.data / "drop.db") == "live"
+            assert (rig.data / "blobs/ab/cd/newer").read_bytes() == b"posted after the snapshot"
+            continue
         assert r.returncode != 0, (n, r.stdout + r.stderr)
         if not rig.stopped():
             continue
         check_abnormal_end(rig, r.stderr, baseline, snap_side=NEW_SIDE)
-    assert n > 8  # mkdir, three moves out, three moves in, two chowns
+    assert n > 10  # the blob put-back, mkdir, three moves out, three moves in, two chowns
+    assert put_back_failed == 1
 
 
 def test_partial_move_report_puts_files_back_before_anything_else(rig):
@@ -749,7 +900,7 @@ def test_signal_in_the_restore_critical_section_is_held_until_it_ends(tmp_path, 
     assert p.returncode == 128 + sig, out + err
     (replaced,) = rig.dirs("replaced-")
     # not lost and not acted on mid-way: every move and the rename completed...
-    assert {f.name for f in replaced.iterdir()} == set(DB_FILES)
+    assert {f.name for f in replaced.iterdir()} == {*DB_FILES, "blobs"}
     assert marker(rig.data / "drop.db") == "snap"
     assert not (rig.data / "drop.db.restoring").exists()
     # ...and nothing after the critical section ran
@@ -773,7 +924,7 @@ def test_signal_in_the_undo_critical_section_is_held_until_it_ends(tmp_path):
     assert p.returncode == 143, out + err
     assert marker(rig.data / "drop.db") == "live"
     assert (side(rig.data / "drop.db-wal"), side(rig.data / "drop.db-shm")) == LIVE_SIDE
-    assert list(replaced.iterdir()) == []
+    assert [p.name for p in replaced.iterdir()] == ["blobs"]  # every database file moved back
     assert rig.deployed() == []
     check_abnormal_end(rig, err, baseline, snap_side=NEW_SIDE)
 
@@ -833,6 +984,33 @@ def test_check_that_cannot_run_is_a_notice_and_the_restore_continues(rig, body):
     assert r.returncode == 0, r.stdout + r.stderr
     assert "notice:" in r.stdout and "not checked" in r.stdout
     assert marker(rig.data / "drop.db") == "snap"
+
+
+def test_check_refuses_an_empty_copy_even_without_sqlite3(rig):
+    (rig.snap / "drop.db").write_bytes(b"")
+    before = tree(rig.data)
+    r = run_with_readonly_data_dir(rig)
+    assert r.returncode == 1
+    assert "is empty" in r.stderr
+    assert tree(rig.data) == before
+    assert rig.deployed() == []
+    check_abnormal_end(rig, r.stderr, rig.baseline)
+    assert marker(rig.data / "drop.db") == "live"
+
+
+def test_check_refuses_a_database_without_the_drop_schema(rig):
+    rig.shim_sqlite3()
+    (rig.snap / "drop.db").unlink()
+    scratch = rig.scratch / "no-schema"
+    scratch.mkdir()
+    make_snapshot_db(rig.snap / "drop.db", "snap", scratch, schema=False)
+    before = tree(rig.data)
+    r = run_with_readonly_data_dir(rig)
+    assert r.returncode == 1
+    assert "has no Drop schema" in r.stderr
+    assert tree(rig.data) == before
+    check_abnormal_end(rig, r.stderr, rig.baseline)
+    assert marker(rig.data / "drop.db") == "live"
 
 
 @pytest.mark.skipif(not shutil.which("sqlite3"), reason="no sqlite3 binary on this machine")

@@ -227,6 +227,9 @@ no `CF-Cache-Status: HIT`. The script never prints the cookie.
    connection catches up when it reconnects. The pinned item stays everywhere. If an item is
    still showing after a minute, reload once; if it is still there after that, something is
    wrong.
+6. Open the zip of a downloaded folder in Windows Explorer, in macOS Finder and in the iOS Files
+   app; each shows the same tree, names intact. Send a photo from the iPhone and check that its
+   card shows a thumbnail.
 
 ## Day-two
 
@@ -234,6 +237,17 @@ All commands run in `/srv/drop-stack` on `lark-server`.
 
 - **Logs.** `docker compose logs app` (add `-f` to follow, `--since 1h` to limit). `cloudflared`
   has its own: `docker compose logs cloudflared`. Logs carry ids, never filenames or content.
+  Each line of the app's log is one JSON object (time in UTC, level, logger, message), for
+  example after every sweep:
+
+  ```text
+  {"time": "2026-12-14T03:15:00Z", "level": "INFO", "logger": "drop.sweeper", "message": "sweep done: {'expired': 1, 'purged': 0, 'blobs_deleted': 2, 'blobs_quarantined': 0, 'orphan_pass_skipped': False, 'uploads_deleted': 0, 'uploads_quarantined': 0, 'events_pruned': 0, 'quarantine_purged': 0}"}
+  ```
+
+  An error carries its traceback in an `exc` member of the same line. Refused sign-ins log
+  `access denied: <code>` at INFO. Requests themselves are not logged by the app (Cloudflare and
+  the tunnel log them). `--no-log-prefix` drops Compose's `app-1 |` prefix, so the lines can be
+  piped to `jq` if it is installed.
 - **Readiness.** From the host, the app is only on the Compose network, so ask it from inside the
   container:
 
@@ -247,6 +261,17 @@ All commands run in `/srv/drop-stack` on `lark-server`.
   other path.
 - **Background work.** The server sweeps every 15 minutes (expiry, purge, blob collection) and
   writes one snapshot per UTC day, after 03:00 UTC.
+- **Quarantine.** A blob file that no database row refers to (and that is more than an hour old)
+  is not deleted: the sweep moves it to `/srv/drop/quarantine/<YYYY-MM-DD>/` (a name already taken
+  there gets `.1`, `.2`, ...), and so does an upload's temporary file that no pending upload
+  owns. Day directories older than 14 days are deleted. Quarantined files do not count towards
+  the 20 GiB. If more than 20 blob files,
+  and more than a quarter of all of them, have no row, the sweep moves none and logs an ERROR
+  `orphan pass skipped: ...`: the database is probably not the one the files belong to (check
+  `drop.db` before anything else). A file in quarantine is named after the SHA-256 of its
+  contents; to put one back, move it to `/srv/drop/blobs/<first two characters>/<next two>/<name>`
+  (`sudo mv -n`). It is used only if its database row exists (as after an undo); otherwise
+  sending the same file again re-creates the row and puts the file back by itself.
 - **Snapshots.** `/srv/drop/snapshots/YYYY-MM-DD/` holds `drop.db` (a consistent copy) and `blobs/`
   (the blobs of pinned items only); the newest 14 days are kept. A directory without `drop.db`
   is incomplete: do not restore from it. These are not in the restic backup; copy one off the
@@ -257,7 +282,12 @@ All commands run in `/srv/drop-stack` on `lark-server`.
   - unpinned items in the restored database may point at file contents that have since been
     removed, so their downloads fail until they expire;
   - the database you replace, with its `-wal` and `-shm` files, is kept in
-    `/srv/drop/replaced-<UTC timestamp>/`, so the state before the restore can be put back.
+    `/srv/drop/replaced-<UTC timestamp>/`, so the state before the restore can be put back. The
+    same directory holds hard links to every live blob file, in `blobs/`: they take no extra
+    space, and they keep the files posted after the snapshot when the restored app's sweep moves
+    them out of the live store;
+  - open Drop tabs do not follow the restored feed (its event numbers start lower again): reload
+    every open tab, on every device, after a restore or an undo.
 
   `restore.sh` sits next to `deploy.sh` and is run from `/srv/drop-stack` as your own user (it
   uses `sudo` itself for the files in `/srv/drop`). List the complete snapshots, then restore one:
@@ -275,14 +305,17 @@ All commands run in `/srv/drop-stack` on `lark-server`.
   is still running. Then it stops the app, copies the snapshot database to
   `/srv/drop/drop.db.restoring` and checks the copy, and only then moves the live `drop.db`,
   `drop.db-wal` and `drop.db-shm` into a new `/srv/drop/replaced-<UTC timestamp>/` and renames the
-  copy into place. It copies the pinned blob files that are missing (existing files are never
+  copy into place. Before that move, it links the live blob files into the new directory's
+  `blobs/` (`cp -al`; if the file system cannot link, it copies them, after a `notice:` line).
+  After it, it copies the pinned blob files that are missing (existing files are never
   overwritten), fixes ownership and runs `deploy.sh <tag>`. It never deletes a database file;
   the only thing it removes is its own temporary copy.
 
-  The check of the copy uses the `sqlite3` command if it is installed (`sudo apt install sqlite3`
-  to have it). If `sqlite3` is missing or cannot run, the script prints a line starting with
-  `notice:` and carries on without the check. If the check runs and fails, the restore stops
-  before any live file is moved (see "If it ends early" below; the next step is then just to
+  The check of the copy refuses an empty file. It then uses the `sqlite3` command if it is
+  installed (`sudo apt install sqlite3` to have it) to run SQLite's quick check and to make sure
+  the file is a Drop database (it has a recorded migration). If `sqlite3` is missing or cannot
+  run, the script prints a line starting with `notice:` and carries on without that part. If the
+  check runs and fails, the restore stops before any live file is moved (see "If it ends early" below; the next step is then just to
   start the app again).
 
   **On success** you see `restoring <snapshot>, then starting tag <tag>; the live state goes to
@@ -292,9 +325,12 @@ All commands run in `/srv/drop-stack` on `lark-server`.
   ```text
   restored snapshot <YYYY-MM-DD> on tag <tag>.
   The previous state is kept in /srv/drop/replaced-<UTC timestamp>. To put it back: ./restore.sh --undo /srv/drop/replaced-<UTC timestamp> <tag>
+  /srv/drop/replaced-<UTC timestamp> holds the earlier database and links to the blob files it refers to: they take no
+  extra space until files are removed from the live store, and deleting /srv/drop/replaced-<UTC timestamp> is what finally
+  releases them.
   ```
 
-  Then check the logs and `/readyz`.
+  Then check the logs and `/readyz`, and reload every open Drop tab.
 
   **If it refuses**, it prints one line starting with `restore.sh:` that says why (no such
   snapshot, a symlink where a directory should be, a directory that already exists, a leftover
@@ -345,13 +381,19 @@ All commands run in `/srv/drop-stack` on `lark-server`.
   It refuses, changing nothing, if the directory is not a real `replaced-...` directory directly
   inside `/srv/drop` (a symlink, a path through a symlink or with `..` is refused) or has no
   `drop.db`, or if `/srv/drop` holds a `drop.db-wal` or `drop.db-shm` without a `drop.db`, since
-  it cannot tell which database they belong to. If the undo ends early it prints the same kind of
-  report; if only the start failed, the files are in place and `./deploy.sh <tag>` is all that is
-  needed. Blob files copied by the restore stay; the sweep collects any that nothing uses.
+  it cannot tell which database they belong to. Before it moves any database file, it links back
+  from `replaced-.../blobs/` every blob file the live store lacks (never replacing one), so the
+  items posted after the snapshot can be downloaded again. If the undo ends early it prints the
+  same kind of report; if only the start failed, the files are in place and `./deploy.sh <tag>` is
+  all that is needed. Blob files copied by the restore stay; the sweep moves any that nothing uses
+  to the quarantine. Reload every open Drop tab afterwards.
 
   The `replaced-...` and `undone-...` directories are yours to delete by hand (`sudo rm -r`), once
   the app has been healthy for a few days and you no longer need the earlier state; until then
-  they hold the only copy of everything posted after the snapshot.
+  they hold the only copy of everything posted after the snapshot. The blob files linked into
+  `replaced-.../blobs/` take space only once they are gone from the live store; deleting the
+  directory is what finally releases them. A `replaced-...` directory left by a restore that
+  ended before moving anything holds no database file, only those links, and can be deleted.
 - **Upgrade.** Wait for the `image` job of the new commit to finish, then
   `./deploy.sh <new tag>`, then run the smoke test.
 - **Roll back.** `deploy.sh` printed `previous tag: <tag>` when you upgraded; run

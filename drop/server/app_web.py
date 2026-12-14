@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp
 
+from drop.common.paths import MAX_DEPTH, MAX_MANIFEST_ENTRIES, MAX_SEGMENT_BYTES
 from drop.server import db, devices, downloads, routes_items, sweeper, uploads
 from drop.server.access import (
     AccessVerifier,
@@ -22,7 +23,12 @@ from drop.server.blobs import BlobStore
 from drop.server.config import Settings
 from drop.server.errors import ApiError, api_error_response, validation_error_response
 from drop.server.events import Broker
-from drop.server.guards import MutationGuard, ResponseHeaders, internal_error_response
+from drop.server.guards import (
+    JsonBodyLimit,
+    MutationGuard,
+    ResponseHeaders,
+    internal_error_response,
+)
 from drop.server.static import mount_web
 
 # Every route under /api/v1 belongs on this router: its dependency makes `require_owner` run
@@ -56,6 +62,10 @@ def me(
             "quota_bytes": settings.quota_bytes,
             "used_bytes": uploads.used_bytes(conn),
             "expiry_days": settings.expiry_days,
+            # so the web app can refuse a folder before uploading it (drop.common.paths)
+            "max_manifest_entries": MAX_MANIFEST_ENTRIES,
+            "max_path_depth": MAX_DEPTH,
+            "max_segment_bytes": MAX_SEGMENT_BYTES,
         },
     }
 
@@ -108,6 +118,7 @@ def build_web_app(
     app.add_exception_handler(Exception, internal_error_response)
     app.add_exception_handler(ApiError, api_error_response)
     app.add_exception_handler(RequestValidationError, validation_error_response)
+    app.add_middleware(JsonBodyLimit)  # inside MutationGuard: a refused request is never read
     app.add_middleware(MutationGuard, public_origin=settings.public_origin)
 
     @app.get("/healthz")

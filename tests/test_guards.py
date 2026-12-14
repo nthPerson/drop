@@ -21,7 +21,7 @@ import pytest
 
 CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; "
        "img-src 'self' blob: data:; media-src 'self' blob:; object-src 'none'; "
-       "frame-ancestors 'none'; base-uri 'none'")
+       "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
 
 def test_other_origin_refused(client):
@@ -117,3 +117,74 @@ def test_unhandled_errors_keep_headers_and_json_body(app, caplog):
         assert page.headers["x-content-type-options"] == "nosniff"
         assert page.headers["referrer-policy"] == "no-referrer"
     assert any(r.exc_info for r in caplog.records if r.name.startswith("drop."))
+
+
+# --- final review: headers (F14) and JSON body size (F9) -----------------------------------
+
+
+def test_api_json_responses_are_nosniff_once(client):
+    for r in (client.get("/api/v1/me"), client.get("/api/v1/nothing"),
+              client.post("/api/v1/devices", json={}, headers={"Origin": "https://evil.test"})):
+        assert r.headers.get_list("x-content-type-options") == ["nosniff"]
+
+
+def test_json_body_over_the_bound_is_refused_before_parsing(client, monkeypatch):
+    from drop.server import guards
+
+    monkeypatch.setattr(guards, "MAX_JSON_BODY_BYTES", 64)
+    big = {"name": "x" * 100, "kind": "browser"}
+    r = client.post("/api/v1/devices", json=big)
+    assert r.status_code == 413
+    assert r.json()["error"]["code"] == "body_too_large"
+    assert r.headers["cache-control"] == "private, no-store"
+    assert client.get("/api/v1/devices").json() == {"devices": []}  # nothing was created
+
+
+def test_json_body_without_content_length_is_counted_as_it_arrives(client, monkeypatch):
+    from drop.server import guards
+
+    monkeypatch.setattr(guards, "MAX_JSON_BODY_BYTES", 64)
+
+    def chunks():
+        yield b'{"name": "'
+        for _ in range(10):
+            yield b"x" * 10
+        yield b'", "kind": "browser"}'
+
+    r = client.post("/api/v1/devices", content=chunks(),
+                    headers={"Content-Type": "application/json"})
+    assert r.status_code == 413 and r.json()["error"]["code"] == "body_too_large"
+
+
+def test_json_body_within_the_bound_is_accepted(client, monkeypatch):
+    from drop.server import guards
+
+    monkeypatch.setattr(guards, "MAX_JSON_BODY_BYTES", 200)
+
+    def chunks():
+        yield b'{"name": "streamed", '
+        yield b'"kind": "browser"}'
+
+    r = client.post("/api/v1/devices", content=chunks(),
+                    headers={"Content-Type": "application/json"})
+    assert r.status_code == 201, r.text
+
+
+def test_the_json_bound_admits_the_largest_manifest_and_text():
+    from drop.common.paths import MAX_DEPTH, MAX_MANIFEST_ENTRIES, MAX_SEGMENT_BYTES
+    from drop.server import guards
+    from drop.server.items import MAX_TEXT_CHARS
+
+    longest_path = MAX_DEPTH * MAX_SEGMENT_BYTES + MAX_DEPTH - 1
+    assert guards.MAX_JSON_BODY_BYTES >= MAX_MANIFEST_ENTRIES * (longest_path + 2 * 64 + 255)
+    assert guards.MAX_JSON_BODY_BYTES >= MAX_TEXT_CHARS * 12  # every character \\uXXXX-escaped
+
+
+def test_chunk_uploads_are_not_held_to_the_json_bound(client, monkeypatch):
+    from drop.server import guards
+
+    monkeypatch.setattr(guards, "MAX_JSON_BODY_BYTES", 20)
+    uid = client.post("/api/v1/uploads", json={"size": 100}).json()["id"]
+    r = client.put(f"/api/v1/uploads/{uid}?offset=0", content=b"x" * 100,
+                   headers={"Content-Type": "application/octet-stream"})
+    assert r.status_code == 200 and r.json() == {"received": 100}
