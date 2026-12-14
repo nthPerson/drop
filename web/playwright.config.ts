@@ -1,0 +1,50 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { defineConfig, devices } from "@playwright/test";
+
+const port = Number(process.env.DROP_E2E_PORT ?? 8760);
+// The server's mutation guard compares the browser's Origin with this exactly (127.0.0.1, not localhost).
+const origin = `http://127.0.0.1:${port}`;
+
+// One fresh, empty data directory per run. The config is also loaded by every worker process, which
+// inherits the variable and so reuses the directory instead of making its own.
+if (!process.env.DROP_E2E_DATA_DIR) {
+  const dir = mkdtempSync(join(tmpdir(), "drop-e2e-"));
+  process.env.DROP_E2E_DATA_DIR = dir;
+  process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+}
+
+export default defineConfig({
+  testDir: "e2e",
+  globalSetup: "./e2e/global-setup.ts",
+  // One server, one feed: tests run one after another and each starts from an empty feed.
+  fullyParallel: false,
+  workers: 1,
+  retries: 0,
+  forbidOnly: !!process.env.CI,
+  reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : [["list"]],
+  use: {
+    baseURL: origin,
+    trace: "retain-on-failure",
+  },
+  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  webServer: {
+    // Run from the repository root, so the server finds `web/dist` as the brief names it.
+    cwd: "..",
+    command: `pnpm -C web build && uv run uvicorn --factory drop.server.main:create_app --host 127.0.0.1 --port ${port}`,
+    url: `${origin}/healthz`,
+    reuseExistingServer: false,
+    timeout: 180_000,
+    stdout: "ignore",
+    stderr: "pipe",
+    env: {
+      DROP_ENV: "test",
+      DROP_AUTH_MODE: "dev",
+      DROP_OWNER_EMAILS: "owner@example.com",
+      DROP_PUBLIC_ORIGIN: origin,
+      DROP_WEB_DIST: "web/dist",
+      DROP_DATA_DIR: process.env.DROP_E2E_DATA_DIR,
+    },
+  },
+});
