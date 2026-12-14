@@ -1,0 +1,251 @@
+"""Resumable chunked uploads into the blob store: `/api/v1/uploads` and `/api/v1/blobs/check`.
+
+An upload is a row in `uploads` plus a temp file `blobs/tmp/<id>` whose length always equals the
+row's `received`. Chunks are `PUT` at an offset and are idempotent: bytes the server already has
+are skipped, only the new tail is appended. `finish` hashes the temp file and moves it into the
+content-addressed store.
+"""
+
+import asyncio
+import hashlib
+import os
+import sqlite3
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Annotated, Any, BinaryIO
+
+from fastapi import APIRouter, Depends, Query, Request
+from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
+
+from drop.common.ids import is_id, new_id
+from drop.common.timeutil import now_utc, to_iso
+from drop.server import db
+from drop.server.access import Identity, require_owner
+from drop.server.blobs import BlobStore, is_sha256
+from drop.server.errors import ApiError, not_found
+
+# Included into app_web's `api` router; carries `require_owner` itself so it is never open.
+router = APIRouter(dependencies=[Depends(require_owner)])
+
+Conn = Annotated[sqlite3.Connection, Depends(db.get_conn)]
+
+MAX_CHECK_HASHES = 10_000
+_CHECK_BATCH = 500
+_HASH_BLOCK = 1 << 20
+
+
+def used_bytes(conn: sqlite3.Connection) -> int:
+    return conn.execute(
+        "SELECT (SELECT COALESCE(SUM(size), 0) FROM blobs)"
+        " + (SELECT COALESCE(SUM(received), 0) FROM uploads)"
+    ).fetchone()[0]
+
+
+class _UploadLocks:
+    """One asyncio lock per upload id, dropped when nobody holds or waits for it.
+
+    The server is a single process with one event loop, so this serialises every request that
+    touches an upload's temp file (a retry overlapping its original, or a finish).
+    """
+
+    def __init__(self) -> None:
+        self._locks: dict[str, tuple[asyncio.Lock, int]] = {}
+
+    @asynccontextmanager
+    async def hold(self, upload_id: str) -> AsyncIterator[None]:
+        lock, users = self._locks.get(upload_id, (asyncio.Lock(), 0))
+        self._locks[upload_id] = (lock, users + 1)
+        try:
+            async with lock:
+                yield
+        finally:
+            lock, users = self._locks[upload_id]
+            if users == 1:
+                del self._locks[upload_id]
+            else:
+                self._locks[upload_id] = (lock, users - 1)
+
+
+_locks = _UploadLocks()
+
+
+def _store(request: Request) -> BlobStore:
+    return request.app.state.blobs
+
+
+def _load(conn: sqlite3.Connection, upload_id: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT id, size, received FROM uploads WHERE id = ?", (upload_id,)
+    ).fetchone()
+
+
+class NewUpload(BaseModel):
+    size: Annotated[int, Field(strict=True, ge=0)]
+
+
+@router.post("/uploads", status_code=201)
+def create_upload(
+    body: NewUpload,
+    request: Request,
+    identity: Annotated[Identity, Depends(require_owner)],
+    conn: Conn,
+) -> dict[str, Any]:
+    settings = request.app.state.settings
+    if body.size > settings.max_item_bytes:
+        raise ApiError(413, "item_too_large", "This item is larger than the server accepts.")
+    upload_id = new_id()
+    tmp = _store(request).tmp_path(upload_id)
+    with db.tx(conn):
+        if used_bytes(conn) + body.size > settings.quota_bytes:
+            raise ApiError(507, "quota_exceeded", "The server has no room left for this item.")
+        conn.execute(
+            "INSERT INTO uploads (id, device_id, size, received, created_at) "
+            "VALUES (?, ?, ?, 0, ?)",
+            (upload_id, identity.device_id, body.size, to_iso(now_utc())),
+        )
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        tmp.touch(exist_ok=False)
+    return {"id": upload_id, "chunk_bytes": settings.chunk_bytes, "received": 0}
+
+
+@router.get("/uploads/{upload_id}")
+def upload_status(upload_id: str, conn: Conn) -> dict[str, Any]:
+    row = _load(conn, upload_id) if is_id(upload_id) else None
+    if row is None:
+        raise not_found()
+    return dict(row)
+
+
+def _write_all(f: BinaryIO, data: memoryview) -> None:
+    while data:
+        data = data[f.write(data) :]
+
+
+async def _append_tail(
+    chunks: AsyncIterator[bytes], f: BinaryIO, offset: int, received: int, size: int
+) -> int:
+    """Stream the body (which starts at `offset`) and append the bytes past `received` to `f`.
+
+    Returns the new length. Raises 413 before writing any byte that would pass `size`.
+    """
+    position = offset
+    try:
+        async for piece in chunks:
+            end = position + len(piece)
+            if end > size:
+                raise ApiError(413, "too_many_bytes", "The chunk runs past the end of the upload.")
+            if end > received:
+                tail = memoryview(piece)[received - position :]
+                await run_in_threadpool(_write_all, f, tail)
+                received = end
+            position = end
+    except ClientDisconnect:
+        pass  # keep what arrived; the client asks for `received` and resumes from there
+    return received
+
+
+def _record(conn: sqlite3.Connection, f: BinaryIO, upload_id: str, received: int) -> None:
+    os.fsync(f.fileno())  # the bytes are on disk before the row says they are
+    with db.tx(conn):
+        conn.execute("UPDATE uploads SET received = ? WHERE id = ?", (received, upload_id))
+
+
+@router.put("/uploads/{upload_id}")
+async def put_chunk(
+    upload_id: str,
+    offset: Annotated[int, Query(ge=0)],
+    request: Request,
+    conn: Conn,
+) -> dict[str, int]:
+    if not is_id(upload_id):
+        raise not_found()
+    tmp = _store(request).tmp_path(upload_id)
+    async with _locks.hold(upload_id):
+        row = await run_in_threadpool(_load, conn, upload_id)
+        if row is None:
+            raise not_found()
+        size, received = row["size"], row["received"]
+        if offset > received:
+            raise ApiError(
+                409, "offset_gap", "The chunk starts after the bytes received so far.",
+                received=received,
+            )
+        with tmp.open("r+b", buffering=0) as f:
+            # Drop anything past `received` (left by a crash between write and record).
+            f.truncate(received)
+            f.seek(received)
+            try:
+                new_received = await _append_tail(request.stream(), f, offset, received, size)
+                if new_received != received:
+                    await run_in_threadpool(_record, conn, f, upload_id, new_received)
+            except BaseException:
+                f.truncate(received)  # all or nothing, so the row and the file still agree
+                raise
+    return {"received": new_received}
+
+
+class Finish(BaseModel):
+    sha256: str
+
+
+def _sha256_of(path: os.PathLike[str]) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while block := f.read(_HASH_BLOCK):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _finish(
+    conn: sqlite3.Connection, store: BlobStore, upload_id: str, sha256: str
+) -> dict[str, Any]:
+    row = _load(conn, upload_id)
+    if row is None:
+        raise not_found()
+    if row["received"] != row["size"]:
+        raise ApiError(409, "incomplete", "Not all bytes of this upload have arrived.")
+    tmp = store.tmp_path(upload_id)
+    if _sha256_of(tmp) != sha256:
+        with db.tx(conn):
+            conn.execute("DELETE FROM uploads WHERE id = ?", (upload_id,))
+            tmp.unlink(missing_ok=True)
+        raise ApiError(422, "hash_mismatch", "The uploaded bytes do not match the hash.")
+    with db.tx(conn):
+        conn.execute(
+            "INSERT OR IGNORE INTO blobs (sha256, size, created_at) VALUES (?, ?, ?)",
+            (sha256, row["size"], to_iso(now_utc())),
+        )
+        conn.execute("DELETE FROM uploads WHERE id = ?", (upload_id,))
+        store.commit(tmp, sha256)  # last, so a failure here rolls the rows back
+    return {"sha256": sha256, "size": row["size"]}
+
+
+@router.post("/uploads/{upload_id}/finish")
+async def finish_upload(
+    upload_id: str, body: Finish, request: Request, conn: Conn
+) -> dict[str, Any]:
+    if not is_id(upload_id):
+        raise not_found()
+    sha256 = body.sha256.lower()
+    if not is_sha256(sha256):
+        raise ApiError(422, "bad_sha256", "A hash is 64 hexadecimal characters.")
+    async with _locks.hold(upload_id):
+        return await run_in_threadpool(_finish, conn, _store(request), upload_id, sha256)
+
+
+class BlobCheck(BaseModel):
+    sha256: Annotated[list[str], Field(max_length=MAX_CHECK_HASHES)]
+
+
+@router.post("/blobs/check")
+def check_blobs(body: BlobCheck, conn: Conn) -> dict[str, list[str]]:
+    wanted = list(dict.fromkeys(h for h in body.sha256 if is_sha256(h)))
+    present: set[str] = set()
+    for i in range(0, len(wanted), _CHECK_BATCH):
+        batch = wanted[i : i + _CHECK_BATCH]
+        marks = ",".join("?" * len(batch))
+        rows = conn.execute(f"SELECT sha256 FROM blobs WHERE sha256 IN ({marks})", batch)
+        present.update(r[0] for r in rows)
+    return {"present": [h for h in wanted if h in present]}

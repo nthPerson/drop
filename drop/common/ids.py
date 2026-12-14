@@ -1,8 +1,11 @@
 import os
+import re
 import threading
 import time
 
 _ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+# 26 Crockford base32 characters; the first is 0-7 because a ULID holds 128 bits.
+_ULID = re.compile(r"[0-7][0-9A-HJKMNP-TV-Z]{25}")
 _lock = threading.Lock()
 _last_ms = -1
 _last_rand = 0
@@ -14,6 +17,11 @@ def _encode(value: int, length: int) -> str:
         chars.append(_ALPHABET[value & 31])
         value >>= 5
     return "".join(reversed(chars))
+
+
+def is_id(value: object) -> bool:
+    """True for a canonical (upper-case) ULID such as `new_id` returns."""
+    return isinstance(value, str) and _ULID.fullmatch(value) is not None
 
 
 def new_id() -> str:

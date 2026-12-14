@@ -1,0 +1,68 @@
+import hashlib
+
+import pytest
+
+from drop.server.blobs import BlobStore
+
+
+def _tmp(store, uid, data):
+    tmp = store.tmp_path(uid)
+    tmp.parent.mkdir(parents=True, exist_ok=True)
+    tmp.write_bytes(data)
+    return tmp
+
+
+UID_A = "01JFAAAAAAAAAAAAAAAAAAAAAA"
+UID_B = "01JFBBBBBBBBBBBBBBBBBBBBBB"
+
+
+def test_paths(tmp_path):
+    store = BlobStore(tmp_path)
+    h = hashlib.sha256(b"x").hexdigest()
+    assert store.path(h) == tmp_path / h[:2] / h[2:4] / h
+    assert store.tmp_path(UID_A) == tmp_path / "tmp" / UID_A
+
+
+def test_commit_moves_temp_file_into_place(tmp_path):
+    store = BlobStore(tmp_path)
+    h = hashlib.sha256(b"data").hexdigest()
+    tmp = _tmp(store, UID_A, b"data")
+    store.commit(tmp, h)
+    assert not tmp.exists()
+    assert (tmp_path / h[:2] / h[2:4] / h).read_bytes() == b"data"
+    assert store.exists(h)
+    with store.open(h) as f:
+        assert f.read() == b"data"
+
+
+def test_commit_of_existing_hash_keeps_original(tmp_path):
+    store = BlobStore(tmp_path)
+    h = hashlib.sha256(b"data").hexdigest()
+    store.commit(_tmp(store, UID_A, b"data"), h)
+    original = store.path(h).stat().st_ino
+    tmp = _tmp(store, UID_B, b"data")
+    store.commit(tmp, h)
+    assert not tmp.exists()
+    assert store.path(h).stat().st_ino == original
+
+
+def test_delete(tmp_path):
+    store = BlobStore(tmp_path)
+    h = hashlib.sha256(b"data").hexdigest()
+    store.commit(_tmp(store, UID_A, b"data"), h)
+    store.delete(h)
+    assert not store.path(h).exists() and not store.exists(h)
+    store.delete(h)  # already gone: no error
+
+
+@pytest.mark.parametrize("bad", ["", "../" + "a" * 61, "A" * 64, "a" * 63, "a" * 65, "g" * 64,
+                                 "a" * 63 + "\n", None])
+def test_path_rejects_anything_but_lowercase_sha256(tmp_path, bad):
+    with pytest.raises(ValueError):
+        BlobStore(tmp_path).path(bad)
+
+
+@pytest.mark.parametrize("bad", ["..", "../x", "", "a" * 26, UID_A + "\n", "8" + UID_A[1:]])
+def test_tmp_path_rejects_non_ulids(tmp_path, bad):
+    with pytest.raises(ValueError):
+        BlobStore(tmp_path).tmp_path(bad)

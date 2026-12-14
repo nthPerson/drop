@@ -1,0 +1,265 @@
+import hashlib
+
+
+def _finish(client, uid, data):
+    return client.post(f"/api/v1/uploads/{uid}/finish", json={"sha256": hashlib.sha256(data).hexdigest()})
+
+def _put(client, uid, offset, body):
+    return client.put(f"/api/v1/uploads/{uid}?offset={offset}", content=body,
+                      headers={"Content-Type": "application/octet-stream"})
+
+def test_two_chunks_then_finish(client, settings):
+    data = b"a" * 10 + b"b" * 7
+    uid = client.post("/api/v1/uploads", json={"size": len(data)}).json()["id"]
+    assert _put(client, uid, 0, data[:10]).json() == {"received": 10}
+    assert _put(client, uid, 10, data[10:]).json() == {"received": 17}
+    r = _finish(client, uid, data)
+    assert r.status_code == 200 and r.json()["size"] == 17
+    assert client.get(f"/api/v1/uploads/{uid}").status_code == 404
+
+def test_replayed_chunk_is_idempotent(client):
+    data = b"x" * 20
+    uid = client.post("/api/v1/uploads", json={"size": 20}).json()["id"]
+    _put(client, uid, 0, data[:10])
+    assert _put(client, uid, 0, data[:10]).json() == {"received": 10}   # replay
+    assert _put(client, uid, 5, data[5:15]).json() == {"received": 15}  # overlap writes tail only
+    _put(client, uid, 15, data[15:])
+    assert _finish(client, uid, data).status_code == 200
+
+def test_offset_gap(client):
+    uid = client.post("/api/v1/uploads", json={"size": 20}).json()["id"]
+    r = _put(client, uid, 5, b"zzz")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "offset_gap"
+
+def test_zero_byte_file(client):
+    uid = client.post("/api/v1/uploads", json={"size": 0}).json()["id"]
+    assert _finish(client, uid, b"").json()["sha256"] == hashlib.sha256(b"").hexdigest()
+
+def test_hash_mismatch(client):
+    uid = client.post("/api/v1/uploads", json={"size": 3}).json()["id"]
+    _put(client, uid, 0, b"abc")
+    r = client.post(f"/api/v1/uploads/{uid}/finish", json={"sha256": "0" * 64})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "hash_mismatch"
+
+def test_too_large(client, settings):
+    r = client.post("/api/v1/uploads", json={"size": settings.max_item_bytes + 1})
+    assert r.status_code == 413 and r.json()["error"]["code"] == "item_too_large"
+
+def test_quota(small_quota_client):
+    r = small_quota_client.post("/api/v1/uploads", json={"size": 11})
+    assert r.status_code == 507 and r.json()["error"]["code"] == "quota_exceeded"
+
+def test_same_content_twice_stores_one_blob(client, conn, upload_bytes):
+    a = upload_bytes(client, b"same"); b = upload_bytes(client, b"same")
+    assert a == b and conn.execute("SELECT count(*) FROM blobs").fetchone()[0] == 1
+
+def test_blob_check(client, upload_bytes):
+    h = upload_bytes(client, b"hello")
+    assert client.post("/api/v1/blobs/check", json={"sha256": [h, "f" * 64]}).json() == {"present": [h]}
+
+
+# --- Additional checks beyond the brief's list ---------------------------------------------
+
+import asyncio
+
+import httpx
+import pytest
+
+
+def _tmp_len(settings, uid):
+    return (settings.data_dir / "blobs" / "tmp" / uid).stat().st_size
+
+
+def _received(conn, uid):
+    return conn.execute("SELECT received FROM uploads WHERE id = ?", (uid,)).fetchone()[0]
+
+
+def test_create_returns_chunk_size_and_records_device(dclient, device, conn, settings):
+    r = dclient.post("/api/v1/uploads", json={"size": 5})
+    assert r.status_code == 201
+    body = r.json()
+    assert body["chunk_bytes"] == settings.chunk_bytes and body["received"] == 0
+    row = conn.execute("SELECT device_id, size FROM uploads WHERE id = ?", (body["id"],)).fetchone()
+    assert row["device_id"] == device["id"] and row["size"] == 5
+
+
+def test_status(client):
+    uid = client.post("/api/v1/uploads", json={"size": 9}).json()["id"]
+    _put(client, uid, 0, b"1234")
+    assert client.get(f"/api/v1/uploads/{uid}").json() == {"id": uid, "size": 9, "received": 4}
+
+
+def test_offset_gap_reports_received(client):
+    uid = client.post("/api/v1/uploads", json={"size": 20}).json()["id"]
+    _put(client, uid, 0, b"abcd")
+    r = _put(client, uid, 6, b"zz")
+    assert r.status_code == 409
+    assert r.json()["error"]["received"] == 4 and r.json()["error"]["message"]
+
+
+def test_too_many_bytes_writes_nothing(client, conn, settings):
+    uid = client.post("/api/v1/uploads", json={"size": 5}).json()["id"]
+    _put(client, uid, 0, b"ab")
+    r = _put(client, uid, 2, b"cdefgh")
+    assert r.status_code == 413 and r.json()["error"]["code"] == "too_many_bytes"
+    assert _received(conn, uid) == 2 and _tmp_len(settings, uid) == 2
+
+
+def test_too_many_bytes_even_when_the_head_is_a_replay(client, conn, settings):
+    uid = client.post("/api/v1/uploads", json={"size": 4}).json()["id"]
+    _put(client, uid, 0, b"abcd")
+    assert _put(client, uid, 0, b"abcde").status_code == 413
+    assert _received(conn, uid) == 4 and _tmp_len(settings, uid) == 4
+
+
+def test_received_matches_temp_file(client, conn, settings):
+    uid = client.post("/api/v1/uploads", json={"size": 30}).json()["id"]
+    for offset, body in ((0, b"a" * 10), (0, b"a" * 10), (4, b"a" * 12), (16, b"b" * 4)):
+        _put(client, uid, offset, body)
+        assert _received(conn, uid) == _tmp_len(settings, uid)
+    assert _received(conn, uid) == 20
+
+
+def test_incomplete(client):
+    uid = client.post("/api/v1/uploads", json={"size": 4}).json()["id"]
+    _put(client, uid, 0, b"ab")
+    r = _finish(client, uid, b"abcd")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "incomplete"
+
+
+def test_hash_mismatch_deletes_temp_file_and_row(client, conn, settings):
+    uid = client.post("/api/v1/uploads", json={"size": 3}).json()["id"]
+    _put(client, uid, 0, b"abc")
+    client.post(f"/api/v1/uploads/{uid}/finish", json={"sha256": "0" * 64})
+    assert client.get(f"/api/v1/uploads/{uid}").status_code == 404
+    assert not (settings.data_dir / "blobs" / "tmp" / uid).exists()
+
+
+def test_finish_stores_blob(client, conn, blobs):
+    data = b"payload"
+    uid = client.post("/api/v1/uploads", json={"size": len(data)}).json()["id"]
+    _put(client, uid, 0, data)
+    h = _finish(client, uid, data).json()["sha256"]
+    with blobs.open(h) as f:
+        assert f.read() == data
+    assert conn.execute("SELECT size FROM blobs WHERE sha256 = ?", (h,)).fetchone()[0] == 7
+    assert not blobs.tmp_path(uid).exists()
+
+
+@pytest.mark.parametrize("uid", ["%2E%2E", "nope", "0" * 25, "0" * 27, "8" + "0" * 25, "0" * 25 + "U"])
+def test_bad_upload_ids_are_not_found(client, uid):
+    assert client.get(f"/api/v1/uploads/{uid}").status_code == 404
+    r = _put(client, uid, 0, b"x")
+    assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
+    r = client.post(f"/api/v1/uploads/{uid}/finish", json={"sha256": "0" * 64})
+    assert r.status_code == 404
+
+
+def test_unknown_upload_is_not_found(client):
+    uid = "01" + "0" * 24
+    assert client.get(f"/api/v1/uploads/{uid}").json()["error"]["code"] == "not_found"
+    assert _put(client, uid, 0, b"x").status_code == 404
+
+
+@pytest.mark.parametrize("body", [{}, {"size": -1}, {"size": "5"}, {"size": 1.5}, {"size": True}])
+def test_bad_size(client, body):
+    r = client.post("/api/v1/uploads", json=body)
+    assert r.status_code == 422 and r.json()["error"]["code"] == "bad_request"
+
+
+def test_negative_offset(client):
+    uid = client.post("/api/v1/uploads", json={"size": 4}).json()["id"]
+    r = _put(client, uid, -1, b"x")
+    assert r.status_code == 422 and r.json()["error"]["code"] == "bad_request"
+
+
+def test_quota_counts_blobs_and_partial_uploads(small_quota_client, upload_bytes):
+    upload_bytes(small_quota_client, b"1234")  # 4 stored
+    uid = small_quota_client.post("/api/v1/uploads", json={"size": 6}).json()["id"]
+    _put(small_quota_client, uid, 0, b"12")  # 2 received
+    assert small_quota_client.get("/api/v1/me").json()["server"]["used_bytes"] == 6
+    assert small_quota_client.post("/api/v1/uploads", json={"size": 4}).status_code == 201
+    assert small_quota_client.post("/api/v1/uploads", json={"size": 5}).status_code == 507
+
+
+def test_blob_check_limit(client):
+    r = client.post("/api/v1/blobs/check", json={"sha256": ["f" * 64] * 10_001})
+    assert r.status_code == 422
+    assert client.post("/api/v1/blobs/check", json={"sha256": ["f" * 64] * 10_000}).json() == {
+        "present": []}
+
+
+def test_racing_puts_keep_received_equal_to_file_length(app, client, conn, settings):
+    # A slow PUT of the first half is overtaken by a fast PUT of the whole file (a client retry
+    # with different chunking). Without per-upload serialisation the slow one would record
+    # received=1024 after the fast one recorded 2048, while the file holds 2048 bytes.
+    data = bytes(range(256)) * 8
+    uid = client.post("/api/v1/uploads", json={"size": len(data)}).json()["id"]
+
+    async def slow_head():
+        for i in range(0, 1024, 128):
+            await asyncio.sleep(0.02)
+            yield data[i:i + 128]
+
+    async def whole():
+        yield data
+
+    async def race():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver",
+                                     headers={"Origin": "https://drop.test"}) as ac:
+            def put(body):
+                return ac.put(f"/api/v1/uploads/{uid}?offset=0", content=body,
+                              headers={"Content-Type": "application/octet-stream"})
+            slow = asyncio.create_task(put(slow_head()))
+            await asyncio.sleep(0.05)  # let the slow request start streaming first
+            fast = await put(whole())
+            return await slow, fast
+
+    slow, fast = asyncio.run(race())
+    assert slow.status_code == 200 and fast.json() == {"received": len(data)}
+    assert _received(conn, uid) == _tmp_len(settings, uid) == len(data)
+    assert _finish(client, uid, data).status_code == 200
+
+
+def _asgi_put(app, uid, pieces, disconnect=False):
+    """Drive the ASGI app directly so the test controls exactly what the client sends."""
+    sent, messages = [], []
+    stream = iter(pieces)
+
+    async def receive():
+        try:
+            piece = next(stream)
+        except StopIteration:
+            if disconnect:
+                return {"type": "http.disconnect"}
+            return {"type": "http.request", "body": b"", "more_body": False}
+        sent.append(piece)
+        return {"type": "http.request", "body": piece, "more_body": True}
+
+    async def send(message):
+        messages.append(message)
+
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "PUT",
+             "scheme": "http", "path": f"/api/v1/uploads/{uid}", "raw_path": b"",
+             "root_path": "", "query_string": b"offset=0", "server": ("testserver", 80),
+             "client": ("testclient", 1),
+             "headers": [(b"host", b"testserver"), (b"origin", b"https://drop.test"),
+                         (b"content-type", b"application/octet-stream"),
+                         (b"content-length", b"1")]}  # a lie: never trusted
+    asyncio.run(app(scope, receive, send))
+    return messages[0]["status"], len(sent)
+
+
+def test_disconnect_mid_chunk_keeps_what_arrived(app, client, conn, settings):
+    uid = client.post("/api/v1/uploads", json={"size": 100}).json()["id"]
+    _asgi_put(app, uid, [b"a" * 10, b"b" * 10], disconnect=True)
+    assert client.get(f"/api/v1/uploads/{uid}").json()["received"] == 20
+    assert _tmp_len(settings, uid) == 20
+
+
+def test_oversized_body_is_cut_off_early(app, client, conn, settings):
+    uid = client.post("/api/v1/uploads", json={"size": 100}).json()["id"]
+    status, pieces_read = _asgi_put(app, uid, (b"z" * 30 for _ in range(1000)))
+    assert status == 413 and pieces_read == 4
+    assert _received(conn, uid) == 0 and _tmp_len(settings, uid) == 0
