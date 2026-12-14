@@ -1,0 +1,52 @@
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Settings:
+    env: str  # "dev" | "test" | "prod"
+    data_dir: Path
+    public_origin: str
+    access_team_domain: str
+    access_aud: str
+    owner_emails: frozenset[str]
+    auth_mode: str  # "access" | "dev"
+    web_dist: Path | None = None
+    max_item_bytes: int = 104857600
+    quota_bytes: int = 21474836480
+    chunk_bytes: int = 8388608
+    expiry_days: int = 30
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str]) -> "Settings":
+        env = environ.get("DROP_ENV", "dev")
+        auth_mode = environ.get("DROP_AUTH_MODE", "access")
+        team_domain = environ.get("DROP_ACCESS_TEAM_DOMAIN", "")
+        aud = environ.get("DROP_ACCESS_AUD", "")
+        owners = frozenset(
+            e.strip().lower()
+            for e in environ.get("DROP_OWNER_EMAILS", "").split(",")
+            if e.strip()
+        )
+        if env == "prod":
+            if auth_mode != "access":
+                raise ValueError("DROP_AUTH_MODE must be 'access' when DROP_ENV=prod")
+            for name, value in (
+                ("DROP_ACCESS_TEAM_DOMAIN", team_domain),
+                ("DROP_ACCESS_AUD", aud),
+                ("DROP_OWNER_EMAILS", owners),
+            ):
+                if not value:
+                    raise ValueError(f"{name} is required when DROP_ENV=prod")
+        web_dist = environ.get("DROP_WEB_DIST")
+        return cls(
+            env=env,
+            data_dir=Path(environ.get("DROP_DATA_DIR", "./data")),
+            public_origin=environ.get("DROP_PUBLIC_ORIGIN", "http://localhost:8760"),
+            access_team_domain=team_domain,
+            access_aud=aud,
+            owner_emails=owners,
+            auth_mode=auth_mode,
+            web_dist=Path(web_dist) if web_dist else None,
+        )

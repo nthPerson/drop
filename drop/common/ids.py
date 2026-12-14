@@ -1,0 +1,33 @@
+import os
+import threading
+import time
+
+_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_lock = threading.Lock()
+_last_ms = -1
+_last_rand = 0
+
+
+def _encode(value: int, length: int) -> str:
+    chars = []
+    for _ in range(length):
+        chars.append(_ALPHABET[value & 31])
+        value >>= 5
+    return "".join(reversed(chars))
+
+
+def new_id() -> str:
+    """26-character ULID; strictly increasing within the process."""
+    global _last_ms, _last_rand
+    with _lock:
+        ms = time.time_ns() // 1_000_000
+        if ms > _last_ms:
+            _last_ms = ms
+            _last_rand = int.from_bytes(os.urandom(10), "big")
+        else:
+            # Same millisecond (or clock stepped back): keep the timestamp, bump the random part.
+            _last_rand += 1
+            if _last_rand >= 1 << 80:
+                _last_ms += 1
+                _last_rand = 0
+        return _encode(_last_ms, 10) + _encode(_last_rand, 16)
