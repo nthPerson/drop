@@ -15,6 +15,7 @@ from drop.server.access import (
 )
 from drop.server.config import Settings
 from drop.server.guards import MutationGuard, ResponseHeaders
+from drop.server.static import mount_web
 
 # Every route under /api/v1 belongs on this router: its dependency makes `require_owner` run
 # before any handler. Add routes here, never on the app directly. /healthz is the only exemption.
@@ -81,4 +82,5 @@ def build_web_app(
         return {"ok": True}
 
     app.include_router(api)
+    mount_web(app, settings.web_dist)
     return app
