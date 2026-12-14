@@ -66,3 +66,22 @@ def test_path_rejects_anything_but_lowercase_sha256(tmp_path, bad):
 def test_tmp_path_rejects_non_ulids(tmp_path, bad):
     with pytest.raises(ValueError):
         BlobStore(tmp_path).tmp_path(bad)
+
+
+def test_commit_fsyncs_every_new_directory_entry(tmp_path, monkeypatch):
+    from drop.server import blobs as blobs_module
+
+    synced = []
+    monkeypatch.setattr(blobs_module, "_fsync_dir", synced.append)
+    store = BlobStore(tmp_path)
+    h = hashlib.sha256(b"one").hexdigest()
+    store.commit(_tmp(store, UID_A, b"one"), h)
+    # ab/ is a new entry in root, cd/ a new entry in ab/, the blob a new entry in cd/.
+    assert set(synced) == {tmp_path, tmp_path / h[:2], tmp_path / h[:2] / h[2:4]}
+
+    synced.clear()
+    sibling = next(s for s in (hashlib.sha256(str(i).encode()).hexdigest() for i in range(10_000))
+                   if s[:2] == h[:2] and s[2:4] != h[2:4])
+    store.commit(_tmp(store, UID_B, b"x"), sibling)  # content irrelevant to the store
+    # ab/ already exists: only ab/ (gains cd2/) and cd2/ (gains the blob) are synced.
+    assert set(synced) == {tmp_path / sibling[:2], tmp_path / sibling[:2] / sibling[2:4]}

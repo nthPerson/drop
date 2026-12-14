@@ -173,13 +173,78 @@ def test_negative_offset(client):
     assert r.status_code == 422 and r.json()["error"]["code"] == "bad_request"
 
 
-def test_quota_counts_blobs_and_partial_uploads(small_quota_client, upload_bytes):
+def test_used_bytes_counts_blobs_and_received(small_quota_client, upload_bytes):
     upload_bytes(small_quota_client, b"1234")  # 4 stored
     uid = small_quota_client.post("/api/v1/uploads", json={"size": 6}).json()["id"]
-    _put(small_quota_client, uid, 0, b"12")  # 2 received
+    _put(small_quota_client, uid, 0, b"12")  # 2 received of 6 reserved
     assert small_quota_client.get("/api/v1/me").json()["server"]["used_bytes"] == 6
-    assert small_quota_client.post("/api/v1/uploads", json={"size": 4}).status_code == 201
-    assert small_quota_client.post("/api/v1/uploads", json={"size": 5}).status_code == 507
+
+
+def test_quota_reserves_declared_sizes_before_any_byte(small_quota_client):
+    c = small_quota_client
+    assert c.post("/api/v1/uploads", json={"size": 4}).status_code == 201
+    assert c.post("/api/v1/uploads", json={"size": 5}).status_code == 201
+    r = c.post("/api/v1/uploads", json={"size": 2})  # 4 + 5 + 2 > 10, nothing sent yet
+    assert r.status_code == 507 and r.json()["error"]["code"] == "quota_exceeded"
+    assert c.post("/api/v1/uploads", json={"size": 1}).status_code == 201  # exactly 10
+
+
+def test_finish_releases_reservation_and_counts_blob_once(small_quota_client):
+    c = small_quota_client
+    uid = c.post("/api/v1/uploads", json={"size": 6}).json()["id"]
+    assert c.post("/api/v1/uploads", json={"size": 5}).status_code == 507
+    _put(c, uid, 0, b"123456")
+    assert _finish(c, uid, b"123456").status_code == 200
+    assert c.post("/api/v1/uploads", json={"size": 5}).status_code == 507  # blob still counts
+    assert c.post("/api/v1/uploads", json={"size": 4}).status_code == 201  # 6 + 4 = 10
+
+
+def test_deleted_upload_releases_reservation(small_quota_client):
+    c = small_quota_client
+    uid = c.post("/api/v1/uploads", json={"size": 8}).json()["id"]
+    assert c.post("/api/v1/uploads", json={"size": 8}).status_code == 507
+    _put(c, uid, 0, b"x" * 8)
+    assert c.post(f"/api/v1/uploads/{uid}/finish", json={"sha256": "0" * 64}).status_code == 422
+    assert c.post("/api/v1/uploads", json={"size": 8}).status_code == 201
+
+
+def test_short_temp_file_is_the_truth(client, conn, settings):
+    data = bytes(range(20))
+    uid = client.post("/api/v1/uploads", json={"size": 20}).json()["id"]
+    _put(client, uid, 0, data[:10])
+    with open(settings.data_dir / "blobs" / "tmp" / uid, "r+b") as f:
+        f.truncate(4)  # lost behind the server's back
+    r = _put(client, uid, 10, data[10:])
+    assert r.status_code == 409 and r.json()["error"]["code"] == "offset_gap"
+    assert r.json()["error"]["received"] == 4
+    assert _tmp_len(settings, uid) == 4  # not zero-extended
+    assert client.get(f"/api/v1/uploads/{uid}").json()["received"] == 4
+    assert _put(client, uid, 4, data[4:]).json() == {"received": 20}
+    assert _finish(client, uid, data).status_code == 200
+
+
+def test_short_temp_file_corrected_on_a_replay(client, conn, settings):
+    data = bytes(range(20))
+    uid = client.post("/api/v1/uploads", json={"size": 20}).json()["id"]
+    _put(client, uid, 0, data[:10])
+    with open(settings.data_dir / "blobs" / "tmp" / uid, "r+b") as f:
+        f.truncate(4)
+    assert _put(client, uid, 0, data[:10]).json() == {"received": 10}  # rewrites bytes 4..10
+    assert _received(conn, uid) == _tmp_len(settings, uid) == 10
+    _put(client, uid, 10, data[10:])
+    assert _finish(client, uid, data).status_code == 200
+
+
+def test_blob_check_is_case_insensitive(client, upload_bytes):
+    h = upload_bytes(client, b"hello")
+    assert client.post("/api/v1/blobs/check", json={"sha256": [h.upper()]}).json() == {
+        "present": [h]}
+
+
+@pytest.mark.parametrize("bad", ["f" * 63, "g" * 64, "", 7, None, ["f" * 64]])
+def test_blob_check_rejects_malformed_hashes(client, bad):
+    r = client.post("/api/v1/blobs/check", json={"sha256": ["f" * 64, bad]})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "bad_sha256"
 
 
 def test_blob_check_limit(client):

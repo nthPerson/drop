@@ -35,13 +35,14 @@ def test_dclient_sends_device(dclient, device):
     assert dclient.get("/api/v1/me").json()["device"]["id"] == device["id"]
 
 
-@pytest.mark.parametrize("kind", ["machine", "connector", "shortcut", "", "BROWSER", 3])
+@pytest.mark.parametrize("kind", ["machine", "connector", "shortcut", "", "BROWSER", 3, None,
+                                  [], ["browser"], {}, {"browser": 1}])
 def test_bad_kind(client, kind):
     r = _create(client, kind=kind)
     assert r.status_code == 422 and r.json()["error"]["code"] == "bad_kind"
 
 
-@pytest.mark.parametrize("name", ["", "   ", "x" * 65, 7, None])
+@pytest.mark.parametrize("name", ["", "   ", "x" * 65, 7, None, [], ["A"], {}, {"A": 1}])
 def test_bad_name(client, name):
     r = _create(client, name=name)
     assert r.status_code == 422 and r.json()["error"]["code"] == "bad_name"
@@ -85,3 +86,16 @@ def test_rename_conflicts(client):
 def test_rename_unknown(client, did):
     r = client.patch(f"/api/v1/devices/{did}", json={"name": "X"})
     assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
+
+
+@pytest.mark.parametrize("platform", ["x" * 65, 7, None, [], ["android"], {}, {"a": 1}])
+def test_bad_platform(client, platform):
+    r = _create(client, platform=platform)
+    assert r.status_code == 422 and r.json()["error"]["code"] == "bad_platform"
+
+
+@pytest.mark.parametrize("name", [[], {"A": 1}])
+def test_rename_with_non_string_name(client, name):
+    did = _create(client).json()["id"]
+    r = client.patch(f"/api/v1/devices/{did}", json={"name": name})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "bad_name"

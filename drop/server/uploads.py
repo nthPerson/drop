@@ -37,9 +37,18 @@ _HASH_BLOCK = 1 << 20
 
 
 def used_bytes(conn: sqlite3.Connection) -> int:
+    """Bytes on disk: stored blobs plus what pending uploads have received so far."""
     return conn.execute(
         "SELECT (SELECT COALESCE(SUM(size), 0) FROM blobs)"
         " + (SELECT COALESCE(SUM(received), 0) FROM uploads)"
+    ).fetchone()[0]
+
+
+def _committed_bytes(conn: sqlite3.Connection) -> int:
+    """Stored blobs plus the full declared size of every pending upload (its reservation)."""
+    return conn.execute(
+        "SELECT (SELECT COALESCE(SUM(size), 0) FROM blobs)"
+        " + (SELECT COALESCE(SUM(size), 0) FROM uploads)"
     ).fetchone()[0]
 
 
@@ -98,7 +107,9 @@ def create_upload(
     upload_id = new_id()
     tmp = _store(request).tmp_path(upload_id)
     with db.tx(conn):
-        if used_bytes(conn) + body.size > settings.quota_bytes:
+        # Reserve the declared size up front: uploads created before any byte arrives must
+        # still fit together. Finishing or deleting an upload releases its reservation.
+        if _committed_bytes(conn) + body.size > settings.quota_bytes:
             raise ApiError(507, "quota_exceeded", "The server has no room left for this item.")
         conn.execute(
             "INSERT INTO uploads (id, device_id, size, received, created_at) "
@@ -166,19 +177,24 @@ async def put_chunk(
         row = await run_in_threadpool(_load, conn, upload_id)
         if row is None:
             raise not_found()
-        size, received = row["size"], row["received"]
-        if offset > received:
-            raise ApiError(
-                409, "offset_gap", "The chunk starts after the bytes received so far.",
-                received=received,
-            )
+        size, recorded = row["size"], row["received"]
         with tmp.open("r+b", buffering=0) as f:
-            # Drop anything past `received` (left by a crash between write and record).
+            # The row and the file can disagree after a crash or outside interference. A longer
+            # file is cut back to the row (a crash between write and record). A shorter file
+            # wins: it is never zero-extended, and the row is corrected to its length.
+            received = min(recorded, os.fstat(f.fileno()).st_size)
             f.truncate(received)
             f.seek(received)
+            if offset > received:
+                if received != recorded:
+                    await run_in_threadpool(_record, conn, f, upload_id, received)
+                raise ApiError(
+                    409, "offset_gap", "The chunk starts after the bytes received so far.",
+                    received=received,
+                )
             try:
                 new_received = await _append_tail(request.stream(), f, offset, received, size)
-                if new_received != received:
+                if new_received != received or received != recorded:
                     await run_in_threadpool(_record, conn, f, upload_id, new_received)
             except BaseException:
                 f.truncate(received)  # all or nothing, so the row and the file still agree
@@ -188,6 +204,14 @@ async def put_chunk(
 
 class Finish(BaseModel):
     sha256: str
+
+
+def _normal_sha256(value: Any) -> str:
+    """Lower-case hex digest, or 422 `bad_sha256`: clients may send either case."""
+    sha256 = value.lower() if isinstance(value, str) else ""
+    if not is_sha256(sha256):
+        raise ApiError(422, "bad_sha256", "A hash is 64 hexadecimal characters.")
+    return sha256
 
 
 def _sha256_of(path: os.PathLike[str]) -> str:
@@ -228,20 +252,18 @@ async def finish_upload(
 ) -> dict[str, Any]:
     if not is_id(upload_id):
         raise not_found()
-    sha256 = body.sha256.lower()
-    if not is_sha256(sha256):
-        raise ApiError(422, "bad_sha256", "A hash is 64 hexadecimal characters.")
+    sha256 = _normal_sha256(body.sha256)
     async with _locks.hold(upload_id):
         return await run_in_threadpool(_finish, conn, _store(request), upload_id, sha256)
 
 
 class BlobCheck(BaseModel):
-    sha256: Annotated[list[str], Field(max_length=MAX_CHECK_HASHES)]
+    sha256: Annotated[list[Any], Field(max_length=MAX_CHECK_HASHES)]
 
 
 @router.post("/blobs/check")
 def check_blobs(body: BlobCheck, conn: Conn) -> dict[str, list[str]]:
-    wanted = list(dict.fromkeys(h for h in body.sha256 if is_sha256(h)))
+    wanted = list(dict.fromkeys(_normal_sha256(h) for h in body.sha256))
     present: set[str] = set()
     for i in range(0, len(wanted), _CHECK_BATCH):
         batch = wanted[i : i + _CHECK_BATCH]

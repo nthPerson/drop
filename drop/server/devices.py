@@ -37,7 +37,8 @@ def _name_taken() -> ApiError:
 def create_device(body: JsonObject, conn: Conn) -> dict[str, str]:
     name = _name(body.get("name"))
     kind = body.get("kind")
-    if kind not in _KINDS:
+    # isinstance first: a JSON list or object is unhashable and would raise in the set lookup.
+    if not isinstance(kind, str) or kind not in _KINDS:
         raise ApiError(422, "bad_kind", "A device kind is 'browser' or 'phone'.")
     platform = body.get("platform", "")
     if not isinstance(platform, str) or len(platform) > _MAX_PLATFORM:

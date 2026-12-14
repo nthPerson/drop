@@ -15,11 +15,24 @@ def is_sha256(value: object) -> bool:
 
 
 def _fsync_dir(path: Path) -> None:
+    if os.name == "nt":  # directories cannot be opened for fsync on Windows
+        return
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def _make_dirs(path: Path) -> None:
+    """Create `path` and its missing parents, making each new directory entry durable."""
+    missing = []
+    while not path.is_dir():
+        missing.append(path)
+        path = path.parent
+    for directory in reversed(missing):
+        directory.mkdir(exist_ok=True)
+        _fsync_dir(directory.parent)
 
 
 class BlobStore:
@@ -47,7 +60,7 @@ class BlobStore:
             return
         with tmp.open("rb") as f:
             os.fsync(f.fileno())
-        dest.parent.mkdir(parents=True, exist_ok=True)
+        _make_dirs(dest.parent)
         os.replace(tmp, dest)
         _fsync_dir(dest.parent)
 
