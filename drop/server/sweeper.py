@@ -376,3 +376,51 @@ async def run_forever(app_state: Any, interval_s: float = SWEEP_INTERVAL_S) -> N
     finally:
         stop.set()
         conn.close()
+
+
+def _expire_item_now(settings: Any, item_id: str) -> tuple[int, dict[str, int]] | str:
+    """Set one item's `expires_at` to now and run one sweep. Returns the error message instead
+    when the item is missing, already deleted or pinned (nothing is changed then)."""
+    if not (settings.data_dir / "drop.db").is_file():
+        return f"no database at {settings.data_dir / 'drop.db'}"
+    conn = db.connect(settings.data_dir / "drop.db")
+    try:
+        now = now_utc()
+        with db.tx(conn):
+            row = conn.execute(
+                "SELECT deleted_at, pinned_at FROM items WHERE id = ?", (item_id,)
+            ).fetchone()
+            if row is None:
+                return "no such item"
+            if row["deleted_at"] is not None:
+                return "item is already deleted"
+            if row["pinned_at"] is not None:
+                return "item is pinned; unpin it first"
+            conn.execute("UPDATE items SET expires_at = ? WHERE id = ?", (to_iso(now), item_id))
+        result = sweep(conn, BlobStore(settings.data_dir / "blobs"), EventLog(conn), now)
+        return 1, result
+    finally:
+        conn.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    from drop.server.config import Settings
+
+    parser = argparse.ArgumentParser(prog="python -m drop.server.sweeper")
+    parser.add_argument(
+        "--expire-item", metavar="ID", required=True,
+        help="test hook: expire one unpinned item now and run one sweep",
+    )
+    args = parser.parse_args(argv)
+    outcome = _expire_item_now(Settings.from_env(os.environ), args.expire_item)
+    if isinstance(outcome, str):
+        print(f"cannot expire {args.expire_item}: {outcome}")
+        return 2
+    print(f"expired {args.expire_item}; sweep: {outcome[1]}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
