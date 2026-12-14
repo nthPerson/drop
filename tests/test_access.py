@@ -201,20 +201,52 @@ def test_dev_mode_refused_in_prod(settings):
         assert c.get("/api/v1/me").status_code == 401
 
 
-def test_every_route_but_healthz_requires_owner(access_client):
-    # Walks every route the app serves (so it also covers routes later tasks add) and checks
-    # that each one answers 401 without a token.
+def _walk(routes, prefix=""):
+    # Yields (full_path_template, methods) for every route and mount, via FastAPI's public
+    # iter_route_contexts (app.routes holds opaque include wrappers in current FastAPI).
+    from fastapi.routing import iter_route_contexts
+
+    for context in iter_route_contexts(routes):
+        path, route = prefix + context.path, context.route
+        if hasattr(route, "routes"):  # a Mount: probe everything beneath it
+            yield from _walk(route.routes, path)
+        else:
+            yield path, sorted(getattr(route, "methods", None) or ["GET"])
+
+
+def test_every_route_but_exempt_ones_requires_owner(access_settings, access_keys, tmp_path):
+    # Walks app.routes (including routes hidden from the OpenAPI schema and mounts) and checks
+    # that each /api/ route answers 401 without a token. Exempt by name: /healthz and the static
+    # catch-all. Any other route outside /api/ fails the test rather than being skipped.
     import re
-    paths = access_client.app.openapi()["paths"]
-    assert "/api/v1/me" in paths
-    for path, ops in paths.items():
-        if path == "/healthz":
-            continue
-        url = re.sub(r"\{[^}]+\}", "X", path)
-        for method in ops:
-            r = access_client.request(method.upper(), url, json={})
-            assert r.status_code == 401, (method, path, r.status_code)
-            assert r.json()["error"]["code"] == "signed_out"
+    from dataclasses import replace
+
+    from starlette.testclient import TestClient
+
+    from drop.server.app_web import build_web_app
+    from drop.server.static import STATIC_ROUTE_PATH
+
+    exempt = {"/healthz", STATIC_ROUTE_PATH}
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<!doctype html>")
+    app = build_web_app(replace(access_settings, web_dist=dist), fetch_jwks=lambda: access_keys.jwks)
+    with TestClient(app, headers={"Origin": "https://drop.test"}) as client:
+        walked = list(_walk(app.routes))
+        paths = {path for path, _ in walked}
+        assert "/api/v1/me" in paths
+        assert exempt <= paths
+        for path, methods in walked:
+            if path in exempt:
+                continue
+            assert path.startswith("/api/"), f"unexpected unprotected route {path}"
+            url = re.sub(r"\{[^}]+\}", "X", path)
+            for method in methods:
+                if method in ("HEAD", "OPTIONS"):
+                    continue
+                r = client.request(method, url, json={})
+                assert r.status_code == 401, (method, path, r.status_code)
+                assert r.json()["error"]["code"] == "signed_out"
 
 
 def test_default_fetcher_url_and_timeout(access_keys, monkeypatch):
