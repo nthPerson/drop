@@ -1,0 +1,28 @@
+FROM node:22-slim AS web
+RUN npm install -g pnpm@9
+WORKDIR /src/web
+COPY web/package.json web/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY web/ ./
+RUN pnpm build
+
+FROM python:3.13-slim AS wheel
+COPY --from=ghcr.io/astral-sh/uv:0.9.18 /uv /usr/local/bin/uv
+WORKDIR /src
+COPY pyproject.toml ./
+COPY drop/ drop/
+RUN uv build --wheel --out-dir /dist
+
+FROM python:3.13-slim AS app
+COPY --from=ghcr.io/astral-sh/uv:0.9.18 /uv /usr/local/bin/uv
+RUN --mount=type=bind,from=wheel,source=/dist,target=/dist \
+    uv pip install --system --no-cache /dist/*.whl \
+    && rm /usr/local/bin/uv
+COPY --from=web /src/web/dist /app/web
+RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin drop \
+    && mkdir /data && chown 10001:10001 /data
+WORKDIR /app
+USER 10001:10001
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+EXPOSE 8760
+CMD ["python", "-m", "drop.server.main"]

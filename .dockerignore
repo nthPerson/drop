@@ -1,0 +1,15 @@
+.git
+.venv
+node_modules
+**/node_modules
+web/dist
+docs
+tests
+.superpowers
+.claude
+.env
+**/.env
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
