@@ -8,6 +8,9 @@ const limits: ServerLimits = {
   quota_bytes: 21474836480,
   used_bytes: 0,
   expiry_days: 30,
+  max_manifest_entries: 10000,
+  max_path_depth: 32,
+  max_segment_bytes: 255,
 };
 
 const item = (over: Partial<Item> = {}): Item => ({
@@ -185,4 +188,84 @@ test("a paused upload says so, and Cancel removes it without an error", async ()
   expect(screen.queryByTestId("pending-card")).toBeNull();
   await new Promise((r) => setTimeout(r, 20));
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+// ---- final review: skipped files and the pre-check (F5) -----------------------------------
+
+test("a folder's skipped files are named on its card and after it is sent", async () => {
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  const posted: { entries: { path: string }[] }[] = [];
+  serve(async (path, init) => {
+    if (path === "/blobs/check") return json(200, { present: JSON.parse(init.body as string).sha256 });
+    await held;
+    posted.push(JSON.parse(init.body as string));
+    return json(201, item({ kind: "dir" }));
+  });
+  const onSent = vi.fn();
+  render(<Composer limits={limits} signedOut={false} onSent={onSent} />);
+  fireEvent.change(screen.getByTestId("folder-input"), {
+    target: {
+      files: [
+        inFolder("p/a.txt", new File(["a"], "a.txt")),
+        inFolder("p/node_modules/x/i.js", new File(["x"], "i.js")),
+        inFolder("p/.DS_Store", new File(["d"], ".DS_Store")),
+      ],
+    },
+  });
+  const card = screen.getByTestId("pending-card");
+  expect(card).toHaveTextContent("2 skipped");
+  expect(card).toHaveTextContent("p/node_modules");
+  release();
+  await vi.waitFor(() => expect(onSent).toHaveBeenCalled());
+  expect(posted[0].entries.map((x) => x.path)).toEqual(["p/a.txt"]);
+  const notice = screen.getByRole("status");
+  expect(notice).toHaveTextContent("Sent p");
+  expect(notice).toHaveTextContent("2 skipped");
+  expect(notice).toHaveTextContent("p/.DS_Store");
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+test("only the first five skipped names are listed", () => {
+  serve(hangUntilAborted);
+  render(<Composer limits={limits} signedOut={false} onSent={() => {}} />);
+  const junk = Array.from({ length: 7 }, (_, i) => inFolder(`p/d${i}/.DS_Store`, new File(["d"], ".DS_Store")));
+  fireEvent.change(screen.getByTestId("folder-input"), {
+    target: { files: [inFolder("p/a.txt", new File(["a"], "a.txt")), ...junk] },
+  });
+  const card = screen.getByTestId("pending-card");
+  expect(card).toHaveTextContent("7 skipped");
+  expect(card.querySelectorAll("li")).toHaveLength(6);
+  expect(card).toHaveTextContent("and 2 more");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+});
+
+test("a path the server would refuse stops that item before any byte is sent", () => {
+  const f = serve(hangUntilAborted);
+  render(<Composer limits={limits} signedOut={false} onSent={() => {}} />);
+  fireEvent.change(screen.getByTestId("folder-input"), {
+    target: {
+      files: [
+        inFolder("p/ok.txt", new File(["a"], "ok.txt")),
+        inFolder("p/bad\\name.txt", new File(["b"], "bad.txt")),
+        inFolder("q/fine.txt", new File(["c"], "fine.txt")),
+      ],
+    },
+  });
+  expect(screen.getByRole("alert")).toHaveTextContent('Can\'t send "p/bad\\name.txt": a name contains a backslash.');
+  expect(screen.getAllByTestId("pending-card").map((c) => c.querySelector(".file-name")?.textContent)).toEqual(["q"]);
+  expect(f.mock.calls.every(([url]) => !String(url).includes("/uploads"))).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+});
+
+test("a folder holding only skipped things is not sent, and says so", () => {
+  const f = serve(hangUntilAborted);
+  render(<Composer limits={limits} signedOut={false} onSent={() => {}} />);
+  fireEvent.change(screen.getByTestId("folder-input"), {
+    target: { files: [inFolder("p/node_modules/x.js", new File(["x"], "x.js"))] },
+  });
+  expect(screen.getByRole("alert")).toHaveTextContent('Nothing to send in "p": 1 skipped.');
+  expect(screen.queryByTestId("pending-card")).toBeNull();
+  expect(f).not.toHaveBeenCalled();
 });

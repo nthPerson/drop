@@ -97,6 +97,8 @@ interface FakeOptions {
   presentUpTo?: number;
   /** The first n `POST /items` answer 422 `unknown_blob`. */
   unknownBlobOnItems?: number;
+  /** The n-th PUT never answers (a stalled connection) until it is aborted. */
+  hangOnPut?: number;
   /** The first finish stores the blob and removes the upload, then its response is lost. */
   dropFinishResponse?: boolean;
 }
@@ -209,6 +211,11 @@ function fakeServer(opts: FakeOptions = {}) {
         const offset = Number(u.searchParams.get("offset"));
         const bytes = new Uint8Array(await (init.body as Blob).arrayBuffer());
         s.puts.push({ offset, length: bytes.length, at: Date.now() });
+        if (putCount === opts.hangOnPut) {
+          return new Promise<Response>((_, fail) =>
+            init.signal?.addEventListener("abort", () => fail(init.signal?.reason)),
+          );
+        }
         if (opts.goneOnPuts?.includes(putCount)) {
           uploadExists = false;
           return error(404, "not_found");
@@ -520,4 +527,29 @@ test("a second unknown_blob fails the send", async () => {
   const error = await sendEntries([entry("a.txt", "aaa")], "file", { chunkBytes: 8 }).catch((e: unknown) => e);
   expect(error).toMatchObject({ status: 422, code: "unknown_blob" });
   expect(s.itemPosts).toBe(2);
+});
+
+// ---- final review: a stalled chunk (F10) ---------------------------------------------------
+
+test("a chunk PUT that does not answer in 60 s is retried like a dropped connection", async () => {
+  fakeTimers();
+  const s = fakeServer({ hangOnPut: 2 });
+  const { error } = await settle(uploadBlob(new Blob([new Uint8Array(20)]), { chunkBytes: 8 }));
+  expect(error).toBeUndefined();
+  expect(s.finished).toBe(true);
+  // the stalled PUT is given up after 60 s, then a 1 s back-off, then the same offset again
+  expect(s.puts[2].at - s.puts[1].at).toBe(61_000);
+  expect(s.puts.map((p) => [p.offset, p.length])).toEqual([[0, 8], [8, 8], [8, 8], [16, 4]]);
+});
+
+test("the send's own abort still stops a chunk at once", async () => {
+  const s = fakeServer({ hangOnPut: 1 });
+  const controller = new AbortController();
+  const outcome = uploadBlob(new Blob([new Uint8Array(20)]), { chunkBytes: 8, signal: controller.signal }).catch(
+    (e: unknown) => e,
+  );
+  await vi.waitFor(() => expect(s.puts).toHaveLength(1));
+  controller.abort();
+  expect(await outcome).toMatchObject({ name: "AbortError" });
+  expect(s.puts).toHaveLength(1);
 });

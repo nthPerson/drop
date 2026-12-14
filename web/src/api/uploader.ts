@@ -11,6 +11,8 @@ const PARALLEL_FILES = 2;
 const MIN_CHUNK_BYTES = 256 * 1024;
 /** Hashes per `/blobs/check` request; the server accepts up to 10,000. */
 const CHECK_BATCH = 1000;
+/** A chunk PUT that has not answered by then is given up and retried, like a dropped connection. */
+const CHUNK_TIMEOUT_MS = 60_000;
 
 export interface UploadOptions {
   chunkBytes: number;
@@ -116,8 +118,39 @@ class NoProgressError extends Error {
   }
 }
 
+class ChunkTimeoutError extends Error {
+  constructor() {
+    super("A chunk took too long to send.");
+    this.name = "ChunkTimeoutError";
+  }
+}
+
 /**
- * Sends `file` from `start` in chunks. After a sign-out (once signed in again) or a failed PUT
+ * One chunk PUT under its own signal: it aborts when the send's `signal` does, and on its own after
+ * `CHUNK_TIMEOUT_MS`, rejecting with a `ChunkTimeoutError` that counts as a transient failure.
+ */
+async function putChunk(id: string, offset: number, body: Blob, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const attempt = new AbortController();
+  const onAbort = () => attempt.abort(signal?.reason);
+  signal?.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => attempt.abort(new ChunkTimeoutError()), CHUNK_TIMEOUT_MS);
+  try {
+    return await api<{ received: number }>(`/uploads/${id}?offset=${offset}`, {
+      method: "PUT",
+      body,
+      headers: { "Content-Type": "application/octet-stream" },
+      signal: attempt.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+/**
+ * Sends `file` from `start` in chunks; each PUT that has not answered in 60 s fails like a dropped
+ * connection. After a sign-out (once signed in again) or a failed PUT
  * (after a back-off) it asks the server how much arrived and continues from there; a 409
  * `offset_gap` says the same in its body. A failed PUT halves the chunk (a slow link gets cut by
  * proxies mid-chunk) and each successful one doubles it back up to `chunkBytes`. The retry budget
@@ -133,12 +166,7 @@ async function putChunks(file: Blob, id: string, start: number, opts: UploadOpti
   while (offset < file.size) {
     const attempt = offset;
     try {
-      const r = await api<{ received: number }>(`/uploads/${id}?offset=${offset}`, {
-        method: "PUT",
-        body: file.slice(offset, offset + chunk),
-        headers: { "Content-Type": "application/octet-stream" },
-        signal,
-      });
+      const r = await putChunk(id, offset, file.slice(offset, offset + chunk), signal);
       if (r.received <= attempt) throw new NoProgressError();
       offset = r.received;
       failures = 0;

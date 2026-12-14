@@ -1,4 +1,5 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { test as base, expect, type BrowserContext, type Download, type Page, type Request } from "@playwright/test";
 import { unzipSync } from "fflate";
@@ -305,4 +306,55 @@ test("after a reload the feed keeps its order and the pin", async ({ page }) => 
   await expect(pinned).toHaveAttribute("aria-pressed", "true");
   await expect(card(page, "order bravo").getByText(/expires/)).toHaveCount(0);
   await expect(card(page, "order alpha").getByText(/expires in/)).toBeVisible();
+});
+
+test("a folder's node_modules and .DS_Store are left out of the item and its zip, and the send says so", async ({ page }) => {
+  await nameDevice(page, "e2e-skip");
+  // Built here rather than committed: git ignores node_modules, so a fixture could not hold one.
+  const parent = mkdtempSync(join(tmpdir(), "drop-e2e-"));
+  const root = join(parent, "skipping");
+  const put = (path: string, text: string) => {
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    writeFileSync(join(root, path), text);
+  };
+  put("a.txt", "kept a");
+  put("src/b.txt", "kept b");
+  put("node_modules/dep/index.js", "skipped");
+  put(".DS_Store", "skipped");
+  const kept = new Map([
+    ["skipping/a.txt", Buffer.from("kept a").toString("base64")],
+    ["skipping/src/b.txt", Buffer.from("kept b").toString("base64")],
+  ]);
+  try {
+    for (const send of [
+      () => page.getByTestId("folder-input").setInputFiles(root),
+      () => dropFromDisk(page, root),
+    ]) {
+      const created = page.waitForResponse((r) => r.request().method() === "POST" && apiPath(r.request()) === "/api/v1/items");
+      await send();
+      const res = await created;
+      expect(res.status()).toBe(201);
+      const item = (await res.json()) as { entries: { path: string }[] };
+      expect(item.entries.map((x) => x.path).sort()).toEqual(["skipping/a.txt", "skipping/src/b.txt"]);
+
+      const notice = page.getByRole("status").filter({ hasText: "Sent skipping" });
+      await expect(notice).toContainText("2 skipped");
+      await notice.getByText("2 skipped").click();
+      await expect(notice.getByRole("listitem")).toHaveCount(2);
+      // in the order the folder was read, which the file system decides
+      expect((await notice.getByRole("listitem").allInnerTexts()).sort()).toEqual(["skipping/.DS_Store", "skipping/node_modules"]);
+
+      const dl = page.waitForEvent("download");
+      await card(page, "skipping").getByRole("link", { name: "Download .zip" }).click();
+      expect(await zipTree(await dl)).toEqual(kept);
+
+      await notice.getByRole("button", { name: "Dismiss" }).click();
+      await expect(notice).toHaveCount(0);
+      page.once("dialog", (d) => d.accept());
+      await card(page, "skipping").getByRole("button", { name: "Delete" }).click();
+      await expect(card(page, "skipping")).toHaveCount(0);
+    }
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
 });

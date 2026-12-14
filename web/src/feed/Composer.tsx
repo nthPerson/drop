@@ -2,9 +2,19 @@ import { useEffect, useEffectEvent, useRef, useState, type ChangeEvent, type Key
 import { api, SignedOutError } from "../api/client";
 import { ApiError, type Item, type ServerLimits } from "../api/types";
 import { sendEntries } from "../api/uploader";
-import { entriesFromDataTransfer, entriesFromFileList, groupSelection, type PendingEntry, type SelectionGroup } from "../lib/folder";
+import {
+  checkGroup,
+  displayPath,
+  entriesFromDataTransfer,
+  entriesFromFileList,
+  groupSelection,
+  skipDefaults,
+  type PendingEntry,
+  type SelectionGroup,
+} from "../lib/folder";
 import { formatBytes } from "../lib/format";
 import { PendingCard } from "./PendingCard";
+import { Skipped } from "./Skipped";
 
 /** At most about ten progress updates a second, however many chunks and files report. */
 const PROGRESS_INTERVAL_MS = 100;
@@ -23,17 +33,40 @@ interface Pending {
   total: number;
   sent: number;
   error: string | null;
+  skipped: string[];
   controller: AbortController;
+}
+
+/** A send that finished with things left out: says what, until dismissed. */
+interface Notice {
+  key: number;
+  name: string;
+  skipped: string[];
 }
 
 function describe(e: unknown): string {
   return e instanceof ApiError ? e.message : "Can't reach the Drop server.";
 }
 
-function pendingName({ kind, entries, emptyDirs }: SelectionGroup): string {
+function pendingName({ kind, entries, emptyDirs, skipped }: SelectionGroup): string {
   if (kind === "file") return entries[0].file.name;
   if (kind === "files") return `${entries.length} files`;
-  return (entries[0]?.path ?? emptyDirs[0]).split("/")[0];
+  return (entries[0]?.path ?? emptyDirs[0] ?? skipped[0]).split("/")[0];
+}
+
+/** Why a group is not sent at all, or null: nothing left after skipping, a path the server would
+ * refuse, or over the item size limit. */
+function refusal(group: SelectionGroup, limits: ServerLimits): string | null {
+  if (group.entries.length === 0 && group.emptyDirs.length === 0) {
+    const where = group.kind === "dir" ? ` in "${displayPath(pendingName(group))}"` : "";
+    return `Nothing to send${where}: ${group.skipped.length} skipped.`;
+  }
+  const problem = checkGroup(group, limits);
+  if (problem) return problem;
+  if (group.entries.reduce((sum, x) => sum + x.file.size, 0) > limits.max_item_bytes) {
+    return `That's over the ${formatBytes(limits.max_item_bytes)} limit.`;
+  }
+  return null;
 }
 
 /** Coarse pointers are phones and tablets, where folder picking is not offered. */
@@ -46,6 +79,7 @@ export function Composer({ limits, signedOut, onSent }: Props) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending[]>([]);
+  const [notices, setNotices] = useState<Notice[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [folderPicker] = useState(canPickFolder);
@@ -59,20 +93,27 @@ export function Composer({ limits, signedOut, onSent }: Props) {
   const update = (key: number, patch: Partial<Pending>) =>
     setPending((list) => list.map((x) => (x.key === key ? { ...x, ...patch } : x)));
 
-  /** Sends a selection as one item per top-level folder plus one for the loose files. */
-  function start(entries: PendingEntry[], emptyDirs: string[]) {
-    const groups = groupSelection(entries, emptyDirs);
+  /**
+   * Sends a selection as one item per top-level folder plus one for the loose files, leaving out
+   * what the skip list names. A group the server would refuse is not sent; the first refusal shows.
+   */
+  function start(picked: PendingEntry[], emptyDirs: string[], walkSkipped: string[] = []) {
+    const { entries, skipped } = skipDefaults(picked);
+    const groups = groupSelection(entries, emptyDirs, [...walkSkipped, ...skipped]);
     if (groups.length === 0) return;
-    const tooBig = groups.filter((g) => g.entries.reduce((sum, x) => sum + x.file.size, 0) > limits.max_item_bytes);
-    setError(tooBig.length > 0 ? `That's over the ${formatBytes(limits.max_item_bytes)} limit.` : null);
-    for (const group of groups) if (!tooBig.includes(group)) send(group);
+    const refusals = groups.map((g) => refusal(g, limits));
+    setError(refusals.find((r) => r !== null) ?? null);
+    groups.forEach((group, i) => {
+      if (refusals[i] === null) send(group);
+    });
   }
 
   function send(group: SelectionGroup) {
     const total = group.entries.reduce((sum, x) => sum + x.file.size, 0);
     const key = nextKey.current++;
     const controller = new AbortController();
-    setPending((list) => [...list, { key, name: pendingName(group), total, sent: 0, error: null, controller }]);
+    const name = pendingName(group);
+    setPending((list) => [...list, { key, name, total, sent: 0, error: null, skipped: group.skipped, controller }]);
 
     let latest = 0;
     let lastShown = 0;
@@ -96,6 +137,7 @@ export function Composer({ limits, signedOut, onSent }: Props) {
       .then(
         (item) => {
           setPending((list) => list.filter((x) => x.key !== key));
+          if (group.skipped.length > 0) setNotices((list) => [...list, { key, name, skipped: group.skipped }]);
           onSent(item);
         },
         (e: unknown) => {
@@ -156,7 +198,7 @@ export function Composer({ limits, signedOut, onSent }: Props) {
     const items = Array.from(dt.items);
     if (items.length > 0 && typeof items[0].webkitGetAsEntry === "function") {
       entriesFromDataTransfer(dt.items).then(
-        ({ entries, emptyDirs }) => start(entries, emptyDirs),
+        ({ entries, emptyDirs, skipped }) => start(entries, emptyDirs, skipped),
         () => setError("Couldn't read what was dropped."),
       );
     } else {
@@ -238,11 +280,23 @@ export function Composer({ limits, signedOut, onSent }: Props) {
               total={p.total}
               paused={signedOut}
               error={p.error}
+              skipped={p.skipped}
               onCancel={() => cancel(p.key)}
             />
           ))}
         </div>
       )}
+      {notices.map((n) => (
+        <div key={n.key} className="composer-notice" role="status">
+          <div className="composer-notice-row">
+            <span>Sent {n.name}</span>
+            <button type="button" className="text-btn" onClick={() => setNotices((list) => list.filter((x) => x.key !== n.key))}>
+              Dismiss
+            </button>
+          </div>
+          <Skipped paths={n.skipped} />
+        </div>
+      ))}
       {error && (
         <p className="composer-error" role="alert">
           {error}

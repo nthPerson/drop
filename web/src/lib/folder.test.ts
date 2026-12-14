@@ -133,3 +133,98 @@ test("entriesFromDataTransfer takes loose files by name", async () => {
   expect(entries.map((x) => x.path)).toEqual(["one.txt", "two.txt"]);
   expect(emptyDirs).toEqual([]);
 });
+
+// ---- final review: the default skip list and the pre-check (F5) ---------------------------
+
+import { checkGroup, skipDefaults } from "./folder";
+
+const RULES = { max_manifest_entries: 10_000, max_path_depth: 32, max_segment_bytes: 255 };
+
+test("skipDefaults drops the default folders and files and names what it dropped", () => {
+  const { entries, skipped } = skipDefaults([
+    e("proj/a.txt"),
+    e("proj/node_modules/dep/index.js"),
+    e("proj/node_modules/dep/package.json"),
+    e("proj/.git/HEAD"),
+    e("proj/src/__pycache__/m.pyc"),
+    e("proj/.venv/bin/python"),
+    e("proj/.DS_Store"),
+    e("proj/sub/Thumbs.db"),
+    e("proj/src/main.py"),
+    e("Thumbs.db"),
+    e("notes.git"),
+  ]);
+  expect(entries.map((x) => x.path)).toEqual(["proj/a.txt", "proj/src/main.py", "notes.git"]);
+  expect(skipped).toEqual([
+    "proj/node_modules",
+    "proj/.git",
+    "proj/src/__pycache__",
+    "proj/.venv",
+    "proj/.DS_Store",
+    "proj/sub/Thumbs.db",
+    "Thumbs.db",
+  ]);
+});
+
+test("entriesFromDataTransfer does not walk into skipped folders and reports them", async () => {
+  let walkedIntoNodeModules = false;
+  const nodeModules = { name: "node_modules", children: [new File(["d"], "dep.js")] };
+  const tree: FakeNode = {
+    name: "proj",
+    children: [new File(["a"], "a.ts"), nodeModules, new File(["x"], ".DS_Store"), { name: ".git", children: [] }],
+  };
+  const items = dataTransferItems([tree]);
+  const original = nodeModules.children;
+  Object.defineProperty(nodeModules, "children", {
+    get: () => {
+      walkedIntoNodeModules = true;
+      return original;
+    },
+  });
+  const { entries, emptyDirs, skipped } = await entriesFromDataTransfer(items);
+  expect(entries.map((x) => x.path)).toEqual(["proj/a.ts"]);
+  expect(emptyDirs).toEqual([]);
+  expect(skipped).toEqual(["proj/node_modules", "proj/.DS_Store", "proj/.git"]);
+  expect(walkedIntoNodeModules).toBe(false);
+});
+
+test("groupSelection hands each group its own skipped paths", () => {
+  const groups = groupSelection([e("p/a.txt"), e("x.txt")], [], ["p/node_modules", "q/.git", ".DS_Store"]);
+  expect(groups.map((g) => [g.entries.map((x) => x.path), g.skipped])).toEqual([
+    [["p/a.txt"], ["p/node_modules"]],
+    [[], ["q/.git"]],
+    [["x.txt"], [".DS_Store"]],
+  ]);
+});
+
+describe("checkGroup refuses what the server would, naming the first offending path", () => {
+  const group = (paths: string[], emptyDirs: string[] = []) => groupSelection(paths.map(e), emptyDirs)[0];
+
+  test("an acceptable folder", () => {
+    expect(checkGroup(group(["p/a.txt", "p/s/é.txt"], ["p/empty"]), RULES)).toBeNull();
+  });
+  test("too many entries", () => {
+    const paths = Array.from({ length: 4 }, (_, i) => `p/${i}.txt`);
+    expect(checkGroup(group(paths, ["p/e"]), { ...RULES, max_manifest_entries: 4 })).toBe(
+      `"p" holds 5 files and folders; the server takes at most 4 in one item.`,
+    );
+  });
+  test.each([
+    ["p/a\\b.txt", "a name contains a backslash"],
+    ["p/a\u0001.txt", "a name contains a control character"],
+    ["p/a\u202e.txt", "a name contains a text-direction character"],
+    ["p/../a.txt", `a folder is named "." or ".."`],
+    ["p/./a.txt", `a folder is named "." or ".."`],
+    ["p//a.txt", "it has an empty name"],
+    [`p/${"x".repeat(256)}`, "a name is longer than 255 bytes"],
+    [`p/${"é".repeat(128)}`, "a name is longer than 255 bytes"],
+    [`p/${Array.from({ length: 32 }, () => "d").join("/")}/a.txt`, "it is more than 32 levels deep"],
+  ])("%s", (bad, why) => {
+    const shown = bad.replace("\u0001", "\\u0001").replace("\u202e", "\\u202E");
+    expect(checkGroup(group(["p/ok.txt", bad, "p/z/also-bad\\.txt"]), RULES)).toBe(`Can't send "${shown}": ${why}.`);
+  });
+  test("a drive letter or an absolute path", () => {
+    expect(checkGroup(groupSelection([e("C:/a.txt")], [])[0], RULES)).toBe(`Can't send "C:/a.txt": it starts with a drive letter.`);
+    expect(checkGroup(groupSelection([e("/a/b.txt")], [])[0], RULES)).toBe(`Can't send "/a/b.txt": it is an absolute path.`);
+  });
+});

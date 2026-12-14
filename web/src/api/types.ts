@@ -15,6 +15,10 @@ export interface ServerLimits {
   quota_bytes: number;
   used_bytes: number;
   expiry_days: number;
+  /** The manifest rules of `drop/common/paths.py`, checked before a folder is uploaded. */
+  max_manifest_entries: number;
+  max_path_depth: number;
+  max_segment_bytes: number;
 }
 
 /** `GET /api/v1/me` */

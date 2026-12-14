@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp
 
+from drop.common.paths import MAX_DEPTH, MAX_MANIFEST_ENTRIES, MAX_SEGMENT_BYTES
 from drop.server import db, devices, downloads, routes_items, sweeper, uploads
 from drop.server.access import (
     AccessVerifier,
@@ -61,6 +62,10 @@ def me(
             "quota_bytes": settings.quota_bytes,
             "used_bytes": uploads.used_bytes(conn),
             "expiry_days": settings.expiry_days,
+            # so the web app can refuse a folder before uploading it (drop.common.paths)
+            "max_manifest_entries": MAX_MANIFEST_ENTRIES,
+            "max_path_depth": MAX_DEPTH,
+            "max_segment_bytes": MAX_SEGMENT_BYTES,
         },
     }
 
