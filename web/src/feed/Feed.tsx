@@ -43,13 +43,19 @@ export function mergePage(state: FeedState, page: ItemPage): FeedState {
  * its oldest item (or the start of the feed when `next_before` is null) up to its newest — so items
  * in that range it no longer lists are dropped (deleted or expired meanwhile) and listed ones
  * replace stale copies. Older pages already loaded, their cursor, and live items newer than the
- * page are kept.
+ * page are kept. When the whole page is newer than everything loaded and more lies below it (over
+ * a page arrived while disconnected), the feed restarts from the page, so no unseen gap is left
+ * between the old and new ranges.
  */
 export function refreshMerge(state: FeedState, page: ItemPage): FeedState {
   const fresh = page.items;
   const freshIds = new Set(fresh.map((x) => x.id));
   const newest = fresh[0]?.id;
   const oldest = page.next_before === null ? undefined : fresh[fresh.length - 1]?.id;
+  const newestLoaded = state.items[state.items.length - 1]?.id;
+  if (oldest !== undefined && newestLoaded !== undefined && oldest > newestLoaded) {
+    return { items: [...fresh].sort(byId), nextBefore: page.next_before, loaded: true };
+  }
   const covered = (id: string) => (oldest === undefined || id >= oldest) && (newest === undefined || id <= newest);
   const kept = state.items.filter((x) => !freshIds.has(x.id) && !covered(x.id));
   const olderLoaded = oldest !== undefined && kept.some((x) => x.id < oldest);
@@ -67,9 +73,14 @@ export function removeItem(state: FeedState, id: string): FeedState {
 interface Props {
   /** Called on every live event, so the shell can refresh storage figures. */
   onActivity?: () => void;
+  /**
+   * The server's copy of an item just sent from this page, shown at once rather than when its
+   * `item.created` event arrives; the event's copy then replaces it by id.
+   */
+  sent?: Item | null;
 }
 
-export function Feed({ onActivity }: Props) {
+export function Feed({ onActivity, sent }: Props) {
   const [state, setState] = useState<FeedState>({ items: [], nextBefore: null, loaded: false });
   const [loadError, setLoadError] = useState<string | null>(null);
   const [olderStatus, setOlderStatus] = useState<"idle" | "loading" | "error">("idle");
@@ -135,6 +146,12 @@ export function Feed({ onActivity }: Props) {
   useEffect(() => {
     void loadFirstPage();
   }, [loadFirstPage]);
+
+  useEffect(() => {
+    if (!sent) return;
+    stickToBottom.current = true; // follow what was just sent down to the bottom
+    setState((s) => upsert(s, sent));
+  }, [sent]);
 
   useEffect(
     () =>

@@ -218,6 +218,8 @@ a {
 .composer-slot {
   grid-area: composer;
   padding-bottom: env(safe-area-inset-bottom);
+  border-top: 1px solid var(--border);
+  background: var(--surface);
 }
 
 /* ---- Feed ---- */
@@ -422,6 +424,128 @@ a {
   margin: 0;
   color: var(--danger);
   font-size: 14px;
+}
+
+/* ---- Composer ---- */
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 8px 12px 12px;
+}
+
+.pending-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.pending-card {
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+}
+
+.pending-progress {
+  width: 100%;
+  height: 6px;
+  accent-color: var(--accent);
+}
+
+.composer-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 14px;
+}
+
+.composer-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.composer-menu {
+  position: relative;
+}
+
+.composer-plus {
+  min-width: 40px;
+  min-height: 40px;
+  border: 1px solid var(--border);
+  font-size: 22px;
+}
+
+.menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  min-width: 150px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.18);
+}
+
+.menu button {
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu button:hover,
+.menu button:focus-visible {
+  background: var(--accent-soft);
+}
+
+.composer-text {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  max-height: 30vh;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  resize: none;
+  field-sizing: content;
+}
+
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 3px dashed var(--accent);
+  background: rgb(37 99 217 / 0.12);
+  color: var(--accent);
+  font-size: 22px;
+  font-weight: 700;
+  pointer-events: none;
 }
 
 /* ---- Device gate ---- */
