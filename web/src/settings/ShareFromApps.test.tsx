@@ -186,7 +186,7 @@ test("bad_client_id_message_shown", async () => {
   const id = screen.getByLabelText("Client ID");
   fireEvent.change(id, { target: { value: "not-an-id" } });
   fireEvent.change(screen.getByLabelText("Client Secret"), { target: { value: CLIENT_SECRET } });
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Cloudflare values" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(message);
   expect(id).toHaveAttribute("aria-invalid", "true");
   expect(JSON.parse(callsTo(f, SAVE)[0][1]?.body as string)).toEqual({ client_id: "not-an-id", client_secret: CLIENT_SECRET });
@@ -208,13 +208,13 @@ test("saving clears the fields and says when; Forget asks first", async () => {
   render(<ShareFromApps />);
   expect(await screen.findByText("Not set.")).toBeVisible();
   // Nothing is sent without both values.
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Cloudflare values" }));
   expect(screen.getByRole("alert")).toHaveTextContent("Paste both the Client ID and the Client Secret.");
   expect(callsTo(f, SAVE)).toHaveLength(0);
 
   fireEvent.change(screen.getByLabelText("Client ID"), { target: { value: CLIENT_ID } });
   fireEvent.change(screen.getByLabelText("Client Secret"), { target: { value: CLIENT_SECRET } });
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Cloudflare values" }));
   expect(await screen.findByText(/^Saved on /)).toBeVisible();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.getByLabelText("Client ID")).toHaveValue("");

@@ -307,7 +307,15 @@ function CloudflarePart() {
         </div>
       ) : (
         <div className="field-row">
-          <button type="submit" className="primary-btn" ref={saveRef} aria-disabled={busy !== null || undefined} onKeyDown={ignoreRepeatedPress}>
+          {/* Its own name (the visible word starts it): This device has a Save of its own. */}
+          <button
+            type="submit"
+            className="primary-btn"
+            ref={saveRef}
+            aria-label={busy === "save" ? "Saving Cloudflare values" : "Save Cloudflare values"}
+            aria-disabled={busy !== null || undefined}
+            onKeyDown={ignoreRepeatedPress}
+          >
             {busy === "save" ? "Saving…" : "Save"}
           </button>
           {set && (

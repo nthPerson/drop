@@ -50,7 +50,8 @@ test("Settings has an address, Back returns to the feed, and a rename reaches th
 
   await sidebar(page).getByRole("link", { name: "Settings" }).click();
   await page.getByLabel("Name", { exact: true }).fill("e2e-shell-renamed");
-  await page.getByRole("button", { name: "Save" }).click();
+  // Settings has two Saves ("Save Cloudflare values" too), and Playwright matches names by substring.
+  await page.getByRole("region", { name: "This device" }).getByRole("button", { name: "Save", exact: true }).click();
   await expect(sidebar(page).getByText(/this device:/)).toHaveText("this device: e2e-shell-renamed");
 });
 
