@@ -8,14 +8,16 @@ cannot set (before its EARLIEST_MTIME) is not refused: the file is written witho
 
 import argparse
 import re
+import sys
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 from drop.cli.api import ApiClient, bad_response
 from drop.cli.errors import EXIT_REFUSED, EXIT_USAGE, CliError
 from drop.cli.output import Context, Result
 from drop.cli.refs import resolve_ref
+from drop.common import deny
 from drop.common.ids import is_id
 from drop.common.names import Rename
 from drop.common.paths import has_unsafe_chars
@@ -49,6 +51,11 @@ _REFUSED = {
     "no_mark_of_the_web": ("This folder cannot hold Windows' mark of a downloaded file",
                            ("Get the item into a folder on an NTFS drive (your Downloads folder, "
                             "say), then copy it where you want it.")),
+    "denied": (("Drop does not write this here: an item named like a file tools load on their own "
+                "(CLAUDE.md, .claude, .mcp.json, .vscode, .envrc, .git) would land straight in "
+                "this folder, or the folder itself is one tools load or is protected"),
+               ("Get it into an empty folder and look at it first. Only you can decide to allow "
+                "it: drop get <id> --out DIR --allow-tool-files.")),
 }
 
 
@@ -57,6 +64,11 @@ def register(subparsers: Any) -> None:
     p.add_argument("ref", metavar="ID|latest[:kind]")
     p.add_argument("--out", default=".", metavar="DIR",
                    help="an existing folder (default: the current directory)")
+    p.add_argument("--allow-tool-files", action="store_true",
+                   help=("write an item named like a file tools load on their own (CLAUDE.md, "
+                         ".claude, .mcp.json, .vscode, .envrc, .git) straight into --out, for "
+                         "moving your own project; it never allows writing into such a folder or "
+                         "a protected one (~/.ssh, startup folders, shell profiles)"))
     p.set_defaults(func=get)
 
     p = subparsers.add_parser("pin", help="keep an item until it is unpinned")
@@ -142,6 +154,13 @@ def _refusal(refused: WriteRefused, out: Path) -> CliError:
                     hint=hint)
 
 
+def _denied_paths(ctx: Context) -> tuple[PurePath, ...]:
+    home_var = ctx.environ.get("USERPROFILE" if sys.platform == "win32" else "HOME")
+    home = Path(home_var) if home_var else Path.home()
+    return deny.builtin_paths(platform=sys.platform, home=home, environ=ctx.environ,
+                              config_dir=ctx.config_dir())
+
+
 def get(args: argparse.Namespace, ctx: Context) -> Result:
     out = Path(args.out)
     if not out.is_dir():
@@ -170,7 +189,9 @@ def get(args: argparse.Namespace, ctx: Context) -> Result:
     else:
         raise bad_response()
     try:
-        result = write_item(out, files, dirs, fetch, host_url=api.base_url)
+        result = write_item(out, files, dirs, fetch, host_url=api.base_url,
+                            denied_paths=_denied_paths(ctx),
+                            allow_tool_files=args.allow_tool_files)
     except WriteRefused as refused:
         error = _refusal(refused, out)
         if not refused.placed:

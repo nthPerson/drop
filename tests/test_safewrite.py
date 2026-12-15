@@ -638,3 +638,54 @@ def test_text_item_file_refuses_a_text_that_is_not_a_string():
 def test_every_refusal_code_is_listed():
     src = Path(safewrite.__file__).read_text(encoding="utf-8")
     assert set(re.findall(r'WriteRefused\("([a-z_]+)"', src)) <= safewrite.WRITE_REFUSED_CODES
+
+
+# --- M2: the deny list ----------------------------------------------------------------------
+
+
+def test_a_tool_file_inside_a_folder_item_is_written(root):
+    write(root, {"myproject/CLAUDE.md": b"x", "myproject/.vscode/tasks.json": b"{}",
+                 "myproject/a.txt": b"a"})
+    assert (root / "myproject" / "CLAUDE.md").read_bytes() == b"x"
+    assert (root / "myproject" / ".vscode" / "tasks.json").read_bytes() == b"{}"
+    assert (root / "myproject" / "a.txt").read_bytes() == b"a"
+
+
+@pytest.mark.parametrize("content", [{"CLAUDE.md": b"x"}, {".claude/settings.json": b"{}"}])
+def test_a_top_level_tool_file_or_folder_is_refused(root, content):
+    with pytest.raises(WriteRefused) as e:
+        write(root, content)
+    assert e.value.code == "denied" and after(root) == []
+
+
+def test_allow_tool_files_writes_it(root):
+    write(root, {"CLAUDE.md": b"x"}, allow_tool_files=True)
+    assert (root / "CLAUDE.md").read_bytes() == b"x"
+
+
+def test_a_denied_path_is_refused_before_anything_is_created(root):
+    with pytest.raises(WriteRefused) as e:
+        write(root, {"authorized_keys": b"k"}, sub=".ssh", denied_paths=[root / ".ssh"],
+              allow_tool_files=True)
+    assert (e.value.code, e.value.detail) == ("denied", "authorized_keys") and after(root) == []
+
+
+def test_a_tool_folder_sub_is_refused(root):
+    with pytest.raises(WriteRefused) as e:
+        write(root, {"pre-commit": b"x"}, sub=".git/hooks", allow_tool_files=True)
+    assert e.value.code == "denied" and after(root) == []
+
+
+def test_the_deny_check_runs_before_vet(root):
+    with pytest.raises(WriteRefused) as e:
+        write(root, {"CLAUDE.md": b"x"}, vet=lambda t, r: pytest.fail("vet ran"))
+    assert e.value.code == "denied"
+
+
+def test_a_denied_path_reached_through_a_link_is_refused(tmp_path):
+    real = tmp_path / "real"; (real / ".ssh").mkdir(parents=True)
+    home = tmp_path / "home"
+    symlink(real, home, target_is_directory=True)
+    with pytest.raises(WriteRefused) as e:
+        write(home, {".ssh/authorized_keys": b"k"}, denied_paths=[home / ".ssh"])
+    assert e.value.code == "denied" and after(real) == [".ssh"]

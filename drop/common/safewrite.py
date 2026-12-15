@@ -11,12 +11,13 @@ import os
 import shutil
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
+from drop.common import deny
 from drop.common.fsops import is_link_like, mark_of_the_web, no_replace_rename
 from drop.common.ids import is_id, new_id, ulid_ms
 from drop.common.names import (
@@ -95,7 +96,9 @@ VetHead = Callable[[str, bytes], None]
 
 def write_item(root: Path, files: list[ManifestFile], empty_dirs: list[str], fetch: Fetch, *,
                sub: str = "", host_url: str | None = None, restore_exec: bool = False,
-               vet: Vet | None = None, vet_head: VetHead | None = None) -> WriteResult:
+               vet: Vet | None = None, vet_head: VetHead | None = None,
+               denied_paths: Sequence[PurePath] = (), allow_tool_files: bool = False
+               ) -> WriteResult:
     """Write one item below `root`/`sub`, or raise `WriteRefused`.
 
     `fetch(file, sink)` passes the file's bytes to `sink`, in order, in as many calls as it likes.
@@ -103,7 +106,9 @@ def write_item(root: Path, files: list[ManifestFile], empty_dirs: list[str], fet
     anything is created. A failure while fetching or checking places nothing and removes the
     staging folder and the `sub` folders this call made. Only a failure while moving the
     top-level names into place leaves the earlier names placed, and says so in the refusal's
-    `placed`. The executable bit is set only with `restore_exec` on a `mode_exec` file (POSIX).
+    `placed`. The deny list (`deny.check`) always applies, with `denied_paths` added to it and
+    `allow_tool_files` passed on. The executable bit is set only with `restore_exec` on a
+    `mode_exec` file (POSIX).
     `placed` in the result holds absolute resolved paths.
     """
     if host_url is not None and has_unsafe_chars(host_url):
@@ -131,6 +136,7 @@ def write_item(root: Path, files: list[ManifestFile], empty_dirs: list[str], fet
         if problem is not None:
             raise WriteRefused("path_too_long", problem)
     target = base.joinpath(*segments)
+    deny.check(target, planned, _with_real_paths(denied_paths), allow_tool_files=allow_tool_files)
     if vet is not None:
         vet(target, planned)
 
@@ -160,6 +166,19 @@ def write_item(root: Path, files: list[ManifestFile], empty_dirs: list[str], fet
                 except OSError:
                     pass  # no longer empty: something was placed in it, or someone wrote there
     return result
+
+
+def _with_real_paths(denied_paths: Sequence[PurePath]) -> list[PurePath]:
+    """Each denied path, and also where it really is when a link leads there: the target is a
+    resolved path, so `~/.ssh` must match it even when the home folder is reached through a link."""
+    out: list[PurePath] = []
+    for path in denied_paths:
+        out.append(path)
+        try:
+            out.append(Path(os.path.realpath(path)))
+        except (OSError, ValueError):
+            pass  # cannot be resolved: the path as given still counts
+    return out
 
 
 def sub_segments(sub: str) -> list[str]:

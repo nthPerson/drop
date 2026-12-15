@@ -317,3 +317,46 @@ def test_rm_refuses_latest(enrolled_cli):
 def test_out_must_be_a_directory(enrolled_cli, tmp_path):
     r = enrolled_cli("get", "latest", "--out", str(tmp_path / "missing"), "--json")
     assert (r.code, r.out["error"]["code"]) == (1, "not_a_directory")
+
+
+# --- M2: the deny list ----------------------------------------------------------------------
+
+
+def test_get_refuses_claude_md_into_the_folder(enrolled_cli, mclient, upload_bytes, tmp_path):
+    _post_dir(mclient, upload_bytes, ["CLAUDE.md"], kind="file")
+    out = tmp_path / "out"; out.mkdir()
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    assert (r.code, r.out["error"]["code"]) == (5, "denied")
+    assert "--allow-tool-files" in r.out["error"]["hint"]
+    assert list(out.iterdir()) == []
+
+
+def test_get_writes_a_project_folder_that_holds_claude_md(enrolled_cli, mclient, upload_bytes,
+                                                          tmp_path):
+    _post_dir(mclient, upload_bytes, ["myproject/CLAUDE.md", "myproject/.vscode/settings.json"])
+    out = tmp_path / "out"; out.mkdir()
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    assert r.code == 0, r
+    assert (out / "myproject" / "CLAUDE.md").read_bytes() == b"x"
+    assert (out / "myproject" / ".vscode" / "settings.json").read_bytes() == b"x"
+
+
+def test_allow_tool_files_writes_it(enrolled_cli, mclient, upload_bytes, tmp_path):
+    _post_dir(mclient, upload_bytes, ["CLAUDE.md"], kind="file")
+    out = tmp_path / "out"; out.mkdir()
+    r = enrolled_cli("get", "latest", "--out", str(out), "--allow-tool-files", "--json")
+    assert r.code == 0, r
+    assert (out / "CLAUDE.md").read_bytes() == b"x"
+
+
+@pytest.mark.parametrize("flag", [[], ["--allow-tool-files"]])
+def test_get_into_home_never_writes_into_ssh(enrolled_cli, mclient, upload_bytes, tmp_path,
+                                             monkeypatch, flag):
+    from pathlib import Path
+
+    home = tmp_path / "home"; home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    _post_dir(mclient, upload_bytes, [".ssh/authorized_keys"])
+    r = enrolled_cli("get", "latest", "--out", str(home), *flag, "--json")
+    assert (r.code, r.out["error"]["code"]) == (5, "denied")
+    assert list(home.iterdir()) == []
