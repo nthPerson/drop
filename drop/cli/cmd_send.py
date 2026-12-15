@@ -67,17 +67,20 @@ def send(args: argparse.Namespace, ctx: Context) -> Result:
                        exit_code=EXIT_REFUSED,
                        hint=" ".join(dict.fromkeys(_WHY[s.reason] for s in skipped)))
     api = ctx.api()
-    # Resolved before anything is uploaded: a wrong destination sends nothing.
-    target = None if args.to is None else \
-        dest.resolve_destination(args.to, dest.devices(api), is_text=False)
-    server = api.get_json("/api/v1/me")["server"]
+    server = dest.server_info(api)
+    # Checked before anything is uploaded: a wrong destination, or a server that cannot
+    # deliver, sends nothing.
+    target = None
+    if args.to is not None:
+        dest.require_deliveries(server)
+        target = dest.resolve_destination(args.to, dest.devices(api), is_text=False)
     try:
         created, uploaded, reused = send_items(api, items, note=args.note, pin=args.pin,
                                                server=server,
                                                progress=progress_reporter(ctx.stderr),
                                                deliver=None if target is None else target.body())
     except CliError as error:
-        raise dest.refused(error) from None
+        raise error if target is None else dest.refused(error, target, api) from None
     summary = [{k: i[k] for k in ("id", "kind", "title", "total_bytes", "file_count")}
                for i in created]
     lines = [f"Sent {planned.title} ({i['kind']}, {_count(i['file_count'], 'file')}, "
@@ -90,7 +93,7 @@ def send(args: argparse.Namespace, ctx: Context) -> Result:
             "uploaded_bytes": uploaded, "reused_bytes": reused}
     if target is None:
         return Result(data, lines)
-    return dest.report(api, data, lines, [i["deliveries"][-1] for i in created],
+    return dest.report(api, data, lines, [dest.delivery_of(i) for i in created],
                        wait=not args.no_wait, timeout_s=args.timeout)
 
 
@@ -110,16 +113,18 @@ def text(args: argparse.Namespace, ctx: Context) -> Result:
         raise CliError("empty_text", "There is no text to send.", exit_code=EXIT_USAGE)
     api = ctx.api()
     request = {"kind": "text", "text": body, "pin": args.pin}
+    target = None
     if args.to is not None:
-        request["deliver"] = dest.resolve_destination(args.to, dest.devices(api),
-                                                      is_text=True).body()
+        dest.require_deliveries(dest.server_info(api))
+        target = dest.resolve_destination(args.to, dest.devices(api), is_text=True)
+        request["deliver"] = target.body()
     try:
         item = api.post_json("/api/v1/items", request)
     except CliError as error:
-        raise dest.refused(error) from None
+        raise error if target is None else dest.refused(error, target, api) from None
     data = {"item": {"id": item["id"], "kind": item["kind"]}}
     lines = [f"Sent {item['kind']} as {item['id']}."]
     if args.to is None:
         return Result(data, lines)
-    return dest.report(api, data, lines, [item["deliveries"][-1]], wait=not args.no_wait,
+    return dest.report(api, data, lines, [dest.delivery_of(item)], wait=not args.no_wait,
                        timeout_s=args.timeout)

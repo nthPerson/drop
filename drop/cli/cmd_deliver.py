@@ -29,23 +29,28 @@ def register(subparsers: Any) -> None:
 
 def deliver(args: argparse.Namespace, ctx: Context) -> Result:
     api = ctx.api()
+    dest.require_deliveries(dest.server_info(api))
     item = resolve_ref(api, args.ref)
     target = dest.resolve_destination(args.to, dest.devices(api),
                                       is_text=item["kind"] in ("text", "link"))
     try:
         answer = api.post_json(f"/api/v1/items/{item['id']}/deliveries", target.body())
     except CliError as error:
-        raise dest.refused(error) from None
+        raise dest.refused(error, target, api) from None
     return dest.report(api, {"item": item["id"]}, [], [answer["delivery"]],
                        wait=not args.no_wait, timeout_s=args.timeout)
 
 
 def status(args: argparse.Namespace, ctx: Context) -> Result:
     api = ctx.api()
+    dest.require_deliveries(dest.server_info(api))
     item_id, deliveries = _receipts(api, args.ref)
     online = dest.online_by_device(api)
-    lines = [dest.receipt_text(d, online.get(d["target"]["id"])) for d in deliveries]
-    return Result({"item": item_id, "deliveries": [dest.summary(d) for d in deliveries]},
+    presence = [online.get(d["target"]["id"]) for d in deliveries]
+    lines = [dest.receipt_text(d, o) for d, o in zip(deliveries, presence, strict=True)]
+    return Result({"item": item_id,
+                   "deliveries": [dest.summary(d, o) for d, o in zip(deliveries, presence,
+                                                                    strict=True)]},
                   lines or ["Not sent to any machine."])
 
 

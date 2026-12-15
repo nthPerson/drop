@@ -388,19 +388,29 @@ def _drain_in_thread(agent):
 
 
 @pytest.fixture
-def agent_thread(real_agent):
-    """Task 7's `real_agent`, draining every 0.2 s in a thread until the test ends."""
+def agent_thread(real_agent, request):
+    """Task 7's `real_agent`, draining every 0.2 s in a thread until the test ends. It shares the
+    `agent` fixture's journal with `agent_thread_refusing`: never use both in one test (a test
+    that asks for both fails at set-up)."""
+    from agent_policy_helpers import claim_agent_thread
+
+    claim_agent_thread(request.node)
     yield from _drain_in_thread(real_agent)
 
 
 @pytest.fixture
-def agent_thread_refusing(agent):
+def agent_thread_refusing(agent, request):
     """As `agent_thread`, with a policy whose inbox is a denied folder: every delivery to the
-    inbox fails `denied`."""
+    inbox fails `denied`. It shares the `agent` fixture's journal with `agent_thread`: never use
+    both in one test (a test that asks for both fails at set-up)."""
     from dataclasses import replace
+
+    from agent_policy_helpers import claim_agent_thread
 
     from drop.agent import deliver
     from drop.agent.runner import Agent
+
+    claim_agent_thread(request.node)
 
     policy = replace(agent.policy, deny=(*agent.policy.deny, agent.policy.roots["inbox"].path))
 

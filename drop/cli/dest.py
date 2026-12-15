@@ -23,8 +23,9 @@ from drop.cli.errors import (
     EXIT_USAGE,
     CliError,
 )
-from drop.cli.output import Result
+from drop.cli.output import Result, terminal_safe
 from drop.common.destinations import DEFAULT_ROOTS, normalize_sub
+from drop.common.version import MIN_DELIVERY_SERVER_VERSION, parse_version
 
 DEFAULT_TIMEOUT_S = 30.0
 POLL_S = 1.0
@@ -35,6 +36,9 @@ FAILED = frozenset({"failed", "cancelled", "expired"})
 REFUSED_DESTINATION = frozenset({"bad_target", "unknown_root", "bad_sub", "inbox_only",
                                  "bad_destination", "cannot_deliver"})
 _PATH_FORM = re.compile(r"[~/\\]|[A-Za-z]:([/\\]|$)")
+SUB_HINT = ("Use plain folder names joined by /, such as receipts/2026: no .., drive letters or "
+            "names Windows reserves.")
+STATUS_HINT_IDS = 3  # delivery ids a hint names before it counts the rest
 TO_HELP = ("deliver it to a machine: MACHINE (its inbox; a text becomes a notification), "
            "MACHINE:ROOT[/SUB], MACHINE:notify, or MACHINE:PATH inside one of its folders")
 
@@ -121,7 +125,7 @@ def _unknown_root(device: dict, message: str) -> CliError:
                                                for r in roots) + "."
     else:
         hint = f"{name} reported no folder it accepts; its agent.toml names them."
-    return CliError("unknown_root", message, exit_code=EXIT_REFUSED, hint=hint)
+    return CliError("unknown_root", message, exit_code=EXIT_REFUSED, hint=terminal_safe(hint))
 
 
 def _root_holding(device: dict, raw: str) -> tuple[str, str]:
@@ -164,17 +168,79 @@ def _checked_sub(sub: str) -> str:
         return normalize_sub(sub)
     except ValueError:  # PathError is one
         raise CliError("bad_sub", f"{sub!r} is not a sub-folder Drop can deliver into.",
+                       exit_code=EXIT_REFUSED, hint=SUB_HINT) from None
+
+
+def _names(value: object) -> list[str] | None:
+    """A list of strings from the server's error, made safe to print; None otherwise."""
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        return None
+    return [terminal_safe(v) for v in value]
+
+
+def refused(error: CliError, target: Target, api: ApiClient) -> CliError:
+    """`error`, as exit 5 with a hint of its own when it is the server refusing the destination
+    `target` (its roots or the machine changed since `/devices` was read); otherwise `error`."""
+    if error.code not in REFUSED_DESTINATION or error.exit_code != EXIT_USAGE:
+        return error
+    name = target.device["name"]
+    if error.code == "unknown_root":
+        roots = _names(error.details.get("roots"))
+        if roots is None:  # the server named none: read the machine's folders again
+            fresh = next((d for d in devices(api) if d["id"] == target.device["id"]),
+                         target.device)
+            hint = _unknown_root(fresh, "").hint
+        elif roots:
+            hint = f"{name} accepts: {', '.join(roots)}."
+        else:
+            hint = f"{name} reported no folder it accepts; its agent.toml names them."
+    elif error.code == "bad_target":
+        machines = _names(error.details.get("machines"))
+        hint = f"{name} is no longer an enrolled machine. " + (
+            f"Machines: {', '.join(machines)}." if machines
+            else "Run drop machines to see which are.")
+    else:
+        hint = {
+            "bad_sub": SUB_HINT,
+            "inbox_only": "Only the machine's inbox, with no sub-folder, can be chosen here.",
+            "bad_destination": "This drop sent a destination the server does not understand; "
+                               "run drop doctor.",
+            "cannot_deliver": "This server does not take deliveries from this listener; run drop "
+                              "doctor.",
+        }[error.code]
+    return CliError(error.code, error.message, exit_code=EXIT_REFUSED, hint=hint)
+
+
+def require_deliveries(server: dict[str, Any]) -> None:
+    """Refuses (exit 5, `server_too_old`) a server older than deliveries, before anything is
+    sent: an older one ignores `deliver` and has no delivery routes. A version that is missing
+    or cannot be read counts as too old."""
+    theirs = server.get("version") if isinstance(server, dict) else None
+    found = parse_version(theirs)
+    if found is not None and found >= parse_version(MIN_DELIVERY_SERVER_VERSION):
+        return
+    shown = theirs if isinstance(theirs, str) and theirs else "an unknown version"
+    raise CliError("server_too_old",
+                   f"The Drop server runs {shown}; delivering to a machine needs "
+                   f"{MIN_DELIVERY_SERVER_VERSION} or newer.", exit_code=EXIT_REFUSED,
+                   hint="Upgrade the Drop server first. drop send and drop text without --to "
+                        "work as before.")
+
+
+def server_info(api: ApiClient) -> dict[str, Any]:
+    return api.get_json("/api/v1/me")["server"]
+
+
+def delivery_of(item: dict[str, Any]) -> dict[str, Any]:
+    """The delivery an item was created with; a refusal (exit 5) when the server left it out."""
+    deliveries = item.get("deliveries")
+    if not deliveries:
+        raise CliError("delivery_missing",
+                       f"The server created item {item['id']} but not the delivery asked for.",
                        exit_code=EXIT_REFUSED,
-                       hint="Use plain folder names joined by /, such as receipts/2026: no .., "
-                            "drive letters or names Windows reserves.") from None
-
-
-def refused(error: CliError) -> CliError:
-    """`error`, as exit 5 when it is the server refusing a destination."""
-    if error.code in REFUSED_DESTINATION and error.exit_code == EXIT_USAGE:
-        return CliError(error.code, error.message, exit_code=EXIT_REFUSED,
-                        hint="Run drop machines --json to see each machine's folders.")
-    return error
+                       hint=f"Run drop doctor. The item is in the feed: once the server takes "
+                            f"deliveries, run drop deliver {item['id']} --to DEST.")
+    return deliveries[-1]
 
 
 # --- the command-line flags -----------------------------------------------------------------------
@@ -243,11 +309,28 @@ def outcome(deliveries: list[dict], online: dict[str, bool | None]) -> CliError 
                             hint=f"The reason's code is {code}; drop status {d['id']} --json "
                                  "shows the receipt.")
     for d in deliveries:
-        if d["status"] not in FINAL and online.get(d["target"]["id"]) is not False:
+        if d["status"] not in FINAL and not is_queued(d, _online(d, online)):
             return CliError("timed_out",
                             f"{destination_text(d)} has not confirmed the delivery yet.",
-                            exit_code=EXIT_TIMEOUT, hint=f"drop status {d['id']} --json")
+                            exit_code=EXIT_TIMEOUT, hint=status_hint([d["id"]]))
     return None
+
+
+def is_queued(d: dict, target_online: bool | None) -> bool:
+    """The outcome rule's "queued": still open (`pending` or `claimed`) while its machine is
+    offline. It decides both the `--json` word and exit 0 after a wait."""
+    return d["status"] in ("pending", "claimed") and target_online is False
+
+
+def _online(d: dict, online: dict[str, bool | None]) -> bool | None:
+    return online.get(d["target"]["id"])
+
+
+def status_hint(delivery_ids: list[str]) -> str:
+    """`drop status <id> --json` for the first few deliveries, then how many more there are."""
+    shown = ", ".join(f"drop status {i} --json" for i in delivery_ids[:STATUS_HINT_IDS])
+    more = len(delivery_ids) - STATUS_HINT_IDS
+    return f"{shown}, and {more} more." if more > 0 else shown
 
 
 def report(api: ApiClient, data: dict[str, Any], lines: list[str], deliveries: list[dict], *,
@@ -255,18 +338,22 @@ def report(api: ApiClient, data: dict[str, Any], lines: list[str], deliveries: l
     """`data` and `lines` with the deliveries' receipts, after waiting for them unless `wait` is
     false; a failure or a time-out (C9's outcome rule) is reported in the result itself, so
     the receipts are printed with it."""
-    if wait:
-        try:
+    error = None
+    online: dict[str, bool | None] = {}
+    try:
+        if wait:
             deliveries = wait_for(api, [d["id"] for d in deliveries],
                                   timeout_s=DEFAULT_TIMEOUT_S if timeout_s is None else timeout_s)
-        except KeyboardInterrupt:
-            raise CliError("interrupted", "Interrupted while waiting; the delivery goes on.",
-                           exit_code=EXIT_INTERRUPTED,
-                           hint=f"drop status {deliveries[0]['id']} --json") from None
-    online = online_by_device(api)
-    data = {**data, "deliveries": [summary(d) for d in deliveries]}
-    lines = lines + [receipt_text(d, online.get(d["target"]["id"])) for d in deliveries]
-    error = outcome(deliveries, online) if wait else None
+        online = online_by_device(api)
+    except KeyboardInterrupt:
+        # Reported with the receipts as they were created (presence unknown), every id named.
+        error = CliError("interrupted", "Interrupted while waiting; the deliveries go on.",
+                         exit_code=EXIT_INTERRUPTED,
+                         hint=status_hint([d["id"] for d in deliveries]))
+    data = {**data, "deliveries": [summary(d, _online(d, online)) for d in deliveries]}
+    lines = lines + [receipt_text(d, _online(d, online)) for d in deliveries]
+    if error is None and wait:
+        error = outcome(deliveries, online)
     if error is None:
         return Result(data, lines)
     if error.message not in lines:
@@ -295,7 +382,9 @@ def receipt_text(d: dict, target_online: bool | None) -> str:
     """C9's sentence for the delivery; `target_online` None (unknown) counts as online."""
     where, machine = destination_text(d), d["target"]["name"]
     status = d["status"]
-    if status == "pending" and target_online is False:
+    # C9 words a claimed delivery as in progress whatever the presence; only a pending one reads
+    # "Queued" (as `is_queued`, which also counts a claimed one for the JSON word and exit code).
+    if status == "pending" and is_queued(d, target_online):
         return f"Queued for {where} — {machine} is offline"
     if status in ("pending", "claimed"):
         return f"Sending to {where}…"
@@ -318,10 +407,11 @@ def receipt_text(d: dict, target_online: bool | None) -> str:
     return f"{where}: {status}"  # a status this client does not know yet
 
 
-def summary(d: dict) -> dict[str, Any]:
-    """The delivery as the CLI prints it: `pending` reads `queued`; no item text."""
+def summary(d: dict, target_online: bool | None) -> dict[str, Any]:
+    """The delivery as the CLI prints it: the server's status, except `queued` while it is open
+    and its machine offline (`is_queued`); no item text."""
     result = d.get("result") or {}
     return {"id": d["id"], "target": d["target"], "destination": destination_text(d),
-            "status": "queued" if d["status"] == "pending" else d["status"],
+            "status": "queued" if is_queued(d, target_online) else d["status"],
             "path": result.get("path"), "renames": result.get("renames") or [],
             "error": d.get("error")}

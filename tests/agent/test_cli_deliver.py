@@ -10,7 +10,7 @@ import pytest
 
 from drop.cli import dest
 from drop.cli.cmd_basic import match_device
-from drop.cli.dest import outcome, receipt_text, resolve_destination, wait_for
+from drop.cli.dest import outcome, receipt_text, refused, resolve_destination, summary, wait_for
 from drop.cli.errors import CliError
 
 DEVICES = [{"id": "01JA", "name": "thinkpad", "kind": "machine", "aliases": [], "platform": "win32", "online": False,
@@ -39,12 +39,17 @@ def test_resolve_destination(text, is_text, want):
     ("nosuch", "unknown_device", 2, "lark-server, thinkpad"), ("thinkpad:music", "unknown_root", 5, "inbox (~/Downloads/Drop)"),
     ("thinkpad:~/Pictures", "unknown_root", 5, "downloads (~/Downloads)"),
     ("lark-server:~/x", "unknown_root", 5, "has not reported its folders yet"),
-    ("thinkpad:inbox/../x", "bad_sub", 5, "")])
+    ("thinkpad:inbox/../x", "bad_sub", 5, "Use plain folder names joined by /"),
+    # Fix round 1: a path form climbing out of its root, and empty parts.
+    ("thinkpad:~/Downloads/../x", "bad_sub", 5, "no .., drive letters"),
+    (":inbox", "unknown_device", 2, "Machines: lark-server, thinkpad."),
+    ("thinkpad:", "unknown_root", 5, "thinkpad accepts: inbox (~/Downloads/Drop)"),
+    ("thinkpad:inbox//x", "bad_sub", 5, "Use plain folder names joined by /")])
 def test_destination_errors(text, code, exit_code, hint):
     with pytest.raises(CliError) as e:
         resolve_destination(text, DEVICES, is_text=False)
     assert (e.value.code, e.value.exit_code) == (code, exit_code)
-    assert hint in (e.value.hint or "")
+    assert hint and hint in e.value.hint
 
 
 def test_an_ambiguous_machine_is_a_usage_error():
@@ -189,6 +194,21 @@ DENIED = {"code": "denied",
 ])
 def test_receipt_text_is_c9(delivery, online, text):
     assert receipt_text(delivery, online) == text
+
+
+@pytest.mark.parametrize("status,online,word", [
+    ("pending", True, "pending"), ("pending", None, "pending"), ("pending", False, "queued"),
+    ("claimed", True, "claimed"), ("claimed", None, "claimed"), ("claimed", False, "queued"),
+    ("delivered", False, "delivered"), ("failed", False, "failed"),
+    ("cancelled", False, "cancelled"), ("expired", False, "expired"),
+])
+def test_the_json_word_is_queued_only_while_open_and_offline(status, online, word):
+    d = _d(status=status, result=_res(["a"]) if status == "delivered" else None)
+    assert summary(d, online)["status"] == word
+    # The human sentence says "Queued" exactly when the word does, except for a claimed
+    # delivery, which C9 (and the web app) word as in progress whatever the presence.
+    queued_line = receipt_text(d, online).startswith("Queued for ")
+    assert queued_line == (word == "queued" and status == "pending")
 
 
 # --- waiting -------------------------------------------------------------------------------------
@@ -370,7 +390,7 @@ def test_timed_out_while_online_is_exit_6(enrolled_cli, hold_presence, fake_wait
     assert r.code == 6 and r.out["ok"] is False and r.out["error"]["code"] == "timed_out"
     d = r.out["deliveries"][0]
     assert r.out["error"]["hint"] == f"drop status {d['id']} --json"
-    assert d["status"] == "queued" and fake_wait.sleeps == [1]
+    assert d["status"] == "pending" and fake_wait.sleeps == [1]  # open, and the machine online
 
 
 def test_failed_delivery_is_exit_5(enrolled_cli, agent_thread_refusing, fake_wait, tmp_path):
@@ -401,16 +421,86 @@ def test_ctrl_c_while_waiting_is_exit_130_and_names_the_delivery(enrolled_cli, f
         raise KeyboardInterrupt
 
     fake_wait.on_sleep = interrupt
-    (tmp_path / "a.txt").write_text("a")
-    r = enrolled_cli("send", str(tmp_path / "a.txt"), "--to", "lark-dev", "--json")
-    assert r.code == 130 and r.out["error"]["code"] == "interrupted"
-    assert r.out["error"]["hint"].startswith("drop status ")
+    for name in ("a", "b"):  # two items, two deliveries
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "x.txt").write_text(name)
+    r = enrolled_cli("send", str(tmp_path / "a"), str(tmp_path / "b"), "--to", "lark-dev", "--json")
+    assert r.code == 130 and r.out["ok"] is False and r.out["error"]["code"] == "interrupted"
+    ids = [d["id"] for d in r.out["deliveries"]]
+    assert len(ids) == 2 and len(r.out["items"]) == 2
+    assert all(f"drop status {i} --json" in r.out["error"]["hint"] for i in ids)
+    human = enrolled_cli("send", str(tmp_path / "a"), "--to", "lark-dev")
+    assert human.code == 130 and "drop status " in human.out
+
+
+def test_the_ctrl_c_hint_names_a_few_deliveries_and_counts_the_rest():
+    ids = [f"01JF8Z3Q4X5Y6Z7A8B9C0D1E2{i}" for i in range(5)]
+    hint = dest.status_hint(ids)
+    assert all(f"drop status {i} --json" in hint for i in ids[:3])
+    assert ids[3] not in hint and hint.endswith("and 2 more.")
+    assert dest.status_hint(ids[:1]) == f"drop status {ids[0]} --json"
 
 
 def test_no_wait_returns_at_once(enrolled_cli, hold_presence, fake_wait, tmp_path):
     (tmp_path / "a.txt").write_text("a")
     r = enrolled_cli("send", str(tmp_path / "a.txt"), "--to", "lark-dev", "--no-wait", "--json")
+    # Online: the server's own word.
+    assert r.code == 0 and r.out["deliveries"][0]["status"] == "pending" and fake_wait.sleeps == []
+
+
+def test_no_wait_to_an_offline_machine_is_queued(enrolled_cli, fake_wait, tmp_path):
+    (tmp_path / "a.txt").write_text("a")
+    r = enrolled_cli("send", str(tmp_path / "a.txt"), "--to", "lark-dev", "--no-wait", "--json")
     assert r.code == 0 and r.out["deliveries"][0]["status"] == "queued" and fake_wait.sleeps == []
+
+
+def _claim_on_first_sleep(fake_wait, mclient):
+    def claim():
+        if fake_wait.sleeps:
+            return
+        for item in _items(mclient):
+            for d in item["deliveries"]:
+                if d["status"] == "pending":
+                    r = mclient.post(f"/api/v1/deliveries/{d['id']}/claim", json={})
+                    assert r.status_code == 200, r.text
+
+    fake_wait.on_sleep = claim
+
+
+def test_claimed_while_offline_is_queued_and_exit_0(enrolled_cli, mclient, fake_wait, tmp_path):
+    _claim_on_first_sleep(fake_wait, mclient)
+    (tmp_path / "a.txt").write_text("a")
+    r = enrolled_cli("send", str(tmp_path / "a.txt"), "--to", "lark-dev", "--timeout", "2", "--json")
+    assert r.code == 0 and r.out["ok"] is True
+    assert r.out["deliveries"][0]["status"] == "queued"
+
+
+def test_claimed_while_online_times_out_as_claimed(enrolled_cli, mclient, hold_presence,
+                                                   fake_wait, tmp_path):
+    _claim_on_first_sleep(fake_wait, mclient)
+    (tmp_path / "a.txt").write_text("a")
+    r = enrolled_cli("send", str(tmp_path / "a.txt"), "--to", "lark-dev", "--timeout", "2", "--json")
+    assert (r.code, r.out["error"]["code"]) == (6, "timed_out")
+    assert r.out["deliveries"][0]["status"] == "claimed"
+
+
+@pytest.mark.parametrize("claimed,online,word", [
+    (False, False, "queued"), (False, True, "pending"), (True, False, "queued"),
+    (True, True, "claimed")])
+def test_status_reports_the_word_by_presence(enrolled_cli, mclient, app, lark_dev_id, claimed,
+                                             online, word):
+    assert mclient.post("/api/v1/items", json={"kind": "text", "text": "a"}).status_code == 201
+    out = enrolled_cli("deliver", "latest", "--to", "lark-dev:inbox", "--no-wait", "--json").out
+    if claimed:
+        delivery_id = out["deliveries"][0]["id"]
+        assert mclient.post(f"/api/v1/deliveries/{delivery_id}/claim", json={}).status_code == 200
+    ticket = app.state.presence.join(lark_dev_id) if online else None
+    try:
+        r = enrolled_cli("status", "latest", "--json")
+    finally:
+        if ticket is not None:
+            app.state.presence.leave(ticket)
+    assert r.code == 0 and r.out["deliveries"][0]["status"] == word
 
 
 @pytest.mark.parametrize("argv", [
@@ -454,6 +544,7 @@ def test_a_destination_the_server_refuses_is_exit_5(enrolled_cli, mclient, stale
     (tmp_path / "a.txt").write_text("a")
     r = enrolled_cli("send", str(tmp_path / "a.txt"), "--to", "lark-dev:inbox", "--json")
     assert (r.code, r.out["error"]["code"]) == (5, "unknown_root")
+    assert r.out["error"]["hint"] == "lark-dev accepts: inbox, downloads."  # the server's list
     r = enrolled_cli("text", "hi", "--to", "lark-dev:inbox", "--json")
     assert (r.code, r.out["error"]["code"]) == (5, "unknown_root")
     assert _items(mclient) == []
@@ -581,3 +672,142 @@ def test_receipts_keep_item_text_out(enrolled_cli, mclient):
     assert "secret" not in str(r.out) and "item_label" not in str(r.out)
     assert "secret" not in enrolled_cli("status", "latest").out
 
+
+
+# --- fix round 1: a refused destination's hint, per code (M3) ---------------------------------------
+
+class DevicesApi:
+    def __init__(self, devices):
+        self.devices, self.gets = devices, 0
+
+    def get_json(self, path, params=None):
+        assert path == "/api/v1/devices"
+        self.gets += 1
+        return {"devices": self.devices}
+
+
+def _refusal(code, **details):
+    return CliError(code, "The server says no.", exit_code=1, details=details)
+
+
+THINKPAD_TARGET = resolve_destination("thinkpad:inbox", DEVICES, is_text=False)
+
+
+@pytest.mark.parametrize("code,details,hint,reads_devices", [
+    ("unknown_root", {"roots": ["inbox", "code"]}, "thinkpad accepts: inbox, code.", False),
+    ("unknown_root", {"roots": ["in\x1b[2Jbox"]}, "thinkpad accepts: in\\x1b[2Jbox.", False),
+    ("unknown_root", {}, "thinkpad accepts: inbox (~/Downloads/Drop), downloads (~/Downloads).",
+     True),
+    ("bad_target", {"machines": ["lark-server", "mf-pc"]},
+     "thinkpad is no longer an enrolled machine. Machines: lark-server, mf-pc.", False),
+    ("bad_target", {}, ("thinkpad is no longer an enrolled machine. Run drop machines to see "
+                       "which are."), False),
+    ("bad_sub", {}, ("Use plain folder names joined by /, such as receipts/2026: no .., drive "
+                    "letters or names Windows reserves."), False),
+    ("inbox_only", {}, "Only the machine's inbox, with no sub-folder, can be chosen here.", False),
+    ("bad_destination", {}, ("This drop sent a destination the server does not understand; run "
+                            "drop doctor."), False),
+    ("cannot_deliver", {}, ("This server does not take deliveries from this listener; run drop "
+                           "doctor."), False),
+])
+def test_each_refused_destination_has_its_own_hint(code, details, hint, reads_devices):
+    api = DevicesApi(DEVICES)
+    error = refused(_refusal(code, **details), THINKPAD_TARGET, api)
+    assert (error.code, error.exit_code, error.message) == (code, 5, "The server says no.")
+    assert error.hint == hint
+    assert "\x1b" not in error.hint and (api.gets == 1) == reads_devices
+    if code in ("bad_target", "cannot_deliver"):
+        assert "folder" not in error.hint and "inbox" not in error.hint
+
+
+def test_other_errors_pass_through_refused():
+    error = CliError("not_found", "x", exit_code=2)
+    assert refused(error, THINKPAD_TARGET, DevicesApi(DEVICES)) is error
+    usage = CliError("bad_request", "x", exit_code=1)
+    assert refused(usage, THINKPAD_TARGET, DevicesApi(DEVICES)) is usage
+
+
+# --- fix round 1: a server older than deliveries (I1) ----------------------------------------------
+
+@pytest.fixture
+def m1_server(monkeypatch):
+    """Listener T reports version 0.2.0 in `/me`, as an M1 server does."""
+    monkeypatch.setattr("drop.server.app_tailnet.VERSION", "0.2.0")
+
+
+def _blob_present(mclient, data: bytes) -> bool:
+    import hashlib
+
+    sha = hashlib.sha256(data).hexdigest()
+    return mclient.post("/api/v1/blobs/check", json={"sha256": [sha]}).json()["present"] == [sha]
+
+
+def _too_old(r):
+    assert (r.code, r.out["error"]["code"]) == (5, "server_too_old"), r
+    assert "0.2.0" in r.out["error"]["message"] and "0.3.0" in r.out["error"]["message"]
+    assert "upgrade" in r.out["error"]["hint"].lower()
+
+
+def test_send_to_an_old_server_uploads_nothing(enrolled_cli, mclient, m1_server, tmp_path):
+    (tmp_path / "a.txt").write_bytes(b"old server")
+    _too_old(enrolled_cli("send", str(tmp_path / "a.txt"), "--to", "lark-dev", "--json"))
+    assert _items(mclient) == [] and not _blob_present(mclient, b"old server")
+    assert enrolled_cli("send", str(tmp_path / "a.txt"), "--json").code == 0  # no --to: as M1
+
+
+def test_text_to_an_old_server_posts_nothing(enrolled_cli, mclient, m1_server):
+    _too_old(enrolled_cli("text", "hi", "--to", "lark-dev", "--json"))
+    assert _items(mclient) == []
+
+
+def test_deliver_and_status_on_an_old_server_are_refused(enrolled_cli, mclient, m1_server):
+    assert mclient.post("/api/v1/items", json={"kind": "text", "text": "a"}).status_code == 201
+    _too_old(enrolled_cli("deliver", "latest", "--to", "lark-dev", "--json"))
+    _too_old(enrolled_cli("status", "latest", "--json"))
+    (item,) = _items(mclient)
+    assert item["deliveries"] == []
+
+
+@pytest.mark.parametrize("version", ["", "0.3", "x.y.z", None])
+def test_an_unreadable_server_version_counts_as_too_old(version):
+    with pytest.raises(CliError) as e:
+        dest.require_deliveries({"version": version})
+    assert (e.value.code, e.value.exit_code) == ("server_too_old", 5)
+    dest.require_deliveries({"version": "0.3.0"})
+    dest.require_deliveries({"version": "1.0.0"})
+
+
+@pytest.fixture
+def drops_deliveries(monkeypatch):
+    """`POST /api/v1/items` answers as if the server had ignored `deliver`."""
+    from drop.cli.api import ApiClient
+
+    post = ApiClient.post_json
+
+    def post_json(self, path, body):
+        answer = post(self, path, body)
+        if path == "/api/v1/items":
+            answer = {**answer, "deliveries": []}
+        return answer
+
+    monkeypatch.setattr(ApiClient, "post_json", post_json)
+
+
+def test_an_item_back_without_its_delivery_is_a_clear_refusal(enrolled_cli, drops_deliveries,
+                                                               tmp_path):
+    (tmp_path / "a.txt").write_text("a")
+    for argv in (["send", str(tmp_path / "a.txt")], ["text", "hi"]):
+        r = enrolled_cli(*argv, "--to", "lark-dev", "--json")
+        assert (r.code, r.out["error"]["code"]) == (5, "delivery_missing"), r
+        assert "drop deliver" in r.out["error"]["hint"]
+
+
+def test_the_two_agent_threads_refuse_to_share_a_test():
+    from types import SimpleNamespace
+
+    from agent_policy_helpers import claim_agent_thread
+
+    node = SimpleNamespace()
+    claim_agent_thread(node)
+    with pytest.raises(pytest.fail.Exception, match="one journal"):
+        claim_agent_thread(node)

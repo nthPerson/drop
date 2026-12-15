@@ -10,12 +10,16 @@ DOCTOR_HINT = "Run drop doctor."
 class CliError(Exception):
     """A failure to report as `{"ok": false, "error": {code, message, hint}}` and exit with."""
 
-    def __init__(self, code: str, message: str, *, exit_code: int, hint: str | None = None):
+    def __init__(self, code: str, message: str, *, exit_code: int, hint: str | None = None,
+                 details: dict | None = None):
         super().__init__(message)
         self.code = code
         self.message = message
         self.exit_code = exit_code
         self.hint = hint
+        # The server's extra fields on its error (such as `roots`), for a caller to word a hint
+        # from; never printed as they are.
+        self.details = details or {}
 
     def as_json(self) -> dict[str, str | None]:
         return {"code": self.code, "message": self.message, "hint": self.hint}
@@ -59,4 +63,6 @@ def error_from_response(status: int, body: object) -> CliError:
         if isinstance(error.get("message"), str) and error["message"]:
             message = error["message"]
     hint = {401: ENROLL_HINT}.get(status, DOCTOR_HINT if exit_code == EXIT_UNREACHABLE else None)
-    return CliError(code, message, exit_code=exit_code, hint=hint)
+    details = {k: v for k, v in error.items() if k not in ("code", "message")} \
+        if isinstance(error, dict) else None
+    return CliError(code, message, exit_code=exit_code, hint=hint, details=details)
