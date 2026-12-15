@@ -429,7 +429,7 @@ def test_end_open_tx_ends_pending_and_claimed_only(conn, events, dclient, machin
     assert dl.delivery_json(conn, f["id"])["status"] == "failed"
     with events.tx():
         assert dl.end_open_tx(conn, events, item_ids=[], status="expired", code="item_expired",
-                              message="x", now=T0) == 0
+                              message="x", now=T0, actor="sweeper") == 0
 
 
 def test_item_expiry_expires_open_deliveries(conn, events, blobs, dclient, machine):
@@ -513,3 +513,17 @@ def test_delivery_logs_carry_ids_and_counts_only(conn, events, dclient, machine,
     assert d["id"] in caplog.text  # the log does say what happened
     for leaked in ("receipts", "/h/Drop", "x.txt", "lark-dev", "secret words", "hello", claim):
         assert leaked not in caplog.text
+
+
+def test_complete_stores_utf8_and_refuses_what_cannot_be_stored(conn, events, dclient, machine):
+    d = _pending(conn, events, dclient, machine)
+    _, claim = dl.claim(conn, events, d["id"], machine.device["id"], T0)
+    with pytest.raises(UnicodeEncodeError):
+        dl.complete(conn, events, d["id"], machine.device["id"], claim,
+                    {"path": "/p", "placed": ["\ud800"], "renames": []}, T0)
+    assert dl.delivery_json(conn, d["id"])["status"] == "claimed"
+    assert not conn.in_transaction
+    result = {"path": "/p/メモ", "placed": ["メモ"], "renames": []}
+    dl.complete(conn, events, d["id"], machine.device["id"], claim, result, T0)
+    stored = conn.execute("SELECT result FROM deliveries WHERE id = ?", (d["id"],)).fetchone()[0]
+    assert stored == json.dumps(result, ensure_ascii=False) and "メ" in stored

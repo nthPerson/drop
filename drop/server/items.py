@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from drop.common.ids import is_id, new_id
 from drop.common.paths import PathError, has_unsafe_chars, validate_manifest
 from drop.common.timeutil import from_iso, now_utc, to_iso
+from drop.server import deliveries
 from drop.server.access import Identity
 from drop.server.blobs import BlobStore, normal_sha256
 from drop.server.config import Settings
@@ -35,9 +36,13 @@ _TEXT_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # all C0 but \t
 
 _ITEM_COLUMNS = (
     "i.id, i.kind, i.title, i.body_text, i.origin, i.total_bytes, i.file_count, i.created_at, "
-    "i.expires_at, i.pinned_at, d.id AS sender_id, d.name AS sender_name, d.kind AS sender_kind"
+    "i.expires_at, i.pinned_at, d.id AS sender_id, d.name AS sender_name, d.kind AS sender_kind,"
+    " t.id AS target_id, t.name AS target_name, t.kind AS target_kind"
 )
-_ITEM_FROM = "items i LEFT JOIN devices d ON d.id = i.sender_device_id"
+_ITEM_FROM = (
+    "items i LEFT JOIN devices d ON d.id = i.sender_device_id"
+    " LEFT JOIN devices t ON t.id = i.target_device_id"
+)
 # A `file` item whose file is an image (`kind=image` in the list filter).
 _IMAGE = (
     "(i.kind = 'file' AND EXISTS (SELECT 1 FROM item_entries e WHERE e.item_id = i.id"
@@ -217,9 +222,11 @@ def create_item(
     *,
     origin: str = "web",
 ) -> dict[str, Any]:
-    """Validate and store a new item. `origin` is the listener it came through."""
+    """Validate and store a new item. `origin` is the listener it came through. With a
+    `deliver` destination the item and its delivery are stored together, or neither is."""
     if origin not in _ORIGINS:
         raise ValueError(f"unknown item origin {origin!r}")
+    dest = deliveries.parse_destination(payload["deliver"]) if "deliver" in payload else None
     if identity.device_id is None:
         raise ApiError(428, "device_required", "Register this device before sending items.")
     kind = payload.get("kind")
@@ -286,7 +293,14 @@ def create_item(
             [(item_id, len(entries) + i, d) for i, d in enumerate(dirs)],
         )
         events.append("item.created", item_id=item_id, device_id=identity.device_id)
-    return get_item(conn, item_id)
+        if dest is not None:
+            # A refused destination raises here and rolls the item back with it.
+            deliveries.insert_tx(conn, events, item_id=item_id, dest=dest,
+                                 requested_by=identity.device_id, requested_via=origin,
+                                 now=created)
+            conn.execute("UPDATE items SET target_device_id = ? WHERE id = ?",
+                         (dest.target_id, item_id))
+    return get_item(conn, item_id, viewer=identity.device_id)
 
 
 def _entry_json(row: sqlite3.Row) -> dict[str, Any]:
@@ -320,16 +334,18 @@ def _entries_of(conn: sqlite3.Connection, item_ids: list[str]) -> dict[str, list
 
 
 def _item_json(row: sqlite3.Row) -> dict[str, Any]:
-    sender = None
+    sender = target = None
     if row["sender_id"] is not None:
         sender = {"id": row["sender_id"], "name": row["sender_name"], "kind": row["sender_kind"]}
+    if row["target_id"] is not None:
+        target = {"id": row["target_id"], "name": row["target_name"], "kind": row["target_kind"]}
     return {
         "id": row["id"],
         "kind": row["kind"],
         "title": row["title"],
         "text": row["body_text"],
         "sender": sender,
-        "target_device": None,
+        "target_device": target,
         "origin": row["origin"],
         "total_bytes": row["total_bytes"],
         "file_count": row["file_count"],
@@ -338,11 +354,38 @@ def _item_json(row: sqlite3.Row) -> dict[str, Any]:
         "pinned": row["pinned_at"] is not None,
         "entries": [],
         "deliveries": [],
+        "for_this_device": False,
+        "seen": False,
     }
 
 
-def get_item(conn: sqlite3.Connection, item_id: str) -> dict[str, Any]:
-    """The live item with all of its entries; 404 when missing or deleted."""
+def _add_receipts(
+    conn: sqlite3.Connection, items: list[dict[str, Any]], viewer: str | None
+) -> None:
+    """Fill each item's `deliveries`, and `for_this_device` and `seen` as `viewer` sees them:
+    the item has a delivery to the viewer that was not cancelled, and the viewer marked it seen."""
+    ids = [it["id"] for it in items]
+    found = deliveries.for_items(conn, ids)
+    seen: set[str] = set()
+    if viewer is not None:
+        for i in range(0, len(ids), _BATCH):
+            batch = ids[i : i + _BATCH]
+            marks = ",".join("?" * len(batch))
+            seen.update(r[0] for r in conn.execute(
+                f"SELECT item_id FROM item_seen WHERE device_id = ? AND item_id IN ({marks})",
+                (viewer, *batch),
+            ))
+    for it in items:
+        it["deliveries"] = found[it["id"]]
+        it["for_this_device"] = viewer is not None and any(
+            d["target"]["id"] == viewer and d["status"] != "cancelled" for d in it["deliveries"]
+        )
+        it["seen"] = it["for_this_device"] and it["id"] in seen
+
+
+def get_item(conn: sqlite3.Connection, item_id: str, *, viewer: str | None = None) -> dict[str, Any]:
+    """The live item with all of its entries and deliveries, as `viewer` (a device id) sees it;
+    404 when missing or deleted."""
     row = None
     if is_id(item_id):
         row = conn.execute(
@@ -353,6 +396,7 @@ def get_item(conn: sqlite3.Connection, item_id: str) -> dict[str, Any]:
         raise not_found()
     item = _item_json(row)
     item["entries"] = _entries_of(conn, [item_id])[item_id]
+    _add_receipts(conn, [item], viewer)
     return item
 
 
@@ -387,9 +431,11 @@ def list_items(
     before: str | None,
     limit: int,
     filters: ListFilters = ListFilters(),
+    *,
+    viewer: str | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
-    """Live items matching `filters`, newest first, older than `before`; the cursor for the
-    next page or None."""
+    """Live items matching `filters`, newest first, older than `before`, as `viewer` (a device
+    id) sees them; the cursor for the next page or None."""
     where, params = _where(before, filters)
     rows = conn.execute(
         f"SELECT {_ITEM_COLUMNS} FROM {_ITEM_FROM} WHERE {where} ORDER BY i.id DESC LIMIT ?",
@@ -416,6 +462,7 @@ def list_items(
         else:
             del it["entries"]
             it["entries_truncated"] = True
+    _add_receipts(conn, items, viewer)
     return items, (items[-1]["id"] if more else None)
 
 
@@ -424,6 +471,40 @@ def pinned_count(conn: sqlite3.Connection) -> int:
     return conn.execute(
         "SELECT COUNT(*) FROM items WHERE deleted_at IS NULL AND pinned_at IS NOT NULL"
     ).fetchone()[0]
+
+
+def unread_count(conn: sqlite3.Connection, viewer: str | None) -> int:
+    """How many live items are for `viewer` (a delivery to it that was not cancelled) and not yet
+    marked seen by it; 0 without a viewer."""
+    if viewer is None:
+        return 0
+    return conn.execute(
+        "SELECT COUNT(*) FROM items i WHERE i.deleted_at IS NULL"
+        " AND EXISTS (SELECT 1 FROM deliveries d WHERE d.item_id = i.id"
+        " AND d.target_device_id = ? AND d.status != 'cancelled')"
+        " AND NOT EXISTS (SELECT 1 FROM item_seen s WHERE s.item_id = i.id AND s.device_id = ?)",
+        (viewer, viewer),
+    ).fetchone()[0]
+
+
+def mark_seen(
+    conn: sqlite3.Connection, events: EventLog, item_id: str, viewer: str | None, now: datetime
+) -> str:
+    """`viewer` has seen the live item; returns when it first did. Only the first time is
+    recorded, and only it appends `item.seen`."""
+    if viewer is None:
+        raise ApiError(428, "device_required", "Register this device to mark items seen.")
+    with events.tx():
+        _live_row(conn, item_id)
+        added = conn.execute(
+            "INSERT OR IGNORE INTO item_seen (item_id, device_id, seen_at) VALUES (?, ?, ?)",
+            (item_id, viewer, to_iso(now)),
+        ).rowcount
+        if added:
+            events.append("item.seen", item_id=item_id, device_id=viewer)
+        return conn.execute(
+            "SELECT seen_at FROM item_seen WHERE item_id = ? AND device_id = ?", (item_id, viewer)
+        ).fetchone()[0]
 
 
 def _live_row(conn: sqlite3.Connection, item_id: str) -> sqlite3.Row:
@@ -463,7 +544,7 @@ def set_pinned(
                 (pinned_at, expires, item_id),
             )
             events.append("item.updated", item_id=item_id, device_id=device_id)
-    return get_item(conn, item_id)
+    return get_item(conn, item_id, viewer=device_id)
 
 
 def delete_item(
@@ -473,9 +554,12 @@ def delete_item(
     now: datetime,
     device_id: str | None = None,
 ) -> None:
-    """Soft-delete: sets `deleted_at`, so the item leaves the feed and `get_item`. `device_id` is
-    the acting device, recorded in the event."""
+    """Soft-delete: sets `deleted_at`, so the item leaves the feed and `get_item`, and cancels its
+    open deliveries. `device_id` is the acting device, recorded in the events."""
     with events.tx():
         _live_row(conn, item_id)
         conn.execute("UPDATE items SET deleted_at = ? WHERE id = ?", (to_iso(now), item_id))
         events.append("item.deleted", item_id=item_id, device_id=device_id)
+        deliveries.end_open_tx(conn, events, item_ids=[item_id], status="cancelled",
+                               code="item_deleted", message="The item was deleted.", now=now,
+                               actor=device_id or "")

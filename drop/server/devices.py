@@ -1,15 +1,23 @@
-"""Device registration for browsers and phones: `/api/v1/devices`."""
+"""Devices: registering browsers and phones, the device list with machines' presence, and
+revoking a machine (`/api/v1/devices`)."""
 
+import json
+import logging
 import sqlite3
+from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Body, Depends, Request, Response
 
 from drop.common.ids import is_id, new_id
 from drop.common.timeutil import now_utc, to_iso
-from drop.server import db
-from drop.server.access import require_owner
+from drop.server import db, deliveries
+from drop.server.access import Identity, require_owner
 from drop.server.errors import ApiError, not_found
+from drop.server.events import EventLog
+from drop.server.presence import Presence
+
+log = logging.getLogger(__name__)
 
 # Included into app_web's `api` router; carries `require_owner` itself so it is never open.
 router = APIRouter(dependencies=[Depends(require_owner)])
@@ -55,18 +63,96 @@ def create_device(body: JsonObject, conn: Conn) -> dict[str, str]:
     return {"id": device_id, "name": name, "kind": kind}
 
 
-def list_all(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    """Every live device, browsers, phones and machines alike, oldest first."""
+_AGENT_KEYS = ("version", "platform", "runs_as", "home", "roots")
+
+
+def _json_or(raw: str | None, default: Any) -> Any:
+    try:
+        return json.loads(raw) if raw is not None else default
+    except ValueError:
+        return default
+
+
+def _device_json(row: sqlite3.Row, presence: Presence) -> dict[str, Any]:
+    aliases = _json_or(row["aliases"], [])
+    state = _json_or(row["agent_state"], None)
+    machine = row["kind"] == "machine"
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "kind": row["kind"],
+        "platform": row["platform"],
+        "created_at": row["created_at"],
+        "last_seen_at": row["last_seen_at"],
+        "aliases": aliases if isinstance(aliases, list) else [],
+        "online": presence.online(row["id"]) if machine else None,
+        "agent": ({k: state.get(k) for k in _AGENT_KEYS}
+                  if machine and isinstance(state, dict) else None),
+    }
+
+
+def list_all(conn: sqlite3.Connection, presence: Presence) -> list[dict[str, Any]]:
+    """Every live device, browsers, phones and machines alike, oldest first (C7)."""
     rows = conn.execute(
-        "SELECT id, name, kind, platform, created_at, last_seen_at FROM devices "
-        "WHERE revoked_at IS NULL ORDER BY id"
+        "SELECT id, name, kind, platform, created_at, last_seen_at, aliases, agent_state"
+        " FROM devices WHERE revoked_at IS NULL ORDER BY id"
     ).fetchall()
-    return [dict(r) for r in rows]
+    return [_device_json(r, presence) for r in rows]
 
 
 @router.get("/devices")
-def list_devices(conn: Conn) -> dict[str, list[dict[str, Any]]]:
-    return {"devices": list_all(conn)}
+def list_devices(request: Request, conn: Conn) -> dict[str, list[dict[str, Any]]]:
+    return {"devices": list_all(conn, request.app.state.presence)}
+
+
+def revoke(
+    conn: sqlite3.Connection,
+    events: EventLog,
+    presence: Presence,
+    device_id: str,
+    now: datetime,
+    *,
+    actor: str | None,
+) -> None:
+    """Remove a machine: its token stops working, its open deliveries are cancelled (`revoked`),
+    `device.updated` is appended and every stream opened for it is closed. Its row stays, so
+    its items keep their sender's name. 404 for no live device; 409 `not_a_machine` for a
+    browser or a phone."""
+    with events.tx():
+        row = None
+        if is_id(device_id):
+            row = conn.execute(
+                "SELECT kind FROM devices WHERE id = ? AND revoked_at IS NULL", (device_id,)
+            ).fetchone()
+        if row is None:
+            raise not_found()
+        if row["kind"] != "machine":
+            raise ApiError(409, "not_a_machine", "Only a machine can be removed this way.")
+        deliveries.end_open_tx(
+            conn, events, target_id=device_id, status="cancelled", code="revoked",
+            message="The machine was removed.", now=now, actor=actor or "",
+        )
+        conn.execute(
+            "UPDATE devices SET revoked_at = ?, token_hash = NULL WHERE id = ?",
+            (to_iso(now), device_id),
+        )
+        # so every open tab refetches the device list, open deliveries or not
+        events.append("device.updated", device_id=device_id, actor=actor or "")
+    presence.kick(device_id)
+    log.info("machine revoked: id=%s", device_id)
+
+
+@router.delete("/devices/{device_id}", status_code=204)
+def revoke_device(
+    device_id: str,
+    request: Request,
+    identity: Annotated[Identity, Depends(require_owner)],
+    conn: Conn,
+) -> Response:
+    state = request.app.state
+    revoke(conn, EventLog(conn, state.broker), state.presence, device_id, now_utc(),
+           actor=identity.device_id)
+    return Response(status_code=204)
 
 
 @router.patch("/devices/{device_id}")

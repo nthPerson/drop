@@ -339,3 +339,54 @@ def test_tailnet_settings_from_env():
     assert (s.web_port, s.tailnet_port) == (9000, 9001)
     d = Settings.from_env({"DROP_ENV": "dev"})
     assert (d.tailnet_users, d.web_port, d.tailnet_port) == (frozenset(), 8760, 8761)
+
+
+def test_unknown_paths_on_t_answer_the_envelope(tclient, mclient):
+    for c in (tclient, mclient):
+        r = c.get("/api/v1/nothing-here")
+        assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
+    assert mclient.put("/client/", json={}).json()["error"]["code"] == "method_not_allowed"
+
+
+def test_404_and_405_on_t_are_not_stored(mclient):
+    r = mclient.get("/nothing-here")
+    assert r.json() == {"error": {"code": "not_found", "message": "There is nothing here."}}
+    assert r.headers["cache-control"] == "no-store"
+    r = mclient.put("/client/", json={})
+    assert r.status_code == 405 and r.headers["cache-control"] == "no-store"
+    assert "GET" in r.headers["allow"]
+    r = mclient.delete("/api/v1/me")
+    assert (r.status_code, r.json()["error"]["code"]) == (405, "method_not_allowed")
+    assert "no-store" in r.headers["cache-control"]
+
+
+def test_events_stream_over_t(mclient, monkeypatch):
+    from drop.server import events
+
+    monkeypatch.setattr(events, "MAX_STREAM_S", 0.05)
+    assert mclient.post("/api/v1/items", json={"kind": "text", "text": "x"}).status_code == 201
+    r = mclient.get("/api/v1/events?since=0")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
+    assert "event: item.created" in r.text
+
+
+def test_browser_refused_comes_before_client_too_old(tclient):
+    r = tclient.get("/api/v1/me", headers={"Origin": "https://drop.test", "Drop-Client-Version": "0.1.0"})
+    assert (r.status_code, r.json()["error"]["code"]) == (403, "browser_refused")
+
+
+def test_t_alone_has_a_presence_of_its_own(tailnet_settings, tmp_path):
+    from drop.server.presence import Presence
+
+    app = build_tailnet_app(tailnet_settings, broker=Broker(), blobs=BlobStore(tmp_path / "b"))
+    assert isinstance(app.state.presence, Presence)
+    shared = Presence()
+    app = build_tailnet_app(tailnet_settings, broker=Broker(), blobs=BlobStore(tmp_path / "b"),
+                            presence=shared)
+    assert app.state.presence is shared
+
+
+def test_require_device_still_comes_from_app_tailnet():
+    from drop.server import app_tailnet, device_auth
+
+    assert app_tailnet.require_device is device_auth.require_device

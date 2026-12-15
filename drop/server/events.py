@@ -170,6 +170,7 @@ async def sse_frames(
     max_s: float | None = None,
     *,
     accept: Callable[[dict[str, Any]], bool] | None = None,
+    stop: Callable[[], bool] | None = None,
     clock: Callable[[], float] | None = None,
 ) -> AsyncIterator[str]:
     """One frame per event after `since`, then a ping whenever `ping_s` passes with nothing new.
@@ -181,8 +182,10 @@ async def sse_frames(
     sent, later ones are left for the next stream. The caller may also stop early.
 
     `accept(event)` narrows the stream (an agent sees only its own deliveries): an event it
-    refuses is not sent, but the stream moves past it all the same. `clock` (seconds, monotonic)
-    replaces the event loop's clock, for tests.
+    refuses is not sent, but the stream moves past it all the same. `stop()` true ends the
+    stream at once; it is asked whenever the stream wakes, so whoever makes it true notifies the
+    broker (an agent's stream when its machine is revoked). `clock` (seconds, monotonic) replaces
+    the event loop's clock, for tests.
     """
     if clock is None:
         clock = asyncio.get_running_loop().time
@@ -193,6 +196,8 @@ async def sse_frames(
     while True:
         if log.broker is not None and log.broker.closed:
             return  # shutting down
+        if stop is not None and stop():
+            return
         if cut_off is None and clock() >= deadline:
             cut_off = await run_in_threadpool(log.last_seq)
         seen = log.broker.generation if log.broker is not None else None
