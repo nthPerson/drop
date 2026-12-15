@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, SignedOutError } from "../api/client";
-import { ApiError, type Item } from "../api/types";
+import { ApiError, type Delivery, type DeviceInfo, type Item } from "../api/types";
+import { deliverBody, deliverErrorText, type Target } from "../picker/target";
+import { ToPicker } from "../picker/ToPicker";
 import { CheckIcon, MoreIcon, TrashIcon } from "../ui/icons";
 import { showToast } from "../ui/Toast";
 import { downloadUrl, safeHttpUrl, singleFile, zipUrl } from "./itemInfo";
@@ -50,6 +52,10 @@ interface Props {
   /** A card's action row, or the preview's (first action main, Delete on every layout). */
   place: "card" | "preview";
   wide: boolean;
+  /** The live devices, for "Send to…"; `null` until the first answer. */
+  devices: DeviceInfo[] | null;
+  /** Called with the server's copy after the item was sent to a machine. */
+  onChanged?: (item: Item) => void;
   /** Opens the preview: the phone card's "More actions". */
   onOpen?: (id: string) => void;
   /** A card's "Show files" for a folder or several files. `shown` is left out when it opens the preview instead. */
@@ -65,7 +71,7 @@ interface Props {
  * The actions for an item (UI §5.2). Delete asks in place: the row becomes the question with
  * Cancel and Delete, and focus moves between the two rows so the keyboard keeps its place.
  */
-export function ActionRow({ item, place, wide, onOpen, files, trailing, onRemoved, onError }: Props) {
+export function ActionRow({ item, place, wide, devices, onChanged, onOpen, files, trailing, onRemoved, onError }: Props) {
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const questionId = useId();
@@ -166,6 +172,7 @@ export function ActionRow({ item, place, wide, onOpen, files, trailing, onRemove
   return (
     <div className="action-row" data-testid={preview ? "preview-actions" : "card-actions"}>
       {actions.map((render, i) => render(preview && i === 0 ? "primary-btn" : "text-btn"))}
+      <SendTo item={item} devices={devices} wide={wide} onChanged={onChanged} onError={onError} />
       {preview || wide ? (
         <button type="button" className="text-btn danger action-end" ref={deleteRef} onClick={() => ask(true)}>
           <TrashIcon />
@@ -178,5 +185,77 @@ export function ActionRow({ item, place, wide, onOpen, files, trailing, onRemove
       )}
       {trailing}
     </div>
+  );
+}
+
+interface SendToProps {
+  item: Item;
+  devices: DeviceInfo[] | null;
+  wide: boolean;
+  onChanged?: (item: Item) => void;
+  onError: (message: string | null) => void;
+}
+
+/**
+ * "Send to…" (UI §5.3): the picker titled "Send this item to", without the Feed row; a choice posts
+ * `POST /items/{id}/deliveries` and passes on the item the server returns. When the picker closes
+ * and focus went with it, focus comes back to the button.
+ */
+function SendTo({ item, devices, wide, onChanged, onError }: SendToProps) {
+  const [open, setOpen] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+
+  useEffect(() => {
+    if (open || !refocus.current) return;
+    refocus.current = false;
+    const active = document.activeElement;
+    if (active === null || active === document.body) buttonRef.current?.focus();
+  }, [open]);
+
+  const close = () => {
+    refocus.current = true;
+    setOpen(false);
+  };
+
+  const send = async (to: Target) => {
+    close();
+    onError(null);
+    try {
+      const sent = await api<{ delivery: Delivery; item: Item }>(`/items/${item.id}/deliveries`, {
+        method: "POST",
+        body: deliverBody(to),
+      });
+      onChanged?.(sent.item);
+    } catch (e) {
+      onError(deliverErrorText(e, to));
+    }
+  };
+
+  // The span holds the button and the popover, so a press on the button is not a press outside.
+  return (
+    <span className="send-to">
+      <button
+        type="button"
+        className="text-btn"
+        ref={buttonRef}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => (open ? close() : setOpen(true))}
+      >
+        Send to…
+      </button>
+      {open && (
+        <ToPicker
+          title="Send this item to"
+          includeFeed={false}
+          devices={devices}
+          value={null}
+          wide={wide}
+          onPick={(to) => void send(to)}
+          onClose={close}
+        />
+      )}
+    </span>
   );
 }

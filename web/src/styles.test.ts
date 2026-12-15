@@ -70,3 +70,23 @@ test("a presence dot keeps a --surface ring, so it never sits on a selected or h
   // UI §5.1: dots on --surface only; --offline on --selected is 2.99:1.
   expect(ruleFor(css, ".dot")).toContain("box-shadow: 0 0 0 3px var(--surface)");
 });
+
+test("the picker is --surface and its machine rows never take a fill, so their dots stay on --surface", () => {
+  // UI §5.1: presence dots on --surface only. The popover can open over a --sent card; the sheet
+  // is a .bottom-sheet. Hover and the current choice fill the chips, never the row with the dot.
+  expect(ruleFor(css, ".picker-popover")).toContain("background: var(--surface)");
+  expect(ruleFor(css, ".bottom-sheet")).toContain("background: var(--surface)");
+  expect(ruleFor(css, ".picker-row")).not.toContain("background");
+  expect(ruleFor(css, ".picker-machine")).not.toContain("background");
+  expect(css).not.toMatch(/\.picker-(row|machine)[^{]*(:hover|:focus|\[aria-)/);
+});
+
+test("picker chips: muted outline and text label; the current one primary with on-primary", () => {
+  const chip = ruleFor(css, ".choice");
+  expect(chip).toContain("border: 1px solid var(--muted)");
+  expect(chip).toContain("color: var(--text)");
+  expect(chip).toContain("min-height: var(--control-height)");
+  const current = ruleFor(css, '.choice[aria-current="true"]');
+  expect(current).toContain("background: var(--primary)");
+  expect(current).toContain("color: var(--on-primary)");
+});

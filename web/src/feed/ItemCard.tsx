@@ -1,6 +1,6 @@
 import { Fragment, useState, type ReactNode } from "react";
 import { api, SignedOutError } from "../api/client";
-import { ApiError, type Entry, type Item } from "../api/types";
+import { ApiError, type DeviceInfo, type Entry, type Item } from "../api/types";
 import { expiryLabel, splitName, timeLabel } from "../lib/format";
 import { ClockIcon, FileIcon, FilesIcon, FolderIcon, ImageIcon, LinkIcon, StarIcon } from "../ui/icons";
 import { FileTree } from "./FileTree";
@@ -12,11 +12,13 @@ const INLINE_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 
 interface Props {
   item: Item;
+  /** The live devices, for "Send to…"; `null` until the first answer. */
+  devices: DeviceInfo[] | null;
   /** Cards sent from this device are tinted `--sent`. */
   thisDeviceId: string;
   /** The desktop layout (900 px and wider). */
   wide: boolean;
-  /** Called with the server's copy after a pin or unpin. */
+  /** Called with the server's copy after a pin or unpin, or after it was sent to a machine. */
   onChanged?: (item: Item) => void;
   /** Called after the item was deleted. */
   onRemoved?: (id: string) => void;
@@ -48,7 +50,7 @@ function FileName({ name }: { name: string }) {
   );
 }
 
-export function ItemCard({ item, thisDeviceId, wide, onChanged, onRemoved, onOpen }: Props) {
+export function ItemCard({ item, devices, thisDeviceId, wide, onChanged, onRemoved, onOpen }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [filesShown, setFilesShown] = useState(false);
@@ -113,6 +115,8 @@ export function ItemCard({ item, thisDeviceId, wide, onChanged, onRemoved, onOpe
         item={item}
         place="card"
         wide={wide}
+        devices={devices}
+        onChanged={onChanged}
         onOpen={onOpen}
         files={files}
         trailing={wide ? undefined : <Expiry item={item} />}

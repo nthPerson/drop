@@ -1035,8 +1035,10 @@ a.text-btn:hover,
   }
 }
 
-/* Actions: secondary buttons in a row; Delete (desktop) or the expiry (phone) at the far end. */
+/* Actions: secondary buttons in a row; Delete (desktop) or the expiry (phone) at the far end. The
+   row places the "Send to…" popover. */
 .action-row {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1055,6 +1057,138 @@ a.text-btn:hover,
 
 .preview-body .action-row {
   margin-left: 0;
+}
+
+/* Groups "Send to…" with its popover (a press on either is not a press outside) without a box. */
+.send-to {
+  display: contents;
+}
+
+/* ---- The "To:" picker (UI §5.3): a popover on desktop, a bottom sheet on the phone ---- */
+
+/* Above the element it is rendered in; below when the scrolling list leaves no room above. Always
+   --surface, and its rows never take a fill: presence dots sit on --surface only. */
+.picker-popover {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(360px, 100%);
+  max-height: min(60vh, 440px);
+  padding: 12px 8px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.18);
+}
+
+.picker-below {
+  top: calc(100% + 6px);
+  bottom: auto;
+}
+
+.picker-title {
+  margin: 0;
+  padding: 0 10px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.picker-note {
+  margin: 0;
+  padding: 0 10px;
+}
+
+/* The Feed row: one choice for the whole row; it has no dot, so it may take the selected fill. */
+.picker-feed {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--control-height);
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.picker-feed .icon,
+.picker-machine .icon {
+  color: var(--primary);
+}
+
+.picker-feed:hover {
+  background: var(--selected);
+}
+
+.picker-feed[aria-current="true"] {
+  background: var(--selected);
+  box-shadow: inset 3px 0 0 var(--primary);
+  font-weight: 600;
+}
+
+/* A machine: its name line, then one chip per choice. */
+.picker-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 10px;
+}
+
+.picker-machine {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.picker-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-left: 30px;
+}
+
+/* Chips: an unselected one has a muted outline and a text label; the current one is primary. */
+.choice {
+  min-height: var(--control-height);
+  padding: 0 12px;
+  border: 1px solid var(--muted);
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.choice:hover {
+  background: var(--selected);
+}
+
+.choice[aria-current="true"] {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.choice[aria-current="true"]:hover {
+  background: var(--primary-hover);
 }
 
 /* Delete: a failed-coloured icon beside text-coloured words. */
@@ -1517,12 +1651,15 @@ audio.preview-media {
     color: GrayText;
   }
 
-  .nav-row[aria-current="page"] {
+  .nav-row[aria-current="page"],
+  .picker-feed[aria-current="true"],
+  .choice[aria-current="true"] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
 
   .bottom-sheet,
+  .picker-popover,
   .preview,
   .toast,
   .command-text {

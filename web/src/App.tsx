@@ -170,7 +170,14 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
         {/* The feed and the composer stay mounted in every view, hidden outside the feed, so uploads,
             a half-written message, the scroll position and the event stream survive a visit elsewhere. */}
         <div className="feed-view" hidden={view !== "feed"}>
-          <Feed onActivity={onActivity} sent={sent} thisDeviceId={me.device.id} wide={wide} onOpen={openItem} />
+          <Feed
+            onActivity={onActivity}
+            sent={sent}
+            devices={devices}
+            thisDeviceId={me.device.id}
+            wide={wide}
+            onOpen={openItem}
+          />
           <footer className="composer-slot">
             <Toast />
             <Composer limits={me.server} signedOut={signedOut} onSent={onSent} onFiles={showFeed} />
@@ -182,6 +189,7 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
               query="pinned=true"
               matches={isPinned}
               empty={PINNED_EMPTY}
+              devices={devices}
               thisDeviceId={me.device.id}
               wide={wide}
               onOpen={openItem}
@@ -217,7 +225,15 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
         )}
       </div>
       {previewId !== null && (
-        <Preview key={previewId} id={previewId} thisDeviceId={me.device.id} wide={wide} onClose={back} onRemoved={back} />
+        <Preview
+          key={previewId}
+          id={previewId}
+          devices={devices}
+          thisDeviceId={me.device.id}
+          wide={wide}
+          onClose={back}
+          onRemoved={back}
+        />
       )}
       {sheetOpen && (
         <MenuSheet

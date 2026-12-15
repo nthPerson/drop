@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { api, SignedOutError, waitForSignIn } from "../api/client";
 import { subscribe } from "../api/events";
-import { ApiError, type Item, type ItemPage } from "../api/types";
+import { ApiError, type DeviceInfo, type Item, type ItemPage } from "../api/types";
 import { dayKey, dayLabel } from "../lib/format";
 import { ItemCard } from "./ItemCard";
 
@@ -98,6 +98,8 @@ interface Props {
    * `item.created` event arrives; the event's copy then replaces it by id.
    */
   sent?: Item | null;
+  /** The live devices, for each card's "Send to…"; `null` until the first answer. */
+  devices: DeviceInfo[] | null;
   /** This browser's device: its cards are tinted as sent. */
   thisDeviceId: string;
   /** The desktop layout (900 px and wider). */
@@ -112,6 +114,7 @@ export function Feed({
   empty = EMPTY_FEED,
   onActivity,
   sent,
+  devices,
   thisDeviceId,
   wide,
   onOpen,
@@ -308,6 +311,7 @@ export function Feed({
               )}
               <ItemCard
                 item={item}
+                devices={devices}
                 thisDeviceId={thisDeviceId}
                 wide={wide}
                 onChanged={onChanged}

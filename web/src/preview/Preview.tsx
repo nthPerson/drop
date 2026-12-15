@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from "react";
 import { api, SignedOutError, waitForSignIn } from "../api/client";
-import { ApiError, type Item } from "../api/types";
+import { ApiError, type DeviceInfo, type Item } from "../api/types";
 import { FileTree } from "../feed/FileTree";
 import { ActionRow } from "../feed/ItemActions";
 import { Expiry } from "../feed/ItemCard";
@@ -9,6 +9,8 @@ import { BackIcon, CloseIcon, FileIcon } from "../ui/icons";
 
 interface Props {
   id: string;
+  /** The live devices, for "Send to…"; `null` until the first answer. */
+  devices: DeviceInfo[] | null;
   thisDeviceId: string;
   /** Desktop: a 480 px panel over a dimmed page. Phone: the whole screen, with a back arrow. */
   wide: boolean;
@@ -28,7 +30,7 @@ type State =
  * the item, so a folder of more than 50 entries is listed whole and an `#/item/<id>` address
  * opened directly works. Escape, the close button and the back arrow call `onClose`.
  */
-export function Preview({ id, thisDeviceId, wide, onClose, onRemoved }: Props) {
+export function Preview({ id, devices, thisDeviceId, wide, onClose, onRemoved }: Props) {
   const [state, setState] = useState<State>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -145,7 +147,15 @@ export function Preview({ id, thisDeviceId, wide, onClose, onRemoved }: Props) {
                   {error}
                 </p>
               )}
-              <ActionRow item={state.item} place="preview" wide={wide} onRemoved={removed} onError={setError} />
+              <ActionRow
+                item={state.item}
+                place="preview"
+                wide={wide}
+                devices={devices}
+                onChanged={(item) => setState({ status: "ready", item })}
+                onRemoved={removed}
+                onError={setError}
+              />
             </>
           )}
         </div>

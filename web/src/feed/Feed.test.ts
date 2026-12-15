@@ -166,6 +166,7 @@ describe("a feed with a query", () => {
         query: "pinned=true",
         matches: (i: Item) => i.pinned,
         empty: "Nothing is pinned.",
+        devices: null,
         thisDeviceId: "01JF0000000000000000000ME0",
         wide: true,
         onOpen: () => {},

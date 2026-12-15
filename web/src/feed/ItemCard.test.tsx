@@ -1,11 +1,13 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { controls } from "../test/controls";
-import type { Device, Item, ItemKind } from "../api/types";
-import { makeItem } from "../test/factories";
+import type { Device, DeviceInfo, Item, ItemKind } from "../api/types";
+import { makeDevice, makeItem } from "../test/factories";
 import { Toast } from "../ui/Toast";
 import { ItemCard } from "./ItemCard";
 
 const DAY_MS = 86_400_000;
+const THINKPAD = makeDevice({ id: "01JF0000000000000000THINKP", name: "thinkpad", online: true });
+const DEVICES: DeviceInfo[] = [THINKPAD];
 const me = "01JF0000000000000000000ME0";
 const dev = (id: string): Device => ({ id, name: id === me ? "mf-pc" : "iPhone – Safari", kind: "phone" });
 
@@ -56,7 +58,7 @@ function make(kind: ItemKind | "image"): Item {
 }
 
 const card = (item: Item, wide = true, over: Partial<Parameters<typeof ItemCard>[0]> = {}) => (
-  <ItemCard item={item} thisDeviceId={me} wide={wide} onOpen={vi.fn()} {...over} />
+  <ItemCard item={item} devices={DEVICES} thisDeviceId={me} wide={wide} onOpen={vi.fn()} {...over} />
 );
 const actionNames = () =>
   controls(screen.getByTestId("card-actions"))
@@ -78,24 +80,23 @@ test("javascript: links are not anchors", () => {
 });
 
 test("cards from this device are tinted sent, others received", () => {
-  const { container, rerender } = render(<ItemCard item={text({ sender: dev(me) })} thisDeviceId={me} wide onOpen={vi.fn()} />);
+  const { container, rerender } = render(<ItemCard item={text({ sender: dev(me) })} devices={null} thisDeviceId={me} wide onOpen={vi.fn()} />);
   expect(container.querySelector(".card-sent")).not.toBeNull();
-  rerender(<ItemCard item={text({ sender: dev("01JF0000000000000000000OTH") })} thisDeviceId={me} wide onOpen={vi.fn()} />);
+  rerender(<ItemCard item={text({ sender: dev("01JF0000000000000000000OTH") })} devices={null} thisDeviceId={me} wide onOpen={vi.fn()} />);
   expect(container.querySelector(".card-received")).not.toBeNull();
   expect(container.querySelector(".card-sent")).toBeNull();
 });
 
 test.each([
-  ["text", true, ["Copy", "Delete"]], ["link", true, ["Copy", "Open link", "Delete"]],
-  ["file", true, ["Download", "Delete"]], ["dir", true, ["Show files", "Download .zip", "Delete"]],
-  ["files", true, ["Show files", "Download .zip", "Delete"]], ["image", true, ["Download", "Delete"]],
-  ["text", false, ["Copy", "More actions"]], ["link", false, ["Copy", "More actions"]],
-  ["file", false, ["Save", "More actions"]], ["dir", false, ["Show files", "More actions"]],
+  ["text", true, ["Copy", "Send to…", "Delete"]], ["link", true, ["Copy", "Open link", "Send to…", "Delete"]],
+  ["file", true, ["Download", "Send to…", "Delete"]], ["dir", true, ["Show files", "Download .zip", "Send to…", "Delete"]],
+  ["files", true, ["Show files", "Download .zip", "Send to…", "Delete"]], ["image", true, ["Download", "Send to…", "Delete"]],
+  ["text", false, ["Copy", "Send to…", "More actions"]], ["link", false, ["Copy", "Send to…", "More actions"]],
+  ["file", false, ["Save", "Send to…", "More actions"]], ["dir", false, ["Show files", "Send to…", "More actions"]],
 ])("%s actions (wide=%s)", (kind, wide, names) => {
-  render(<ItemCard item={make(kind as Parameters<typeof make>[0])} thisDeviceId={me} wide={wide} onOpen={vi.fn()} />);
+  render(<ItemCard item={make(kind as Parameters<typeof make>[0])} devices={null} thisDeviceId={me} wide={wide} onOpen={vi.fn()} />);
   const actions = controls(screen.getByTestId("card-actions"));
   expect(actions.map((a) => a.getAttribute("aria-label") ?? a.textContent)).toEqual(names);
-  expect(screen.queryByText(/Send to/)).toBeNull();
 });
 
 test("the header shows the sender and the pin toggle; no emoji anywhere", () => {
@@ -173,7 +174,7 @@ test("Delete asks in place and never uses window.confirm", async () => {
   expect(screen.queryByTestId("card-actions")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(screen.queryByText("Delete this item for every device?")).toBeNull();
-  expect(actionNames()).toEqual(["Copy", "Delete"]);
+  expect(actionNames()).toEqual(["Copy", "Send to…", "Delete"]);
   expect(fetchMock).not.toHaveBeenCalled();
 
   fireEvent.click(screen.getByRole("button", { name: "Delete" }));
@@ -233,4 +234,64 @@ test("Copy shows a toast on the phone", async () => {
   });
   expect(within(screen.getByTestId("card-actions")).queryByText("Copied")).toBeNull();
   expect(screen.getByTestId("toast")).toHaveTextContent("Copied");
+});
+
+/** Answers `POST /items/<id>/deliveries` with `answer`, and records the request. */
+function serveDelivery(answer: Response) {
+  const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => answer);
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+const pick = (machine: string, choice: string) =>
+  fireEvent.click(within(screen.getByRole("group", { name: new RegExp(`^${machine}\\b`) })).getByRole("button", { name: choice }));
+
+test("Send to… opens the picker for an item, without the Feed row", () => {
+  render(card(text()));
+  const sendTo = screen.getByRole("button", { name: "Send to…" });
+  expect(sendTo).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(sendTo);
+  expect(sendTo).toHaveAttribute("aria-expanded", "true");
+  const dialog = screen.getByRole("dialog", { name: "Send this item to" });
+  expect(within(dialog).queryByRole("button", { name: "Feed" })).toBeNull();
+  expect(within(dialog).getByRole("group", { name: "thinkpad online" })).toBeVisible();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(sendTo).toHaveFocus();
+});
+
+test("picking thinkpad › downloads posts the destination and passes on the returned item", async () => {
+  const returned = text({ pinned: true });
+  const fetchMock = serveDelivery(new Response(JSON.stringify({ delivery: {}, item: returned }), { status: 201 }));
+  const onChanged = vi.fn();
+  render(card(text(), true, { onChanged }));
+  fireEvent.click(screen.getByRole("button", { name: "Send to…" }));
+  await act(async () => pick("thinkpad", "downloads"));
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+  expect(url).toBe("/api/v1/items/01JFAKEITEM0000000000000000/deliveries");
+  expect(init.method).toBe("POST");
+  expect(init.body).toBe(`{"to":"${THINKPAD.id}","mode":"folder","root":"downloads","sub":""}`);
+  expect(onChanged).toHaveBeenCalledWith(returned);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("button", { name: "Send to…" })).toHaveFocus();
+});
+
+test("on the phone Send to… is a bottom sheet", () => {
+  render(card(text(), false));
+  fireEvent.click(screen.getByRole("button", { name: "Send to…" }));
+  expect(screen.getByRole("dialog", { name: "Send this item to" })).toHaveClass("bottom-sheet");
+});
+
+test("a refused send says why in a sentence", async () => {
+  serveDelivery(
+    new Response(JSON.stringify({ error: { code: "bad_target", message: "Deliveries go to an enrolled machine.", machines: [] } }), {
+      status: 422,
+    }),
+  );
+  const onChanged = vi.fn();
+  render(card(text(), true, { onChanged }));
+  fireEvent.click(screen.getByRole("button", { name: "Send to…" }));
+  await act(async () => pick("thinkpad", "inbox"));
+  expect(screen.getByRole("alert")).toHaveTextContent("Couldn't send: thinkpad is no longer one of your machines.");
+  expect(onChanged).not.toHaveBeenCalled();
 });

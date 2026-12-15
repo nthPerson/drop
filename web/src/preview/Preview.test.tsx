@@ -1,11 +1,13 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { controls } from "../test/controls";
-import type { Entry, Item } from "../api/types";
-import { makeItem } from "../test/factories";
+import type { DeviceInfo, Entry, Item } from "../api/types";
+import { makeDevice, makeItem } from "../test/factories";
 import { Preview } from "./Preview";
 
 const ID = "01JFAKEITEM0000000000000000";
 const me = "01JF0000000000000000000ME0";
+const THINKPAD = makeDevice({ id: "01JF0000000000000000THINKP", name: "thinkpad" });
+const DEVICES: DeviceInfo[] = [THINKPAD];
 
 function item(over: Partial<Item>): Item {
   return makeItem({
@@ -28,13 +30,17 @@ function serve(body: Item | null) {
         : new Response(JSON.stringify({ error: { code: "not_found", message: "Not found." } }), { status: 404 });
     }
     if (url === `/api/v1/items/${ID}` && init?.method === "DELETE") return new Response(null, { status: 204 });
+    if (url === `/api/v1/items/${ID}/deliveries` && init?.method === "POST" && body) {
+      const sent = { ...body, pinned: true }; // the server's copy after the request
+      return new Response(JSON.stringify({ delivery: {}, item: sent }), { status: 201 });
+    }
     return new Response(null, { status: 404 });
   });
   vi.stubGlobal("fetch", fetchMock);
 }
 
 const open = (over: Partial<Parameters<typeof Preview>[0]> = {}) =>
-  render(<Preview id={ID} thisDeviceId={me} wide onClose={vi.fn()} onRemoved={vi.fn()} {...over} />);
+  render(<Preview id={ID} devices={DEVICES} thisDeviceId={me} wide onClose={vi.fn()} onRemoved={vi.fn()} {...over} />);
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -58,7 +64,7 @@ test("a PDF is download-only", async () => {
   expect(screen.queryByTestId("preview-media")).toBeNull();
   // The first action is the main one.
   const actions = controls(screen.getByTestId("preview-actions"));
-  expect(actions.map((a) => a.textContent)).toEqual(["Download", "Delete"]);
+  expect(actions.map((a) => a.textContent)).toEqual(["Download", "Send to…", "Delete"]);
   expect(actions[0]).toHaveClass("primary-btn");
   expect(actions[0]).toHaveAttribute("href", `/api/v1/items/${ID}/files/0?download=1`);
 });
@@ -68,14 +74,14 @@ test("text and links are shown in full with their actions", async () => {
   const { unmount } = open();
   expect(await screen.findByText(/line one\s+line two/)).toBeVisible();
   let actions = controls(screen.getByTestId("preview-actions"));
-  expect(actions.map((a) => a.textContent)).toEqual(["Copy", "Delete"]);
+  expect(actions.map((a) => a.textContent)).toEqual(["Copy", "Send to…", "Delete"]);
   unmount();
 
   serve(item({ kind: "link", text: "https://example.com/x" }));
   open();
   expect(await screen.findByRole("link", { name: "https://example.com/x" })).toHaveAttribute("href", "https://example.com/x");
   actions = controls(screen.getByTestId("preview-actions"));
-  expect(actions.map((a) => a.textContent)).toEqual(["Copy", "Open link", "Delete"]);
+  expect(actions.map((a) => a.textContent)).toEqual(["Copy", "Open link", "Send to…", "Delete"]);
 });
 
 test("a folder of 60 files lists all 60 with sizes", async () => {
@@ -94,7 +100,7 @@ test("a folder of 60 files lists all 60 with sizes", async () => {
   expect(screen.getByText("60 KB")).toBeVisible();
   expect(screen.getByText("1 KB")).toBeVisible();
   const actions = controls(screen.getByTestId("preview-actions"));
-  expect(actions.map((a) => a.textContent)).toEqual(["Download .zip", "Delete"]);
+  expect(actions.map((a) => a.textContent)).toEqual(["Download .zip", "Send to…", "Delete"]);
 });
 
 test("details and deliveries", async () => {
@@ -180,7 +186,7 @@ test.each(["javascript:alert(1)", "data:text/html,<script>alert(1)</script>"])(
     expect(screen.queryByRole("link", { name: url })).toBeNull();
     expect(document.querySelector('a[href^="javascript:"], a[href^="data:"]')).toBeNull();
     const actions = controls(screen.getByTestId("preview-actions"));
-    expect(actions.map((a) => a.textContent)).toEqual(["Copy", "Delete"]);
+    expect(actions.map((a) => a.textContent)).toEqual(["Copy", "Send to…", "Delete"]);
   },
 );
 
@@ -196,3 +202,33 @@ test.each([["drawing.svg", "image/svg+xml"], ["page.html", "text/html"]])(
     expect(download).toHaveAttribute("href", `/api/v1/items/${ID}/files/0?download=1`);
   },
 );
+
+test("Send to… in the preview posts the destination and shows the returned item", async () => {
+  serve(item({ kind: "text", text: "hello" }));
+  open();
+  fireEvent.click(await screen.findByRole("button", { name: "Send to…" }));
+  const picker = screen.getByRole("dialog", { name: "Send this item to" });
+  expect(within(picker).queryByRole("button", { name: "Feed" })).toBeNull();
+  expect(screen.queryByText("pinned")).toBeNull();
+  await act(async () => {
+    fireEvent.click(within(within(picker).getByRole("group", { name: /^thinkpad\b/ })).getByRole("button", { name: "inbox" }));
+  });
+  const post = fetchMock.mock.calls.find(([url]) => url === `/api/v1/items/${ID}/deliveries`) as [string, RequestInit];
+  expect(post[1].method).toBe("POST");
+  expect(post[1].body).toBe(`{"to":"${THINKPAD.id}","mode":"folder","root":"inbox","sub":""}`);
+  expect(screen.getByText("pinned")).toBeVisible();
+  expect(screen.queryByRole("dialog", { name: "Send this item to" })).toBeNull();
+});
+
+test("Escape with the picker open closes the picker and leaves the preview open", async () => {
+  serve(item({ kind: "text", text: "hello" }));
+  const onClose = vi.fn();
+  open({ onClose });
+  fireEvent.click(await screen.findByRole("button", { name: "Send to…" }));
+  expect(screen.getByRole("dialog", { name: "Send this item to" })).toBeVisible();
+  fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Send this item to" })).toBeNull();
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
