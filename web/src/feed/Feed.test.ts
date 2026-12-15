@@ -1,5 +1,20 @@
-import type { Item, ItemPage } from "../api/types";
-import { type FeedState, mergePage, refreshMerge, removeItem, upsert } from "./Feed";
+import { act, render, screen } from "@testing-library/react";
+import { createElement } from "react";
+import type { FeedEvent, Item, ItemPage } from "../api/types";
+import { applyFetched, Feed, type FeedState, mergePage, refreshMerge, removeItem, upsert } from "./Feed";
+
+/** The event stream, driven by hand: `open()` is a (re)connect, `emit()` an event. */
+const stream = vi.hoisted(() => ({
+  onEvent: null as ((e: FeedEvent) => void) | null,
+  onOpen: null as (() => void) | null,
+}));
+vi.mock("../api/events", () => ({
+  subscribe: (onEvent: (e: FeedEvent) => void, opts: { onOpen?: () => void } = {}) => {
+    stream.onEvent = onEvent;
+    stream.onOpen = opts.onOpen ?? null;
+    return () => {};
+  },
+}));
 
 function item(id: string, over: Partial<Item> = {}): Item {
   return {
@@ -116,4 +131,84 @@ test("upsert replaces, inserts in order, and skips items below the loaded window
 
 test("removeItem removes by id", () => {
   expect(ids(removeItem(state(["01", "02"], null), "01"))).toEqual(["02"]);
+});
+
+test("a re-fetched item that no longer matches leaves the view", () => {
+  const s = { items: [item("A", { pinned: true })], nextBefore: null, loaded: true };
+  expect(applyFetched(s, item("A", { pinned: false }), (i) => i.pinned).items).toEqual([]);
+  expect(applyFetched({ ...s, items: [] }, item("B", { pinned: true }), (i) => i.pinned).items.map((i) => i.id)).toEqual(["B"]);
+});
+
+test("a re-fetched item that still matches replaces its copy", () => {
+  const s = { items: [item("A", { pinned: true, text: "old" })], nextBefore: null, loaded: true };
+  expect(applyFetched(s, item("A", { pinned: true, text: "new" }), (i) => i.pinned).items[0].text).toBe("new");
+});
+
+describe("a feed with a query", () => {
+  const A = "01JF0000000000000000000AAA";
+  const B = "01JF0000000000000000000BBB";
+  const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+  let urls: string[];
+  let pinnedA = true;
+
+  beforeEach(() => {
+    urls = [];
+    pinnedA = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        if (url === `/api/v1/items/${A}`) return json(item(A, { pinned: pinnedA }));
+        if (url.includes("before=")) return json({ items: [item(A, { pinned: true })], next_before: null });
+        return json({ items: [item(B, { pinned: true })], next_before: B });
+      }),
+    );
+    // The older-page sentinel counts as on screen at once.
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(private cb: IntersectionObserverCallback) {}
+        observe() {
+          this.cb([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+        }
+        disconnect() {}
+      },
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const renderPinned = () =>
+    render(
+      createElement(Feed, {
+        query: "pinned=true",
+        matches: (i: Item) => i.pinned,
+        empty: "Nothing is pinned.",
+        thisDeviceId: "01JF0000000000000000000ME0",
+        wide: true,
+        onOpen: () => {},
+      }),
+    );
+
+  test("the query goes on every page request", async () => {
+    renderPinned();
+    expect(await screen.findByText(`item ${A}`)).toBeVisible();
+    expect(screen.getByText(`item ${B}`)).toBeVisible();
+    await act(async () => stream.onOpen?.());
+    expect(urls).toEqual([
+      "/api/v1/items?pinned=true&limit=50",
+      `/api/v1/items?pinned=true&before=${B}&limit=50`,
+      "/api/v1/items?pinned=true&limit=50",
+    ]);
+  });
+
+  test("an item unpinned elsewhere leaves; the empty state shows once none is left", async () => {
+    renderPinned();
+    expect(await screen.findByText(`item ${A}`)).toBeVisible();
+    pinnedA = false;
+    await act(async () => stream.onEvent?.({ seq: 1, type: "item.updated", item_id: A, at: "2026-12-14T10:43:00Z" }));
+    expect(screen.queryByText(`item ${A}`)).toBeNull();
+    expect(screen.getByText(`item ${B}`)).toBeVisible();
+    await act(async () => stream.onEvent?.({ seq: 2, type: "item.deleted", item_id: B, at: "2026-12-14T10:44:00Z" }));
+    expect(screen.getByText("Nothing is pinned.")).toBeVisible();
+  });
 });

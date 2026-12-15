@@ -50,7 +50,8 @@ export function describeUserAgent(ua: string, maxTouchPoints = 0): UaInfo {
 }
 
 interface Props {
-  children: (me: RegisteredMe) => ReactNode;
+  /** `setDevice` replaces this device's record, as after a rename in Settings. */
+  children: (me: RegisteredMe, setDevice: (device: Device) => void) => ReactNode;
 }
 
 /** Loads `/me`; asks for a device name first when this browser is not registered yet. */
@@ -79,6 +80,8 @@ export function DeviceGate({ children }: Props) {
     void load();
   }, [load]);
 
+  const setDevice = useCallback((device: Device) => setMe((m) => m && { ...m, device }), []);
+
   if (loadError) {
     return (
       <div className="gate">
@@ -91,9 +94,9 @@ export function DeviceGate({ children }: Props) {
   }
   if (!me) return <div className="gate muted">Loading…</div>;
   if (!me.device) {
-    return <NameDeviceSheet onRegistered={(device) => setMe({ ...me, device })} />;
+    return <NameDeviceSheet onRegistered={setDevice} />;
   }
-  return <>{children(me as RegisteredMe)}</>;
+  return <>{children(me as RegisteredMe, setDevice)}</>;
 }
 
 function NameDeviceSheet({ onRegistered }: { onRegistered: (device: Device) => void }) {

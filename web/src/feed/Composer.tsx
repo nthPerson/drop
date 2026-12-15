@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import { api, SignedOutError } from "../api/client";
 import { ApiError, type Item, type ServerLimits } from "../api/types";
 import { sendEntries } from "../api/uploader";
@@ -25,6 +26,8 @@ interface Props {
   signedOut: boolean;
   /** Called with the server's copy of every item sent from here. */
   onSent: (item: Item) => void;
+  /** Called when files arrive (picked, dropped anywhere on the window or pasted), before they are sent. */
+  onFiles?: () => void;
 }
 
 interface Pending {
@@ -74,7 +77,7 @@ function canPickFolder(): boolean {
   return typeof window.matchMedia !== "function" || !window.matchMedia("(pointer: coarse)").matches;
 }
 
-export function Composer({ limits, signedOut, onSent }: Props) {
+export function Composer({ limits, signedOut, onSent, onFiles }: Props) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -101,6 +104,7 @@ export function Composer({ limits, signedOut, onSent }: Props) {
     const { entries, skipped } = skipDefaults(picked);
     const groups = groupSelection(entries, emptyDirs, [...walkSkipped, ...skipped]);
     if (groups.length === 0) return;
+    onFiles?.();
     const refusals = groups.map((g) => refusal(g, limits));
     setError(refusals.find((r) => r !== null) ?? null);
     groups.forEach((group, i) => {
@@ -363,11 +367,14 @@ export function Composer({ limits, signedOut, onSent }: Props) {
         data-testid="photo-input"
         onChange={onPicked}
       />
-      {dragging && (
-        <div className="drop-overlay" aria-hidden="true">
-          <span>Drop to send</span>
-        </div>
-      )}
+      {/* On the body, so it shows over any view, including those that hide the composer. */}
+      {dragging &&
+        createPortal(
+          <div className="drop-overlay" aria-hidden="true">
+            <span>Drop to send</span>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

@@ -6,7 +6,7 @@ import { unzipSync } from "fflate";
 
 /**
  * Every test fails if a page in its browser context logs a Content-Security-Policy violation,
- * throws an uncaught exception, or gets a 5xx from `/api/`.
+ * throws an uncaught exception, gets a 5xx from `/api/`, or opens a dialog (`alert`, `confirm`).
  */
 const test = base.extend<{ problems: string[] }>({
   problems: [
@@ -22,6 +22,10 @@ const test = base.extend<{ problems: string[] }>({
         if (/Content[- ]Security[- ]Policy/i.test(msg.text())) problems.push(`CSP: ${msg.text()}`);
       });
       context.on("weberror", (err) => problems.push(`uncaught: ${err.error().message}`));
+      context.on("dialog", (d) => {
+        problems.push(`dialog: ${d.type()} ${d.message()}`);
+        void d.dismiss();
+      });
       context.on("response", (res) => {
         if (new URL(res.url()).pathname.startsWith("/api/") && res.status() >= 500) {
           problems.push(`${res.status()} from ${res.request().method()} ${res.url()}`);
@@ -60,6 +64,14 @@ async function nameDevice(page: Page, name: string) {
 }
 const composer = (page: Page) => page.getByPlaceholder("Type, paste or drop anything…");
 const card = (page: Page, text: string) => page.getByTestId("item-card").filter({ hasText: text });
+
+/** Delete asks in place: the card's Delete, then the Delete beside the question. */
+async function deleteCard(page: Page, text: string) {
+  const target = card(page, text);
+  await target.getByRole("button", { name: "Delete" }).click();
+  await expect(target.getByText("Delete this item for every device?")).toBeVisible();
+  await target.getByRole("button", { name: "Delete" }).click();
+}
 
 const apiPath = (r: Request) => new URL(r.url()).pathname;
 /** `GET /api/v1/items?limit=…`: the newest page (first load or the catch-up refresh), not an older one. */
@@ -126,8 +138,7 @@ test("post text, upload a file and a folder, pin, delete", async ({ page }) => {
   await card(page, "hello from e2e").getByRole("button", { name: "Pin" }).click();
   await expect(card(page, "hello from e2e").getByText(/expires/)).toHaveCount(0);
 
-  page.once("dialog", d => d.accept());
-  await card(page, "pixel.png").getByRole("button", { name: "Delete" }).click();
+  await deleteCard(page, "pixel.png");
   await expect(card(page, "pixel.png")).toHaveCount(0);
 });
 
@@ -192,8 +203,7 @@ test("a folder's zip download holds exactly its files and its empty sub-folder",
   expect((await dl).suggestedFilename()).toBe("proj.zip");
   expect(await zipTree(await dl)).toEqual(files);
 
-  page.once("dialog", (d) => d.accept());
-  await card(page, "proj").getByRole("button", { name: "Delete" }).click();
+  await deleteCard(page, "proj");
   await expect(card(page, "proj")).toHaveCount(0);
 
   // A dropped folder carries its empty sub-folder too.
@@ -219,11 +229,6 @@ test("loose files picked together are one item, a folder picked next is another"
 });
 
 test("a URL becomes a safe link card; markup is shown as text and never runs", async ({ page, context }) => {
-  const dialogs: string[] = [];
-  page.on("dialog", (d) => {
-    dialogs.push(d.message());
-    void d.dismiss();
-  });
   // The link target is answered here; the test never leaves the machine.
   const url = "https://example.com/drop-e2e?q=1";
   await context.route("https://example.com/**", (route) =>
@@ -233,7 +238,9 @@ test("a URL becomes a safe link card; markup is shown as text and never runs", a
 
   await composer(page).fill(url);
   await page.keyboard.press("Enter");
-  const link = card(page, url).getByRole("link", { name: url });
+  // The URL is the card's name, which opens the preview; the site opens only through "Open link".
+  await expect(card(page, url).getByRole("button", { name: url })).toBeVisible();
+  const link = card(page, url).getByRole("link", { name: "Open link" });
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute("href", url);
   await expect(link).toHaveAttribute("target", "_blank");
@@ -252,7 +259,7 @@ test("a URL becomes a safe link card; markup is shown as text and never runs", a
   await expect(card(page, markup).getByText(markup, { exact: true })).toBeVisible();
   await expect(card(page, markup).locator("img")).toHaveCount(0);
   await expect(page.locator('img[src="x"]')).toHaveCount(0);
-  expect(dialogs).toEqual([]);
+  // An alert from the markup would fail the test through the fixture.
 });
 
 test("an uploaded PNG is previewed in its card", async ({ page }) => {
@@ -274,10 +281,9 @@ test("deleting in one tab removes the item from another open tab", async ({ page
   const { tab: other, requests } = await openLiveTab(context);
   await expect(card(other, "delete me everywhere")).toBeVisible();
 
-  page.once("dialog", (d) => d.accept());
   const deleted = page.waitForResponse((r) => r.request().method() === "DELETE");
   const seenBeforeDelete = requests.length;
-  await card(page, "delete me everywhere").getByRole("button", { name: "Delete" }).click();
+  await deleteCard(page, "delete me everywhere");
   expect((await deleted).status()).toBe(204);
   await expect(card(page, "delete me everywhere")).toHaveCount(0);
   await expect(card(other, "delete me everywhere")).toHaveCount(0, { timeout: 5000 });
@@ -350,8 +356,7 @@ test("a folder's node_modules and .DS_Store are left out of the item and its zip
 
       await notice.getByRole("button", { name: "Dismiss" }).click();
       await expect(notice).toHaveCount(0);
-      page.once("dialog", (d) => d.accept());
-      await card(page, "skipping").getByRole("button", { name: "Delete" }).click();
+      await deleteCard(page, "skipping");
       await expect(card(page, "skipping")).toHaveCount(0);
     }
   } finally {

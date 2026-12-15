@@ -13,5 +13,7 @@ export default defineConfig({
     globals: true,
     setupFiles: ["./src/test-setup.ts"],
     include: ["src/**/*.test.{ts,tsx}"],
+    // Vitest blanks CSS by default; styles.test.ts reads the stylesheet itself (`?raw`).
+    css: { include: [/styles\.css/] },
   },
 });

@@ -70,7 +70,27 @@ export function removeItem(state: FeedState, id: string): FeedState {
   return { ...state, items: state.items.filter((x) => x.id !== id) };
 }
 
+/**
+ * Takes a fresh copy of one item into a filtered view: it stays (or joins) while it matches the
+ * view's filter and leaves once it does not, as an item unpinned in the Pinned view.
+ */
+export function applyFetched(state: FeedState, item: Item, matches: (i: Item) => boolean): FeedState {
+  return matches(item) ? upsert(state, item) : removeItem(state, item.id);
+}
+
+const everything = () => true;
+const EMPTY_FEED = "Nothing here yet. Anything you send from any device shows up here.";
+
 interface Props {
+  /**
+   * A filter for every `/items` request (first page, older pages, refresh), such as `pinned=true`.
+   * The feed is paginated, so a filtered view asks the server rather than filtering loaded pages.
+   */
+  query?: string;
+  /** Whether a fresh copy of an item belongs in this view; the server's `query` filter, on one item. */
+  matches?: (item: Item) => boolean;
+  /** What an empty view says. */
+  empty?: string;
   /** Called on every live event, so the shell can refresh storage figures. */
   onActivity?: () => void;
   /**
@@ -78,9 +98,24 @@ interface Props {
    * `item.created` event arrives; the event's copy then replaces it by id.
    */
   sent?: Item | null;
+  /** This browser's device: its cards are tinted as sent. */
+  thisDeviceId: string;
+  /** The desktop layout (900 px and wider). */
+  wide: boolean;
+  /** Opens an item's preview. */
+  onOpen: (id: string) => void;
 }
 
-export function Feed({ onActivity, sent }: Props) {
+export function Feed({
+  query = "",
+  matches = everything,
+  empty = EMPTY_FEED,
+  onActivity,
+  sent,
+  thisDeviceId,
+  wide,
+  onOpen,
+}: Props) {
   const [state, setState] = useState<FeedState>({ items: [], nextBefore: null, loaded: false });
   const [loadError, setLoadError] = useState<string | null>(null);
   const [olderStatus, setOlderStatus] = useState<"idle" | "loading" | "error">("idle");
@@ -91,12 +126,19 @@ export function Feed({ onActivity, sent }: Props) {
   const stickToBottom = useRef(true);
   const prependAnchor = useRef<{ height: number; top: number } | null>(null);
   const notifyActivity = useEffectEvent(() => onActivity?.());
+  // The latest filter, read when a fresh copy of an item arrives (not a dependency of the stream).
+  const matchesRef = useRef(matches);
+  useLayoutEffect(() => {
+    matchesRef.current = matches;
+  }, [matches]);
+  /** `/items?<query>&`: the start of every page request. */
+  const list = `/items?${query ? `${query}&` : ""}`;
 
   const loadFirstPage = useCallback(async () => {
     setLoadError(null);
     for (;;) {
       try {
-        const page = await api<ItemPage>(`/items?limit=${PAGE_SIZE}`);
+        const page = await api<ItemPage>(`${list}limit=${PAGE_SIZE}`);
         setState((s) => refreshMerge(s, page));
         return;
       } catch (e) {
@@ -108,12 +150,12 @@ export function Feed({ onActivity, sent }: Props) {
         return;
       }
     }
-  }, []);
+  }, [list]);
 
   const loadOlder = useCallback(async (before: string) => {
     setOlderStatus("loading");
     try {
-      const page = await api<ItemPage>(`/items?before=${encodeURIComponent(before)}&limit=${PAGE_SIZE}`);
+      const page = await api<ItemPage>(`${list}before=${encodeURIComponent(before)}&limit=${PAGE_SIZE}`);
       const el = scrollRef.current;
       if (el) prependAnchor.current = { height: el.scrollHeight, top: el.scrollTop };
       setState((s) => mergePage(s, page));
@@ -121,23 +163,24 @@ export function Feed({ onActivity, sent }: Props) {
     } catch {
       setOlderStatus("error");
     }
-  }, []);
+  }, [list]);
 
   // On every stream (re)open: catch up on whatever happened while no resume point existed.
   const refreshNewest = useCallback(async () => {
     try {
-      const page = await api<ItemPage>(`/items?limit=${PAGE_SIZE}`);
+      const page = await api<ItemPage>(`${list}limit=${PAGE_SIZE}`);
       setState((s) => refreshMerge(s, page));
       setLoadError(null);
     } catch {
       // Signed out: the banner shows, and the stream reopens after sign-in. Offline: same on reconnect.
     }
-  }, []);
+  }, [list]);
 
   const refetch = useCallback(async (id: string) => {
     try {
       const item = await api<Item>(`/items/${id}`);
-      setState((s) => upsert(s, item));
+      const belongs = matchesRef.current;
+      setState((s) => applyFetched(s, item, belongs));
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) setState((s) => removeItem(s, id));
     }
@@ -217,7 +260,10 @@ export function Feed({ onActivity, sent }: Props) {
     if (el) stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_THRESHOLD_PX;
   };
 
-  const onChanged = useCallback((item: Item) => setState((s) => upsert(s, item)), []);
+  const onChanged = useCallback((item: Item) => {
+    const belongs = matchesRef.current;
+    setState((s) => applyFetched(s, item, belongs));
+  }, []);
   const onRemoved = useCallback((id: string) => setState((s) => removeItem(s, id)), []);
 
   const now = new Date();
@@ -247,7 +293,7 @@ export function Feed({ onActivity, sent }: Props) {
         )}
         {!loadError && !loaded && <p className="feed-empty muted">Loading…</p>}
         {loaded && state.items.length === 0 && (
-          <p className="feed-empty muted">Nothing here yet. Anything you send from any device shows up here.</p>
+          <p className="feed-empty muted">{empty}</p>
         )}
         {state.items.map((item) => {
           const day = dayKey(item.created_at);
@@ -260,7 +306,14 @@ export function Feed({ onActivity, sent }: Props) {
                   <span>{dayLabel(item.created_at, now)}</span>
                 </div>
               )}
-              <ItemCard item={item} onChanged={onChanged} onRemoved={onRemoved} />
+              <ItemCard
+                item={item}
+                thisDeviceId={thisDeviceId}
+                wide={wide}
+                onChanged={onChanged}
+                onRemoved={onRemoved}
+                onOpen={onOpen}
+              />
             </Fragment>
           );
         })}

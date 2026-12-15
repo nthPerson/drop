@@ -1,10 +1,20 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, onSignedOut, waitForSignIn } from "./api/client";
 import type { Device, Item, Me } from "./api/types";
 import { DeviceGate, type RegisteredMe } from "./device/DeviceGate";
 import { Composer } from "./feed/Composer";
 import { Feed } from "./feed/Feed";
-import { formatBytes } from "./lib/format";
+import { useRoute } from "./lib/route";
+import { useWide } from "./lib/useWide";
+import { Preview } from "./preview/Preview";
+import { Settings } from "./settings/Settings";
+import { MenuSheet } from "./shell/MenuSheet";
+import { PhoneBar } from "./shell/PhoneBar";
+import { Sidebar, VIEW_TITLES, type ShellView } from "./shell/Sidebar";
+import { Toast } from "./ui/Toast";
+
+const isPinned = (item: Item) => item.pinned;
+const PINNED_EMPTY = "Nothing is pinned. Pin an item to keep it past 30 days.";
 
 export function App() {
   const [signedOut, setSignedOut] = useState(false);
@@ -25,7 +35,7 @@ export function App() {
   return (
     <div className="app">
       {signedOut && <SignedOutBanner />}
-      <DeviceGate>{(me) => <Shell me={me} signedOut={signedOut} />}</DeviceGate>
+      <DeviceGate>{(me, setDevice) => <Shell me={me} signedOut={signedOut} setDevice={setDevice} />}</DeviceGate>
     </div>
   );
 }
@@ -42,9 +52,15 @@ function SignedOutBanner() {
   );
 }
 
-function Shell({ me, signedOut }: { me: RegisteredMe; signedOut: boolean }) {
+function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: boolean; setDevice: (d: Device) => void }) {
+  const wide = useWide();
+  const { route, base, back, navigate } = useRoute();
   const [activity, setActivity] = useState(0);
   const [sent, setSent] = useState<Item | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLButtonElement>(null);
+  const { devices, server, pinned } = useDevicesAndFigures(me, activity);
+
   const onActivity = useCallback(() => setActivity((n) => n + 1), []);
   const onSent = useCallback(
     (item: Item) => {
@@ -53,28 +69,94 @@ function Shell({ me, signedOut }: { me: RegisteredMe; signedOut: boolean }) {
     },
     [onActivity],
   );
+  const onRenamed = useCallback(
+    (device: Device) => {
+      setDevice(device);
+      onActivity(); // the device list shows the new name too
+    },
+    [setDevice, onActivity],
+  );
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
+  const openItem = useCallback((id: string) => navigate({ view: "item", id }), [navigate]);
+  // Files dropped or pasted in any other view are sent from the feed, which is shown so their cards are seen.
+  const onFeed = route.view === "feed";
+  const showFeed = useCallback(() => {
+    if (!onFeed) navigate({ view: "feed" });
+  }, [onFeed, navigate]);
+
+  // An item address keeps the list it was opened from mounted (and scrolled) under the preview.
+  const previewId = route.view === "item" ? route.id : null;
+  const view: ShellView = route.view === "item" ? base.view : route.view;
+  const current = { ...me, server };
+  // The sheet belongs to the phone layout; widening the window takes it (and the inert shell) away.
+  const sheetOpen = menuOpen && !wide;
 
   return (
-    <div className="shell">
-      <header className="topbar">
-        <span className="brand">Drop</span>
-        <span className="this-device">
-          this device: <strong>{me.device.name}</strong>
-        </span>
-      </header>
-      <Rail me={me} refreshKey={activity} />
-      <Feed onActivity={onActivity} sent={sent} />
-      <footer className="composer-slot">
-        <Composer limits={me.server} signedOut={signedOut} onSent={onSent} />
-      </footer>
-    </div>
+    <>
+      <div className={wide ? "shell shell-wide" : "shell"} inert={sheetOpen || previewId !== null || undefined}>
+        {wide ? (
+          <>
+            <Sidebar me={me} view={view} devices={devices} server={server} pinned={pinned} />
+            <header className="topbar titlebar">
+              <h1 className="view-title">{VIEW_TITLES[view]}</h1>
+            </header>
+          </>
+        ) : (
+          <PhoneBar me={me} view={view} onBack={back} onMenu={() => setMenuOpen(true)} menuRef={menuRef} />
+        )}
+        {/* The feed and the composer stay mounted in every view, hidden outside the feed, so uploads,
+            a half-written message, the scroll position and the event stream survive a visit elsewhere. */}
+        <div className="feed-view" hidden={view !== "feed"}>
+          <Feed onActivity={onActivity} sent={sent} thisDeviceId={me.device.id} wide={wide} onOpen={openItem} />
+          <footer className="composer-slot">
+            <Toast />
+            <Composer limits={me.server} signedOut={signedOut} onSent={onSent} onFiles={showFeed} />
+          </footer>
+        </div>
+        {view === "pinned" && (
+          <>
+            <Feed
+              query="pinned=true"
+              matches={isPinned}
+              empty={PINNED_EMPTY}
+              thisDeviceId={me.device.id}
+              wide={wide}
+              onOpen={openItem}
+            />
+            {/* No composer here; the phone's Copy feedback still needs its toast. */}
+            <div className="toast-anchor">
+              <Toast />
+            </div>
+          </>
+        )}
+        {view === "settings" && <Settings me={current} onRenamed={onRenamed} />}
+      </div>
+      {previewId !== null && (
+        <Preview key={previewId} id={previewId} thisDeviceId={me.device.id} wide={wide} onClose={back} onRemoved={back} />
+      )}
+      {sheetOpen && (
+        <MenuSheet
+          me={me}
+          view={view}
+          devices={devices}
+          server={server}
+          pinned={pinned}
+          onClose={closeMenu}
+          returnFocus={menuRef}
+        />
+      )}
+    </>
   );
 }
 
-/** Devices and storage; shown as a left rail on wide screens only. */
-function Rail({ me, refreshKey }: { me: RegisteredMe; refreshKey: number }) {
+/**
+ * The device list and `/me`'s figures (storage, the pinned count), fetched again after any
+ * activity in the feed: every live event, a pin or unpin elsewhere included.
+ */
+function useDevicesAndFigures(me: RegisteredMe, refreshKey: number) {
   const [devices, setDevices] = useState<Device[] | null>(null);
   const [server, setServer] = useState(me.server);
+  const [pinned, setPinned] = useState(me.counts.pinned);
 
   useEffect(() => {
     let live = true;
@@ -83,6 +165,7 @@ function Rail({ me, refreshKey }: { me: RegisteredMe; refreshKey: number }) {
         if (!live) return;
         setDevices(list.devices);
         setServer(fresh.server);
+        setPinned(fresh.counts.pinned);
       })
       .catch(() => {
         // Keep the last figures; the feed and the banner report connection problems.
@@ -92,30 +175,5 @@ function Rail({ me, refreshKey }: { me: RegisteredMe; refreshKey: number }) {
     };
   }, [refreshKey]);
 
-  return (
-    <aside className="rail" aria-label="Devices and storage">
-      <section>
-        <h2 className="rail-title">Devices</h2>
-        {devices === null ? (
-          <p className="muted">Loading…</p>
-        ) : (
-          <ul className="device-list">
-            {devices.map((d) => (
-              <li key={d.id} className={d.id === me.device.id ? "device current" : "device"}>
-                <span className="device-name">{d.name}</span>
-                <span className="device-kind">{d.id === me.device.id ? "this device" : d.kind}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-      <section>
-        <h2 className="rail-title">Storage</h2>
-        <meter className="storage-meter" min={0} max={server.quota_bytes} value={server.used_bytes} />
-        <p className="muted storage-text">
-          {formatBytes(server.used_bytes)} of {formatBytes(server.quota_bytes)} used
-        </p>
-      </section>
-    </aside>
-  );
+  return { devices, server, pinned };
 }
