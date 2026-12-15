@@ -6,6 +6,7 @@ import shlex
 from pathlib import Path
 
 from drop.cli.main import build_parser
+from drop.server.mcp_registry import TOOLS
 
 SKILL = Path(__file__).parents[1] / "skills" / "drop" / "SKILL.md"
 CLI_SOURCES = [*(Path(__file__).parents[1] / "drop" / "cli").glob("*.py"),
@@ -62,8 +63,24 @@ def test_every_code_and_field_named_is_one_the_cli_uses():
     named = set(re.findall(r"`([a-z]+(?:_[a-z]+)+|internal|usage)`", text))
     assert {"not_enrolled", "internal", "nothing_to_send", "file_changed"} <= named
     source = "\n".join(p.read_text(encoding="utf-8") for p in CLI_SOURCES)
+    tools = {t.name for t in TOOLS}
     for code in named:
+        if re.fullmatch(r"drop_[a-z]+", code):  # a connector tool, not a CLI code
+            assert code in tools, code
+            continue
         assert f'"{code}"' in source, code
+
+
+def test_the_skill_names_every_connector_tool():
+    text = SKILL.read_text(encoding="utf-8")
+    assert len(TOOLS) == 7
+    for tool in TOOLS:
+        assert f"`{tool.name}`" in text, tool.name
+
+
+def test_a_delivery_never_carries_git_or_hg():
+    text = SKILL.read_text(encoding="utf-8")
+    assert _said(text, "`.git` or `.hg`", "drop get")
 
 
 def _fenced_blocks(text: str) -> list[str]:
