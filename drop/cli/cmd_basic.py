@@ -377,7 +377,7 @@ class _Doctor:
             detail += f"; WSL up since {_clock_time(booted, now)}"
         problems = status.get("problems")  # its sentences name paths: shown, never logged
         if isinstance(problems, list) and problems and all(isinstance(p, str) for p in problems):
-            detail += "; it reports: " + " ".join(problems)
+            detail += "; it reports: " + _bounded(problems)
         return detail
 
     def presence(self) -> str:
@@ -396,6 +396,19 @@ class _Doctor:
         raise CliError("machine_offline", "The server does not see this machine online: no agent "
                        "of it is connected.", exit_code=EXIT_REFUSED,
                        hint="See the agent check above.")
+
+
+MAX_PROBLEMS = 10
+MAX_PROBLEM_CHARS = 300
+
+
+def _bounded(sentences: list[str]) -> str:
+    """At most `MAX_PROBLEMS` sentences, each cut to `MAX_PROBLEM_CHARS`: the status file is
+    read as found, and a damaged one must not flood the terminal."""
+    shown = [s if len(s) <= MAX_PROBLEM_CHARS else s[:MAX_PROBLEM_CHARS - 1] + "…"
+             for s in sentences[:MAX_PROBLEMS]]
+    rest = len(sentences) - len(shown)
+    return " ".join(shown) + (f" … and {rest} more." if rest else "")
 
 
 def _agent_not_running(message: str) -> CliError:

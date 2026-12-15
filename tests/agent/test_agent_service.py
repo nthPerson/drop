@@ -192,7 +192,8 @@ def test_systemd_status_reads_state_and_lingering(tmp_path):
         calls.append(argv)
         return ok(next(v for k, v in answers.items() if k in argv))
 
-    report = SystemdUserService(run=run, unit_dir=tmp_path, environ={"USER": "o"}).status()
+    report = SystemdUserService(run=run, unit_dir=tmp_path, environ={"USER": "o"},
+                                uid=lambda: 1000).status()
     assert report["service"] == "systemd" and report["active"] and report["enabled"]
     assert "Lingering is off: the agent stops when you log out." in report["detail"]
     assert calls[:2] == [["systemctl", "--user", "is-active", "drop-agent.service"],
@@ -200,7 +201,8 @@ def test_systemd_status_reads_state_and_lingering(tmp_path):
     assert calls[2][:2] == ["loginctl", "show-user"] and calls[2][-3:] == ["-p", "Linger",
                                                                            "--value"]
     answers["show-user"] = "yes\n"
-    assert "Lingering" not in SystemdUserService(run=run, unit_dir=tmp_path).status()["detail"]
+    assert "Lingering" not in SystemdUserService(run=run, unit_dir=tmp_path,
+                                                 uid=lambda: 1000).status()["detail"]
 
 
 def test_systemd_uninstall_stops_disables_and_removes_the_unit(tmp_path):
@@ -339,7 +341,8 @@ def systemd_calls(monkeypatch, tmp_path):
 
     def fake_service_for(platform=sys.platform, *, environ, config_dir):
         calls.append({"environ": dict(environ)})
-        return SystemdUserService(run=run, unit_dir=tmp_path / "units", environ=environ)
+        return SystemdUserService(run=run, unit_dir=tmp_path / "units", environ=environ,
+                                  uid=lambda: 1000)
 
     monkeypatch.setattr(service, "service_for", fake_service_for)
     return calls
@@ -716,7 +719,7 @@ def test_stop_terminates_only_a_process_proven_to_be_the_agent(tmp_path, fields)
         assert asked == []
 
 
-@pytest.mark.parametrize("runs_as", ["foreground", "systemd", None])
+@pytest.mark.parametrize("runs_as", ["foreground"])
 @pytest.mark.parametrize("action", ["stop", "uninstall", "install"])
 def test_a_foreground_agent_is_never_terminated_on_windows(tmp_path, runs_as, action):
     """Minor 4: on Windows only the Startup agent is ended; one in a terminal is left alone."""
@@ -851,14 +854,18 @@ def test_systemd_install_refuses_while_an_agent_runs_outside_the_unit(tmp_path):
     probe.release()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="loginctl and os.getuid are POSIX")
 def test_lingering_is_asked_by_user_id_not_by_name(tmp_path):
     """Minor 6: a $USER starting with - would be read as an option."""
     (tmp_path / "drop-agent.service").write_text("[Unit]\n")
     calls = []
     SystemdUserService(run=lambda argv, **kw: calls.append(argv) or ok("active\n"),
-                       unit_dir=tmp_path, environ={"USER": "--evil"}).status()
-    assert calls[2] == ["loginctl", "show-user", str(os.getuid()), "-p", "Linger", "--value"]
+                       unit_dir=tmp_path, environ={"USER": "--evil"}, uid=lambda: 1234).status()
+    assert calls[2] == ["loginctl", "show-user", "1234", "-p", "Linger", "--value"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="os.getuid is POSIX")
+def test_the_default_user_id_is_this_processs():
+    assert service.posix_uid() == os.getuid()
 
 
 def test_an_unchanged_unit_is_not_rewritten(tmp_path, monkeypatch):
@@ -877,7 +884,7 @@ def test_systemd_start_and_stop(tmp_path):
     calls = []
     answers = iter(["", "active\n", "enabled\n", "yes\n", "", "inactive\n", "enabled\n", "yes\n"])
     svc = SystemdUserService(run=lambda argv, **kw: calls.append(argv) or ok(next(answers)),
-                             unit_dir=tmp_path)
+                             unit_dir=tmp_path, uid=lambda: 1000)
     assert svc.start()["active"] is True
     assert svc.stop()["active"] is False
     assert [c[:3] for c in calls if c[0] == "systemctl" and c[2] in ("start", "stop")] == [
@@ -909,3 +916,146 @@ def test_doctor_neutralises_control_characters_in_the_agents_problems(
     assert "\x1b" not in human.out and "\\x1b[2Jevil" in human.out
     assert machine.out["ok"] is True
     assert "\x1b[2Jevil" in _check(machine.out, "agent")["detail"]  # JSON escapes it
+
+
+
+# --- fix round 2 ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("runs_as", ["systemd", None, "startup-ish"])
+def test_an_agent_of_unknown_origin_is_not_terminated_and_not_called_a_terminal(tmp_path,
+                                                                                runs_as):
+    held = _held_with(tmp_path, runs_as=runs_as)
+    asked = []
+    try:
+        with pytest.raises(CliError) as e:
+            _startup(tmp_path, terminate=lambda *a: asked.append(a) or True).stop()
+    finally:
+        held.release()
+    assert e.value.code == "cannot_stop" and "terminal" not in e.value.message
+    assert "could not be identified" in e.value.message and asked == []
+
+
+def test_a_held_lock_without_a_status_file_says_so(tmp_path):
+    """m3: not "running in a terminal": nothing says how it was started."""
+    files = agent_files(tmp_path / "cfg")
+    held = AgentLock(files.lock)
+    assert held.acquire()
+    try:
+        for action in ("stop", "install"):
+            with pytest.raises(CliError) as e:
+                getattr(_startup(tmp_path), action)()
+            assert e.value.code == "cannot_stop" and "status file" in e.value.message
+            assert "terminal" not in e.value.message
+    finally:
+        held.release()
+
+
+def test_a_terminate_windows_refused_says_so(tmp_path):
+    """m3: the agent was identified; ending it failed."""
+    held = _held_with(tmp_path)
+
+    def refused(*a):
+        raise PermissionError(5, "Access is denied")
+
+    try:
+        with pytest.raises(CliError) as e:
+            _startup(tmp_path, terminate=refused).stop()
+    finally:
+        held.release()
+    assert e.value.code == "cannot_stop" and "Windows refused to end it" in e.value.message
+    assert "could not be identified" not in e.value.message
+
+
+def _refusing(kind, held):
+    if kind == "not_proven":
+        return lambda *a: False
+    if kind == "refused":
+        def refuse(*a):
+            raise PermissionError(5, "Access is denied")
+        return refuse
+    return lambda *a: True  # never reached: the status file is refused first
+
+
+@pytest.mark.parametrize("old", [None, b"old shortcut"])
+@pytest.mark.parametrize("kind,fields", [("bad_pid", {"pid": None}),
+                                         ("not_proven", {}), ("refused", {})])
+def test_a_refused_windows_install_changes_nothing(tmp_path, old, kind, fields):
+    """m2: every refusal comes before the shortcut is written."""
+    lnk = tmp_path / "Startup" / "Drop agent.lnk"
+    if old is not None:
+        lnk.parent.mkdir()
+        lnk.write_bytes(old)
+    held = _held_with(tmp_path, **fields)
+    ran, started = [], []
+    svc = _startup(tmp_path, terminate=_refusing(kind, held),
+                   run=lambda argv, **kw: ran.append(argv) or ok(),
+                   popen=lambda argv, **kw: started.append(argv))
+    try:
+        with pytest.raises(CliError) as e:
+            svc.install()
+    finally:
+        held.release()
+    assert e.value.code == "cannot_stop"
+    assert ran == [] and started == []
+    assert (lnk.read_bytes() if lnk.exists() else None) == old
+
+
+def test_a_windows_install_ends_the_old_agent_before_writing_the_shortcut(tmp_path):
+    held = _held_with(tmp_path)
+    order = []
+
+    def terminate(*a):
+        order.append("terminate")
+        held.release()
+        return True
+
+    _startup(tmp_path, terminate=terminate, run=lambda argv, **kw: order.append("shortcut") or ok(),
+             popen=lambda argv, **kw: order.append("launch")).install()
+    assert order == ["terminate", "shortcut", "launch"]
+
+
+def test_a_failed_shortcut_after_ending_the_agent_says_it_was_stopped(tmp_path):
+    held = _held_with(tmp_path)
+
+    def terminate(*a):
+        held.release()
+        return True
+
+    svc = _startup(tmp_path, terminate=terminate,
+                   run=lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", ""))
+    with pytest.raises(CliError) as e:
+        svc.install()
+    assert e.value.code == "shortcut_failed" and "stopped" in e.value.message
+
+
+def test_systemd_install_with_the_lock_held_and_no_systemctl_is_no_systemd(tmp_path):
+    """m4: the missing user manager is the cause to report, not the other agent."""
+    files = agent_files(tmp_path / "cfg")
+    held = AgentLock(files.lock)
+    assert held.acquire()
+
+    def run(argv, **kw):
+        raise FileNotFoundError("systemctl")
+
+    try:
+        with pytest.raises(CliError) as e:
+            SystemdUserService(run=run, unit_dir=tmp_path / "units",
+                               config_dir=tmp_path / "cfg").install()
+    finally:
+        held.release()
+    assert (e.value.code, e.value.exit_code) == ("no_systemd", 5)
+
+
+def test_doctor_shows_at_most_ten_short_problems(agent_cli, enrolled_cli, policy_files,
+                                                  fresh_status):
+    """m5: a damaged status file cannot flood the terminal."""
+    sentences = [f"Problem {n}: " + "x" * 1000 for n in range(500)]
+    fresh_status(started_at=now_utc(), problems=sentences)
+    agent = _check(agent_cli("doctor", "--json").out, "agent")
+    reported = agent["detail"].split("; it reports: ", 1)[1]
+    assert reported.count("Problem ") == 10 and "Problem 9:" in reported
+    assert "Problem 10:" not in reported and reported.endswith("and 490 more.")
+    assert len(reported) < 10 * 310 + 50
+    human = agent_cli("doctor").out
+    assert "and 490 more." in human

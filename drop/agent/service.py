@@ -164,12 +164,20 @@ def _not_installed() -> CliError:
                     exit_code=EXIT_NOT_FOUND, hint=_NOT_INSTALLED_HINT)
 
 
+def posix_uid() -> int:
+    """This process's user id. `os.getuid` exists on POSIX only, so it is looked up here, when
+    called, never at import."""
+    return os.getuid()
+
+
 class SystemdUserService:
     def __init__(self, run: Callable[..., subprocess.CompletedProcess] | None = None,
                  unit_dir: Path | None = None, *, environ: Mapping[str, str] | None = None,
-                 python: Path | None = None, config_dir: Path | None = None):
+                 python: Path | None = None, config_dir: Path | None = None,
+                 uid: Callable[[], int] | None = None):
         self.environ = os.environ if environ is None else environ
         self.config_dir = config_dir  # its agent.toml may name more variables to carry
+        self.uid = posix_uid if uid is None else uid
         self.run = subprocess.run if run is None else run
         self.unit_dir = _default_unit_dir(self.environ) if unit_dir is None else Path(unit_dir)
         self.python = Path(sys.executable) if python is None else python  # not resolved
@@ -202,13 +210,16 @@ class SystemdUserService:
         command doubles as the check that a user manager exists: when it fails, the unit file is
         put back as it was. An agent running outside the unit (in a terminal) is refused first:
         the unit's own would exit `already_running` and stay stopped."""
-        if self.config_dir is not None and not _lock_free(agent_files(self.config_dir)) \
-                and self._query(["systemctl", "--user", "is-active", UNIT_NAME]) != "active":
-            raise CliError("already_running", "An agent is running outside the service, such as "
-                           "drop agent run in a terminal; it must be stopped first.",
-                           exit_code=EXIT_REFUSED,
-                           hint="Stop it (Ctrl-C where it runs), then run drop agent service "
-                                "install again.")
+        if self.config_dir is not None and not _lock_free(agent_files(self.config_dir)):
+            active = self._query(["systemctl", "--user", "is-active", UNIT_NAME])
+            if active is None:  # no user manager: that is the cause to report
+                raise _no_systemd()
+            if active != "active":  # an active unit's own agent is replaced by the restart
+                raise CliError("already_running", "An agent is running outside the service, "
+                               "such as drop agent run in a terminal; it must be stopped first.",
+                               exit_code=EXIT_REFUSED,
+                               hint="Stop it (Ctrl-C where it runs), then run drop agent "
+                                    "service install again.")
         text = systemd_unit(self.python, self.environ, unit_variables(self.config_dir))
         try:
             old: str | None = self.unit_path.read_text(encoding="utf-8")
@@ -260,7 +271,7 @@ class SystemdUserService:
             raise _no_systemd()
         enabled = self._query(["systemctl", "--user", "is-enabled", UNIT_NAME]) or "unknown"
         detail = f"{UNIT_NAME} is {active} and {enabled}."
-        uid = str(os.getuid())  # not $USER: a name starting with - would read as an option
+        uid = str(self.uid())  # not $USER: a name starting with - would read as an option
         if self._query(["loginctl", "show-user", uid, "-p", "Linger", "--value"]) == "no":
             detail += " Lingering is off: the agent stops when you log out."
         return self._report(active == "active", enabled == "enabled", detail)
@@ -394,22 +405,24 @@ class StartupService:
                            "without a window.", exit_code=EXIT_REFUSED, hint=_RUN_HINT)
 
     def install(self) -> dict:
+        """Ends a running agent first (every refusal comes there, before anything is written:
+        whether it may be ended can only be judged at that moment), then writes the shortcut and
+        starts the new agent."""
         self._check_target()
-        if not self._lock_free():  # refused before anything changes, not after the shortcut
-            self._refuse_a_terminal_agent(read_status(self.files.status) or {})
+        powershell, system_dir = self.powershell, self.system_dir  # refusals come before ending
+        ended = self._end_running_agent()
         script = startup_shortcut_script(PureWindowsPath(str(self.shortcut)),
                                          PureWindowsPath(str(self.target)), self.args,
                                          PureWindowsPath(self.workdir))
         try:
-            done = self.run([self.powershell, "-NoProfile", "-NonInteractive", "-Command",
-                             script], cwd=self.system_dir, capture_output=True, text=True,
-                            check=False)
+            done = self.run([powershell, "-NoProfile", "-NonInteractive", "-Command", script],
+                            cwd=system_dir, capture_output=True, text=True, check=False)
         except FileNotFoundError:
             done = None
         if done is None or done.returncode != 0:
+            stopped = " The agent that was running has been stopped." if ended else ""
             raise CliError("shortcut_failed", f"Drop could not write the shortcut "
-                           f"{self.shortcut}.", exit_code=EXIT_REFUSED, hint=_RUN_HINT)
-        self._end_running_agent()
+                           f"{self.shortcut}.{stopped}", exit_code=EXIT_REFUSED, hint=_RUN_HINT)
         self._launch()
         return self._report(True, True, f"Installed {self.shortcut} and started the agent.")
 
@@ -466,28 +479,44 @@ class StartupService:
     def _running(self) -> bool:
         return not self._lock_free()
 
-    def _end_running_agent(self) -> None:
-        """Ends the agent that holds the lock, if one does, and waits (briefly) for its lock to
-        be free. TerminateProcess never lets it write `stopped_at`, so the status file's pid is
-        stale after every stop until the next run writes its own: the process is proven to be
-        the agent before it is ended (`terminate`)."""
+    def _end_running_agent(self) -> bool:
+        """Ends the agent that holds the lock, if one does (True), and waits (briefly) for its
+        lock to be free. TerminateProcess never lets it write `stopped_at`, so the status file's
+        pid is stale after every stop until the next run writes its own: the process is proven
+        to be the agent before it is ended (`terminate`)."""
         if self._lock_free():
-            return
-        status = read_status(self.files.status) or {}
+            return False
+        status = read_status(self.files.status)
         hint = ("Try again in a minute (an agent that has just started may not have written "
                 "its status yet). If it still fails, sign out of Windows and back in, or end the "
                 "pythonw.exe process that runs drop in Task Manager.")
         unknown = CliError("cannot_stop", "An agent is running, but it could not be identified "
                            "as the agent this service started.", exit_code=EXIT_REFUSED,
                            hint=hint)
+        if status is None:
+            raise CliError("cannot_stop", "An agent is running, but its status file is missing "
+                           "or unreadable, so it could not be identified.",
+                           exit_code=EXIT_REFUSED, hint=hint)
+        if status.get("runs_as") == "foreground":
+            raise CliError("cannot_stop", "An agent is running in a terminal (drop agent run), "
+                           "not from the Startup shortcut; it is left alone.",
+                           exit_code=EXIT_REFUSED, hint="Stop it where it runs (Ctrl-C).")
         pid, started_at = status.get("pid"), _time(status.get("started_at"))
         if (not isinstance(pid, int) or isinstance(pid, bool) or not 1 <= pid <= MAX_PID
-                or pid == os.getpid() or started_at is None or status.get("stopped_at")):
+                or pid == os.getpid() or started_at is None or status.get("stopped_at")
+                or status.get("runs_as") != "startup"):
             raise unknown
-        self._refuse_a_terminal_agent(status)
-        if not self.terminate(pid, started_at, self.images):
+        try:
+            ended = self.terminate(pid, started_at, self.images)
+        except OSError as error:
             if self._lock_free():
-                return  # it ended on its own meanwhile
+                return True  # it ended on its own meanwhile
+            raise CliError("cannot_stop", "The running agent was identified, but Windows "
+                           f"refused to end it ({type(error).__name__}).",
+                           exit_code=EXIT_REFUSED, hint=hint) from None
+        if not ended:
+            if self._lock_free():
+                return True  # it ended on its own meanwhile
             raise unknown
         deadline = time.monotonic() + self.lock_wait_s
         while not self._lock_free():
@@ -495,14 +524,7 @@ class StartupService:
                 raise CliError("still_running", "The agent did not stop.",
                                exit_code=EXIT_REFUSED, hint="Try again in a moment.")
             time.sleep(0.1)
-
-    @staticmethod
-    def _refuse_a_terminal_agent(status: Mapping[str, Any]) -> None:
-        """Only the agent the shortcut started is ended; one run by hand is left alone."""
-        if status.get("runs_as") != "startup":
-            raise CliError("cannot_stop", "An agent is running in a terminal (drop agent run), "
-                           "not from the Startup shortcut; it is left alone.",
-                           exit_code=EXIT_REFUSED, hint="Stop it where it runs (Ctrl-C).")
+        return True
 
     @staticmethod
     def _report(active: bool, enabled: bool, detail: str) -> dict:
@@ -533,8 +555,9 @@ def is_agent_process(image: str, created: datetime, started_at: datetime,
 
 def terminate_if_agent(pid: int, started_at: datetime, images: tuple[str, ...]) -> bool:
     """Ends process `pid` when `is_agent_process` says it is the agent; False, ending nothing,
-    when it is not, cannot be opened or has gone. One handle serves the check and the
-    termination, so the pid cannot be reused by another process in between. Windows only."""
+    when it is not, cannot be opened or has gone; `OSError` when it is the agent but Windows
+    refuses to end it. One handle serves the check and the termination, so the pid cannot be
+    reused by another process in between. Windows only."""
     import ctypes
     from ctypes import wintypes
 
@@ -564,7 +587,9 @@ def terminate_if_agent(pid: int, started_at: datetime, images: tuple[str, ...]) 
         created = datetime(1601, 1, 1, tzinfo=UTC) + timedelta(microseconds=ticks // 10)
         if not is_agent_process(name.value, created, started_at, images):
             return False
-        return bool(kernel32.TerminateProcess(handle, 1))
+        if not kernel32.TerminateProcess(handle, 1):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return True
     finally:
         kernel32.CloseHandle(handle)
 
