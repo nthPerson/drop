@@ -11,7 +11,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp
 
 from drop.common.paths import MAX_DEPTH, MAX_MANIFEST_ENTRIES, MAX_SEGMENT_BYTES
-from drop.server import db, devices, downloads, routes_items, sweeper, uploads
+from drop.server import db, devices, downloads, items, routes_items, sweeper, uploads
 from drop.server.access import (
     AccessVerifier,
     Identity,
@@ -67,6 +67,7 @@ def me(
             "max_path_depth": MAX_DEPTH,
             "max_segment_bytes": MAX_SEGMENT_BYTES,
         },
+        "counts": {"pinned": items.pinned_count(conn)},
     }
 
 

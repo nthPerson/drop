@@ -176,7 +176,8 @@ def test_me_in_dev_mode(client):
         "chunk_bytes": 8388608, "max_item_bytes": 104857600, "quota_bytes": 21474836480,
         "used_bytes": 0, "expiry_days": 30,
         # the manifest rules the web app checks before uploading (drop.common.paths)
-        "max_manifest_entries": 10000, "max_path_depth": 32, "max_segment_bytes": 255}}
+        "max_manifest_entries": 10000, "max_path_depth": 32, "max_segment_bytes": 255},
+        "counts": {"pinned": 0}}
 
 
 def test_device_header(client, conn):

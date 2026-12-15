@@ -10,7 +10,7 @@ from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 from drop.common.ids import is_id
-from drop.common.timeutil import now_utc
+from drop.common.timeutil import from_iso, now_utc, to_iso
 from drop.server import db, items
 from drop.server.access import Identity, require_owner
 from drop.server.errors import ApiError
@@ -37,8 +37,17 @@ def create_item(
     conn: Conn,
 ) -> dict[str, Any]:
     state = request.app.state
+    # Which listener accepted the request says where the item came from.
     return items.create_item(conn, _events(request, conn), state.blobs, state.settings,
-                             identity, body)
+                             identity, body, origin=getattr(state, "item_origin", "web"))
+
+
+def _is_timestamp(value: str) -> bool:
+    """True only for the exact `to_iso` form, such as 2026-12-14T19:03:22Z."""
+    try:
+        return to_iso(from_iso(value)) == value
+    except ValueError:
+        return False
 
 
 @router.get("/items")
@@ -46,10 +55,24 @@ def list_items(
     conn: Conn,
     before: str | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    pinned: bool | None = None,
+    kind: str | None = None,
+    sender: Annotated[str | None, Query(alias="from")] = None,
+    since: str | None = None,
 ) -> dict[str, Any]:
     if before is not None and not is_id(before):
         raise ApiError(422, "bad_before", "before is the id of an item.")
-    page, next_before = items.list_items(conn, before, limit)
+    if sender is not None and not is_id(sender):
+        raise ApiError(422, "bad_from", "from is the id of a device.")
+    if since is not None and not _is_timestamp(since):
+        raise ApiError(422, "bad_since", "since is a UTC timestamp such as 2026-12-14T19:03:22Z.")
+    filters = items.ListFilters(
+        pinned=pinned,
+        kinds=frozenset() if kind is None else items.parse_kinds(kind),
+        sender_id=sender,
+        since=since,
+    )
+    page, next_before = items.list_items(conn, before, limit, filters)
     return {"items": page, "next_before": next_before}
 
 

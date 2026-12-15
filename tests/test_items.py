@@ -121,7 +121,8 @@ def test_empty_folder_alone(dclient):
     it = dclient.post("/api/v1/items", json={"kind": "dir", "empty_dirs": ["proj"]}).json()
     assert it["title"] == "proj" and it["file_count"] == 0 and it["total_bytes"] == 0
     assert it["entries"] == [{"idx": 0, "path": "proj", "type": "dir", "size": 0, "mime": None,
-                              "has_thumb": False}]
+                              "has_thumb": False, "sha256": None, "mtime": None,
+                              "mode_exec": False}]
 
 
 def test_item_too_large(conn, events, blobs, settings, device):
@@ -290,3 +291,98 @@ def test_upper_case_hashes_are_accepted_like_finish_and_check(dclient, upload_by
         {"path": "a.txt", "sha256": h.upper(), "size": 4, "thumb_sha256": h.upper()}]})
     assert r.status_code == 201, r.text
     assert r.json()["entries"][0]["has_thumb"] is True
+
+
+# --- M1 Task 1: list filters, entry fields and item origin ---------------------------------
+
+def _text(c, text, **kw):
+    r = c.post("/api/v1/items", json={"kind": "text", "text": text, **kw})
+    assert r.status_code == 201
+    return r.json()
+
+def test_pinned_filter_reaches_past_the_first_page(dclient):
+    oldest = _text(dclient, "oldest")
+    for i in range(60):
+        _text(dclient, f"n{i}")
+    assert dclient.put(f"/api/v1/items/{oldest['id']}/pin", json={}).status_code == 200
+    page = dclient.get("/api/v1/items?pinned=true&limit=50").json()
+    assert [i["id"] for i in page["items"]] == [oldest["id"]] and page["next_before"] is None
+    unpinned = dclient.get("/api/v1/items?pinned=false&limit=50").json()
+    assert len(unpinned["items"]) == 50 and oldest["id"] not in {i["id"] for i in unpinned["items"]}
+
+def test_kind_filter_takes_a_list_and_image(dclient, upload_bytes):
+    # make: text "t", link "https://example.com", file a.png (mime image/png),
+    # file b.pdf (application/pdf), dir proj/x.txt
+    _text(dclient, "t")
+    _text(dclient, "https://example.com")
+    for name, data, mime in (("a.png", b"png", "image/png"), ("b.pdf", b"pdf", "application/pdf")):
+        sha = upload_bytes(dclient, data)
+        r = dclient.post("/api/v1/items", json={"kind": "file", "entries": [
+            {"path": name, "sha256": sha, "size": len(data), "mime": mime}]})
+        assert r.status_code == 201
+    sha = upload_bytes(dclient, b"x")
+    r = dclient.post("/api/v1/items", json={"kind": "dir", "entries": [
+        {"path": "proj/x.txt", "sha256": sha, "size": 1}]})
+    assert r.status_code == 201
+    label = lambda i: i["title"] or i["text"] or i["entries"][0]["path"]
+    kinds = lambda q: sorted(i["kind"] + ":" + label(i)
+                             for i in dclient.get(f"/api/v1/items?{q}").json()["items"])
+    assert kinds("kind=image") == ["file:a.png"]
+    assert kinds("kind=file") == ["file:a.png", "file:b.pdf"]
+    assert kinds("kind=link,dir") == ["dir:proj", "link:https://example.com"]
+    for bad in ("kind=", "kind=bogus", "kind=text,,dir"):
+        r = dclient.get(f"/api/v1/items?{bad}")
+        assert (r.status_code, r.json()["error"]["code"]) == (422, "bad_kind")
+
+def test_from_filter_by_sender_device_id(app, dclient, device):
+    # a second browser device posts "theirs"; dclient posts "mine"
+    from starlette.testclient import TestClient
+
+    other = dclient.post("/api/v1/devices",
+                         json={"name": "Other browser", "kind": "browser", "platform": "test"})
+    assert other.status_code == 201
+    with TestClient(app, headers={"Origin": "https://drop.test",
+                                  "X-Drop-Device": other.json()["id"]}) as theirs:
+        _text(theirs, "theirs")
+    _text(dclient, "mine")
+    mine = dclient.get(f"/api/v1/items?from={device['id']}").json()["items"]
+    assert [i["text"] for i in mine] == ["mine"]
+    assert dclient.get("/api/v1/items?from=01JF00000000000000000000ZZ").json()["items"] == []
+    r = dclient.get("/api/v1/items?from=lark-dev")
+    assert (r.status_code, r.json()["error"]["code"]) == (422, "bad_from")
+
+def test_since_filter(dclient):
+    _text(dclient, "a")
+    assert len(dclient.get("/api/v1/items?since=2000-01-01T00:00:00Z").json()["items"]) == 1
+    assert dclient.get("/api/v1/items?since=2999-01-01T00:00:00Z").json()["items"] == []
+    for bad in ("yesterday", "2026-12-14T10:00:00", "2026-12-14"):
+        r = dclient.get(f"/api/v1/items?since={bad}")
+        assert (r.status_code, r.json()["error"]["code"]) == (422, "bad_since")
+
+def test_filters_page_with_before(dclient):
+    ids = [_text(dclient, f"p{i}", pin=True)["id"] for i in range(5)]
+    _text(dclient, "not pinned")
+    seen, before = [], None
+    while True:
+        q = "pinned=true&limit=2" + (f"&before={before}" if before else "")
+        page = dclient.get(f"/api/v1/items?{q}").json()
+        seen += [i["id"] for i in page["items"]]
+        if not (before := page["next_before"]):
+            break
+    assert seen == ids[::-1]
+
+def test_entries_carry_hash_mtime_and_exec(dclient, upload_bytes):
+    sha = upload_bytes(dclient, b"#!/bin/sh\n")
+    item = dclient.post("/api/v1/items", json={"kind": "dir", "entries": [
+        {"path": "p/run.sh", "sha256": sha.upper(), "size": 10, "mode_exec": True,
+         "mtime": "2026-12-14T10:40:00Z"}], "empty_dirs": ["p/empty"]}).json()
+    f, d = item["entries"]
+    assert (f["sha256"], f["mtime"], f["mode_exec"]) == (sha, "2026-12-14T10:40:00Z", True)
+    assert (d["sha256"], d["mtime"], d["mode_exec"]) == (None, None, False)
+    listed = dclient.get("/api/v1/items").json()["items"][0]["entries"]
+    assert listed == item["entries"]
+
+def test_origin_comes_from_the_listener(app, dclient):
+    assert _text(dclient, "w")["origin"] == "web"
+    app.state.item_origin = "cli"
+    assert _text(dclient, "t")["origin"] == "cli"
