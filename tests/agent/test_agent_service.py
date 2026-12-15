@@ -3,8 +3,10 @@
 Nothing here reaches the real machine: every systemctl, loginctl and PowerShell call goes to a
 recording `run` stub, every start to a recording `popen` stub, every kill to a recording `kill`
 stub; unit files, shortcuts, locks and status files live under `tmp_path`. An autouse fixture
-makes the real `subprocess.run` and `subprocess.Popen` fail the test if anything calls them
-(the Windows-only shortcut test runs PowerShell for real, into `tmp_path`)."""
+makes the real `subprocess.run` and `subprocess.Popen` fail the test if anything calls them,
+unless the test named that one program with `no_real_processes.allow` (the Windows-only
+shortcut test runs PowerShell for real, into `tmp_path`; the Windows-only identity test starts
+and ends a sleeping Python)."""
 import json
 import os
 import subprocess
@@ -37,13 +39,53 @@ def ok(stdout: str = "") -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess(args=[], returncode=0, stdout=stdout, stderr="")
 
 
+class _ProcessGuard:
+    """`subprocess.run` and `subprocess.Popen` while a test runs: they fail the test unless
+    its program was named with `allow` first (the two Windows-only tests that run a real
+    program say so that way). `subprocess.run` calls the module's `Popen`, so a real `run` has
+    to pass this guard too: a test cannot opt out by keeping a reference to the real `run`."""
+
+    def __init__(self):
+        self.allowed: set[str] = set()
+
+    def allow(self, program) -> None:
+        self.allowed.add(os.path.normcase(os.fspath(program)))
+
+    def _check(self, args, kwargs) -> None:
+        argv = args[0] if args else kwargs.get("args")
+        program = argv[0] if isinstance(argv, (list, tuple)) else argv
+        if not isinstance(program, (str, os.PathLike)) or \
+                os.path.normcase(os.fspath(program)) not in self.allowed:
+            raise AssertionError("a test reached the real subprocess module")
+
+    def run(self, *args, **kwargs):
+        self._check(args, kwargs)
+        return REAL_RUN(*args, **kwargs)
+
+    def popen(self, *args, **kwargs):
+        self._check(args, kwargs)
+        return REAL_POPEN(*args, **kwargs)
+
+
 @pytest.fixture(autouse=True)
 def no_real_processes(monkeypatch):
-    def refuse(*args, **kwargs):
-        raise AssertionError("a test reached the real subprocess module")
+    guard = _ProcessGuard()
+    monkeypatch.setattr(subprocess, "run", guard.run)
+    monkeypatch.setattr(subprocess, "Popen", guard.popen)
+    return guard
 
-    monkeypatch.setattr(subprocess, "run", refuse)
-    monkeypatch.setattr(subprocess, "Popen", refuse)
+
+def test_the_process_guard_refuses_any_program_not_allowed(no_real_processes):
+    with pytest.raises(AssertionError, match="real subprocess"):
+        subprocess.run([sys.executable, "-c", "pass"], check=False)
+    with pytest.raises(AssertionError, match="real subprocess"):
+        subprocess.Popen([sys.executable, "-c", "pass"])
+    with pytest.raises(AssertionError, match="real subprocess"):
+        REAL_RUN([sys.executable, "-c", "pass"], check=False)  # it reaches the guarded Popen
+    no_real_processes.allow(sys.executable)
+    with pytest.raises(AssertionError, match="real subprocess"):
+        subprocess.run(["true"], check=False)  # another program still is refused
+    assert subprocess.run([sys.executable, "-c", "pass"], check=False).returncode == 0
 
 
 def test_systemd_unit_text():
@@ -131,13 +173,16 @@ def test_the_shortcut_carries_the_file_token_store(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows shortcut")
-def test_startup_install_creates_the_shortcut(tmp_path, monkeypatch):
+def test_startup_install_creates_the_shortcut(tmp_path, monkeypatch, no_real_processes):
+    """Runs the real PowerShell (and nothing else: the agent's start is a stub) to write the
+    shortcut into `tmp_path`."""
     monkeypatch.setenv("DROP_STARTUP_DIR", str(tmp_path))
     monkeypatch.delenv("DROP_TOKEN_STORE", raising=False)
     started = []
-    svc = StartupService(run=REAL_RUN, popen=lambda argv, **kw: started.append((argv, kw)),
+    svc = StartupService(run=subprocess.run, popen=lambda argv, **kw: started.append((argv, kw)),
                          environ=dict(os.environ), config_dir=tmp_path / "cfg")
     assert PureWindowsPath(svc.powershell).is_absolute()
+    no_real_processes.allow(svc.powershell)
     report = svc.install()
     assert (tmp_path / "Drop agent.lnk").exists()
     assert len(started) == 1 and started[0][0][1:] == [
@@ -783,13 +828,14 @@ def test_is_agent_process(image, created, accepted):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows process identity")
-def test_terminate_if_agent_with_a_real_process():
+def test_terminate_if_agent_with_a_real_process(no_real_processes):
     import time as time_module
 
     # The base interpreter, as the agent's own process is under a venv launcher; by its
     # resolved path, as Windows names a process.
     program = os.path.realpath(getattr(sys, "_base_executable", None) or sys.executable)
-    child = REAL_POPEN([program, "-c", "import time; time.sleep(60)"])
+    no_real_processes.allow(program)
+    child = subprocess.Popen([program, "-c", "import time; time.sleep(60)"])
     try:
         time_module.sleep(0.5)
         began = now_utc()  # as the agent's started_at: just after its process was created

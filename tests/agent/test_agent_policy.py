@@ -14,6 +14,7 @@ from drop.agent.policy import (
     check_target,
     connector_vet,
     connector_vet_head,
+    default_config,
     expand_text,
     load_policy,
     read_config,
@@ -27,6 +28,12 @@ from drop.common.safewrite import WriteRefused
 
 def _config(agent_environ) -> Path:
     return Path(agent_environ["DROP_CONFIG_DIR"])
+
+
+def _default_inbox() -> str:
+    """The inbox `agent init` writes on this OS (`~/Downloads/Drop` on Windows, `~/Drop`
+    elsewhere)."""
+    return default_config(sys.platform, {}).roots["inbox"]
 
 
 def _symlink_or_skip(link: Path, target: Path) -> None:
@@ -92,7 +99,8 @@ def test_a_root_inside_a_denied_path_is_unusable(agent_cli, agent_environ, agent
     r = agent_cli("agent", "roots", "add", "keys", "~/.ssh/keys", "--json")
     assert r.code == 5 and r.out["error"]["code"] == "denied"
     assert "allow-tool-files" not in str(r.out)
-    save_config(_config(agent_environ), {"inbox": "~/Drop", "keys": "~/.ssh/keys"}, [], [])
+    save_config(_config(agent_environ), {"inbox": _default_inbox(), "keys": "~/.ssh/keys"}, [],
+                [])  # the inbox init made, so only `keys` is unusable
     out = agent_cli("agent", "roots", "--json").out
     assert [(x["alias"], x["usable"]) for x in out["roots"]] == [("inbox", True), ("keys", False)]
     assert any("keys" in p for p in out["problems"])
@@ -267,8 +275,6 @@ def test_paths_with_backslashes_and_quotes_survive_a_round_trip(tmp_path):
 
 
 def test_defaults_per_platform():
-    from drop.agent.policy import default_config
-
     assert default_config("linux", {}).roots == {"inbox": "~/Drop", "downloads": "~/Downloads"}
     assert default_config("win32", {}).roots == {"inbox": "~/Downloads/Drop",
                                                  "downloads": "~/Downloads"}
@@ -386,7 +392,7 @@ def test_roots_add_replace_and_remove(agent_cli, agent_home):
     assert agent_cli("agent", "roots", "add", "work", "~/other", "--json").code == 0
     roots = agent_cli("agent", "roots", "--json").out["roots"]
     assert [(x["alias"], x["configured"]) for x in roots] == [
-        ("inbox", "~/Drop"), ("downloads", "~/Downloads"), ("work", "~/other")]
+        ("inbox", _default_inbox()), ("downloads", "~/Downloads"), ("work", "~/other")]
     assert agent_cli("agent", "roots", "remove", "work", "--json").code == 0
     assert [x["alias"] for x in agent_cli("agent", "roots", "--json").out["roots"]] == [
         "inbox", "downloads"]
