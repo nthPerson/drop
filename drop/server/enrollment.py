@@ -21,7 +21,7 @@ from fastapi import APIRouter, Depends, Request
 from drop.common.destinations import MACHINE_NAME
 from drop.common.ids import new_id
 from drop.common.timeutil import now_utc, to_iso
-from drop.server import db
+from drop.server import db, push
 from drop.server.access import require_owner
 from drop.server.client_dist import find_wheel
 from drop.server.device_names import alias_holder, taken_by_another
@@ -192,6 +192,8 @@ def redeem_code(
                 " aliases = '[]', agent_state = NULL WHERE id = ?",
                 (machine_name, token_hash(token), platform, device_id),
             )
+            # Whatever browser adopted the old machine is not this one's: no notices for it.
+            push.delete_for_device_tx(conn, device_id)
         # A new row too: other tabs' device lists and the "To:" picker show the machine at once.
         events.append("device.updated", device_id=device_id, actor=device_id)
         conn.execute(

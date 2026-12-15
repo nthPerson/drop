@@ -11,7 +11,7 @@ from fastapi import APIRouter, Body, Depends, Request, Response
 
 from drop.common.ids import is_id, new_id
 from drop.common.timeutil import now_utc, to_iso
-from drop.server import db, deliveries
+from drop.server import db, deliveries, push
 from drop.server.access import Identity, require_owner
 from drop.server.connector import CONNECTOR_NAME
 from drop.server.errors import ApiError, not_found
@@ -90,6 +90,14 @@ def _json_or(raw: str | None, default: Any) -> Any:
 
 
 def _device_json(row: sqlite3.Row, presence: Presence) -> dict[str, Any]:
+    out = _device_fields(row, presence)
+    if "push" in row.keys():  # noqa: SIM118 -- `in` on a Row looks at values, not names
+        # Notifications can reach it: it has at least one push subscription.
+        out["push"] = bool(row["push"])
+    return out
+
+
+def _device_fields(row: sqlite3.Row, presence: Presence) -> dict[str, Any]:
     aliases = _json_or(row["aliases"], [])
     state = _json_or(row["agent_state"], None)
     machine = row["kind"] == "machine"
@@ -107,18 +115,23 @@ def _device_json(row: sqlite3.Row, presence: Presence) -> dict[str, Any]:
     }
 
 
-def list_all(conn: sqlite3.Connection, presence: Presence) -> list[dict[str, Any]]:
-    """Every live device, browsers, phones and machines alike, oldest first (C7)."""
+def list_all(conn: sqlite3.Connection, presence: Presence, *,
+             push: bool = False) -> list[dict[str, Any]]:
+    """Every live device, browsers, phones and machines alike, oldest first (C7). With `push`
+    (the web app's list only), each says whether it has a push subscription: a machine's token
+    on T, and the connector, have no business knowing which devices have notifications on."""
+    extra = (", EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.device_id = devices.id)"
+             " AS push" if push else "")
     rows = conn.execute(
         "SELECT id, name, kind, platform, created_at, last_seen_at, aliases, agent_state"
-        " FROM devices WHERE revoked_at IS NULL ORDER BY id"
+        f"{extra} FROM devices WHERE revoked_at IS NULL ORDER BY id"
     ).fetchall()
     return [_device_json(r, presence) for r in rows]
 
 
 @router.get("/devices")
 def list_devices(request: Request, conn: Conn) -> dict[str, list[dict[str, Any]]]:
-    return {"devices": list_all(conn, request.app.state.presence)}
+    return {"devices": list_all(conn, request.app.state.presence, push=True)}
 
 
 def revoke(
@@ -148,6 +161,8 @@ def revoke(
             conn, events, target_id=device_id, status="cancelled", code="revoked",
             message="The machine was removed.", now=now, actor=actor or "",
         )
+        # A browser that adopted the machine is notified no more (and the list says so).
+        push.delete_for_device_tx(conn, device_id)
         conn.execute(
             "UPDATE devices SET revoked_at = ?, token_hash = NULL WHERE id = ?",
             (to_iso(now), device_id),

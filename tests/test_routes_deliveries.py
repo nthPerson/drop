@@ -220,3 +220,16 @@ def test_delivering_an_item_from_an_origin_without_deliveries_is_refused(app, dc
     assert (r.status_code, r.json()["error"]["code"]) == (422, "cannot_deliver")
     assert set(r.json()) == {"error"}
     assert conn.execute("SELECT count(*) FROM deliveries").fetchone()[0] == 0
+
+
+def test_item_for_phone_is_for_this_device_there(app, client, dclient):
+    from starlette.testclient import TestClient
+
+    phone = client.post("/api/v1/devices", json={"name": "Phone", "kind": "phone",
+                                                 "platform": "t"}).json()["id"]
+    item = dclient.post("/api/v1/items", json={"kind": "text", "text": "t"}).json()
+    r = dclient.post(f"/api/v1/items/{item['id']}/deliveries", json={"to": phone, "mode": "notify"})
+    assert r.status_code == 201, r.text
+    with TestClient(app, headers={"Origin": "https://drop.test", "X-Drop-Device": phone}) as p:
+        seen = p.get(f"/api/v1/items/{item['id']}").json()
+    assert (seen["for_this_device"], r.json()["delivery"]["status"]) == (True, "delivered")

@@ -527,3 +527,38 @@ def test_complete_stores_utf8_and_refuses_what_cannot_be_stored(conn, events, dc
     dl.complete(conn, events, d["id"], machine.device["id"], claim, result, T0)
     stored = conn.execute("SELECT result FROM deliveries WHERE id = ?", (d["id"],)).fetchone()[0]
     assert stored == json.dumps(result, ensure_ascii=False) and "メ" in stored
+
+
+def _phone(client):
+    r = client.post("/api/v1/devices", json={"name": "Phone", "kind": "phone", "platform": "t"})
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def test_notify_to_phone_is_delivered_at_once(conn, events, client, dclient):
+    phone = _phone(client)
+    d = dl.create_delivery(conn, events, item_id=_item(dclient)["id"],
+                           dest=Destination(target_id=phone, mode="notify"),
+                           requested_by=None, requested_via="web", now=T0)
+    created = json.loads(conn.execute(
+        "SELECT detail FROM events WHERE type = 'delivery.created'").fetchone()[0])
+    finished = conn.execute("SELECT finished_at FROM deliveries").fetchone()[0]
+    assert (d["status"], created["status"], finished) == ("delivered", "delivered", to_iso(T0))
+
+
+def test_folder_to_phone_refused(conn, events, client, dclient, machine):
+    with pytest.raises(ApiError) as e:
+        dl.create_delivery(conn, events, item_id=_item(dclient)["id"],
+                           dest=Destination(target_id=_phone(client), mode="folder",
+                                            root="inbox"),
+                           requested_by=None, requested_via="web", now=T0)
+    assert (e.value.status, e.value.code, e.value.message, e.value.extra) == (
+        422, "bad_target", "Deliveries go to an enrolled machine.", {"machines": ["lark-dev"]})
+
+
+def test_notify_to_browser_refused(conn, events, dclient, device):
+    with pytest.raises(ApiError) as e:
+        dl.create_delivery(conn, events, item_id=_item(dclient)["id"],
+                           dest=Destination(target_id=device["id"], mode="notify"),
+                           requested_by=None, requested_via="web", now=T0)
+    assert (e.value.status, e.value.code) == (422, "bad_target")
