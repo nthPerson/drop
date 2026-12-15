@@ -8,7 +8,8 @@ import json
 import os
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Protocol
@@ -42,6 +43,10 @@ class ClientConfig:
     device_name: str
 
 
+_FOLDER_HINT = ("Check that folder's owner and permissions, or set DROP_CONFIG_DIR to another "
+                "folder.")
+
+
 def _bad_config() -> CliError:
     return CliError("bad_config", "This machine's Drop configuration is damaged.",
                     exit_code=EXIT_AUTH, hint=ENROLL_HINT + " --server URL")
@@ -53,6 +58,11 @@ def load_config(directory: Path) -> ClientConfig | None:
         raw = (directory / CONFIG_FILE).read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
+    except OSError as error:
+        raise CliError("config_unreadable",
+                       f"Drop cannot read its configuration in {directory} "
+                       f"({type(error).__name__}).", exit_code=EXIT_AUTH,
+                       hint=_FOLDER_HINT) from None
     try:
         data = json.loads(raw)
         values = [data[f] for f in ("server_url", "device_id", "device_name")]
@@ -63,10 +73,23 @@ def load_config(directory: Path) -> ClientConfig | None:
     return ClientConfig(*values)
 
 
-def _make_dir(directory: Path) -> None:
-    directory.mkdir(parents=True, exist_ok=True)
-    if os.name == "posix":
-        directory.chmod(0o700)
+def _unwritable(directory: Path, error: OSError) -> CliError:
+    return CliError("config_unwritable",
+                    f"Drop cannot write in its configuration folder {directory} "
+                    f"({type(error).__name__}).", exit_code=EXIT_AUTH,
+                    hint=_FOLDER_HINT)
+
+
+@contextmanager
+def _writing(directory: Path) -> Iterator[None]:
+    """Creates `directory` (0700 on POSIX); an `OSError` inside becomes `config_unwritable`."""
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        if os.name == "posix":
+            directory.chmod(0o700)
+        yield
+    except OSError as error:
+        raise _unwritable(directory, error) from None
 
 
 def _write_atomically(path: Path, text: str) -> None:
@@ -84,15 +107,27 @@ def _write_atomically(path: Path, text: str) -> None:
         raise
 
 
+def check_writable(directory: Path) -> None:
+    """Creates and removes a scratch file in `directory`, so a folder Drop cannot write is found
+    before anything else changes (`enroll` checks before the server rotates any token)."""
+    with _writing(directory):
+        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".probe.")
+        os.close(fd)
+        os.unlink(tmp)
+
+
 def save_config(directory: Path, cfg: ClientConfig) -> None:
-    _make_dir(directory)
-    _write_atomically(directory / CONFIG_FILE, json.dumps(asdict(cfg), indent=2) + "\n")
+    with _writing(directory):
+        _write_atomically(directory / CONFIG_FILE, json.dumps(asdict(cfg), indent=2) + "\n")
 
 
 class TokenStore(Protocol):
     def get(self) -> str | None: ...
     def set(self, token: str) -> None: ...
     def delete(self) -> None: ...
+    def probe(self) -> None:
+        """Raises `CliError` unless a token could be stored; leaves the stored token alone."""
+        ...
 
 
 class FileTokenStore:
@@ -109,47 +144,98 @@ class FileTokenStore:
         return token or None
 
     def set(self, token: str) -> None:
-        _make_dir(self.path.parent)
-        _write_atomically(self.path, token + "\n")
+        with _writing(self.path.parent):
+            _write_atomically(self.path, token + "\n")
 
     def delete(self) -> None:
         self.path.unlink(missing_ok=True)
 
+    def probe(self) -> None:
+        check_writable(self.path.parent)
+
+
+def _keyring_failed(error: Exception) -> CliError:
+    # The class name only: a keyring's message is not ours to repeat.
+    return CliError("token_store_unavailable",
+                    "This machine's keyring cannot hold Drop's device token.",
+                    exit_code=EXIT_AUTH,
+                    hint=f"The keyring failed ({type(error).__name__}); on Windows it can over "
+                         "SSH. Set DROP_TOKEN_STORE=file to keep the token in a file in Drop's "
+                         "configuration folder instead, then run drop enroll again.")
+
 
 class KeyringTokenStore:
-    """The token in the system keyring (Windows Credential Manager), one entry per server."""
+    """The token in the system keyring (Windows Credential Manager), one entry per server.
+    Any keyring failure is `token_store_unavailable` (exit 3)."""
 
     def __init__(self, server_url: str) -> None:
         self.username = "device-token " + server_url
 
     def get(self) -> str | None:
-        import keyring  # Windows only: a dependency there, absent elsewhere
+        try:
+            import keyring  # Windows only: a dependency there, absent elsewhere
 
-        return keyring.get_password(KEYRING_SERVICE, self.username) or None
+            return keyring.get_password(KEYRING_SERVICE, self.username) or None
+        except Exception as error:  # noqa: BLE001 - any keyring failure, by class name only
+            raise _keyring_failed(error) from None
 
     def set(self, token: str) -> None:
-        import keyring
-
-        keyring.set_password(KEYRING_SERVICE, self.username, token)
+        self._set(self.username, token)
 
     def delete(self) -> None:
-        import keyring
-        import keyring.errors
+        self._delete(self.username)
 
+    def probe(self) -> None:
+        # Its own entry, so the stored token is never touched.
+        self._set(self.username + " (probe)", "probe")
+        self._delete(self.username + " (probe)")
+
+    @staticmethod
+    def _set(username: str, secret: str) -> None:
         try:
-            keyring.delete_password(KEYRING_SERVICE, self.username)
-        except keyring.errors.PasswordDeleteError:
-            pass
+            import keyring
+
+            keyring.set_password(KEYRING_SERVICE, username, secret)
+        except Exception as error:  # noqa: BLE001 - any keyring failure, by class name only
+            raise _keyring_failed(error) from None
+
+    @staticmethod
+    def _delete(username: str) -> None:
+        try:
+            import keyring
+            import keyring.errors
+
+            try:
+                keyring.delete_password(KEYRING_SERVICE, username)
+            except keyring.errors.PasswordDeleteError:
+                pass  # nothing stored
+        except Exception as error:  # noqa: BLE001 - any keyring failure, by class name only
+            raise _keyring_failed(error) from None
+
+
+def _keyring_wanted(environ: Mapping[str, str], platform: str | None) -> bool:
+    platform = sys.platform if platform is None else platform
+    return platform == "win32" and environ.get("DROP_TOKEN_STORE") != "file"
+
+
+def token_store_for(directory: Path, environ: Mapping[str, str], server_url: str,
+                    platform: str | None = None) -> TokenStore:
+    """Where the token for `server_url` is kept: the keyring on Windows unless
+    `DROP_TOKEN_STORE=file`, a file in `directory` everywhere else (`platform` defaults to
+    `sys.platform`)."""
+    if _keyring_wanted(environ, platform):
+        return KeyringTokenStore(server_url)
+    return FileTokenStore(directory)
 
 
 def token_store(
-    directory: Path, environ: Mapping[str, str], platform: str = sys.platform
+    directory: Path, environ: Mapping[str, str], platform: str | None = None
 ) -> TokenStore:
-    """The keyring on Windows (its entry named after the configured server, so call this once
-    a configuration is saved) unless `DROP_TOKEN_STORE=file`; the file everywhere else."""
-    if platform == "win32" and environ.get("DROP_TOKEN_STORE") != "file":
-        cfg = load_config(directory)
-        if cfg is None:
-            raise not_enrolled()
-        return KeyringTokenStore(cfg.server_url)
-    return FileTokenStore(directory)
+    """The store for the configured server. On Windows the keyring entry is named after that
+    server, so without a configuration this raises `not_enrolled`."""
+    if not _keyring_wanted(environ, platform):
+        return FileTokenStore(directory)
+    cfg = load_config(directory)
+    if cfg is None:
+        raise not_enrolled()
+    return KeyringTokenStore(cfg.server_url)

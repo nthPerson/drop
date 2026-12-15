@@ -5,6 +5,7 @@ understands (426), and carries the device token when there is one. The token nev
 an error, a hint or a log.
 """
 
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -20,10 +21,23 @@ from drop.cli.errors import (
 )
 from drop.common.version import VERSION
 
+WHEEL_NAME = re.compile(r"nth_drop-[0-9A-Za-z.+!_-]+-py3-none-any\.whl")
+
 
 def _unreachable() -> CliError:
     return CliError("unreachable", "The Drop server cannot be reached.",
                     exit_code=EXIT_UNREACHABLE, hint=DOCTOR_HINT)
+
+
+def bad_response() -> CliError:
+    return CliError("bad_response", "The server's answer was not what Drop expected.",
+                    exit_code=EXIT_UNREACHABLE, hint=DOCTOR_HINT)
+
+
+def _request_failed(error: httpx.RequestError) -> CliError:
+    # Connecting, sending or receiving failed: unreachable. Anything else (an answer that
+    # cannot be decoded, a redirect loop) means the answer was not Drop's.
+    return _unreachable() if isinstance(error, httpx.TransportError) else bad_response()
 
 
 def response_json(response: httpx.Response) -> object:
@@ -43,7 +57,9 @@ class ApiClient:
         self.base_url = base_url.rstrip("/")
         self._token = token
         self._owns_http = http is None
-        self._http = httpx.Client(timeout=timeout) if http is None else http
+        # trust_env off: tailnet traffic never needs a proxy, and a proxy from the environment
+        # (or the Windows registry) must never see requests that carry the device token.
+        self._http = httpx.Client(timeout=timeout, trust_env=False) if http is None else http
 
     def close(self) -> None:
         if self._owns_http:
@@ -65,8 +81,8 @@ class ApiClient:
             return self._http.request(method, self.base_url + path,
                                       headers={**self._headers(versioned), **(headers or {})},
                                       **kwargs)
-        except httpx.TransportError:
-            raise _unreachable() from None
+        except httpx.RequestError as error:
+            raise _request_failed(error) from None
 
     def _checked(self, response: httpx.Response) -> httpx.Response:
         if response.status_code == 426:
@@ -80,8 +96,7 @@ class ApiClient:
     def _json(self, response: httpx.Response) -> dict[str, Any]:
         body = response_json(self._checked(response))
         if not isinstance(body, dict):
-            raise CliError("bad_response", "The server's answer was not what Drop expected.",
-                           exit_code=EXIT_UNREACHABLE, hint=DOCTOR_HINT)
+            raise bad_response()
         return body
 
     def install_command(self) -> str | None:
@@ -92,7 +107,9 @@ class ApiClient:
             return None
         body = response_json(response)
         wheel = body.get("wheel") if isinstance(body, dict) else None
-        if response.status_code != 200 or not isinstance(wheel, str):
+        # The hint is a shell command a model may run: only a plain wheel name goes into it.
+        if response.status_code != 200 or not isinstance(wheel, str) \
+                or not WHEEL_NAME.fullmatch(wheel):
             return None
         return f'uv tool install --reinstall "nth-drop @ {self.base_url}/client/{wheel}"'
 
@@ -128,5 +145,5 @@ class ApiClient:
                     response.read()
                     self._checked(response)
                 yield response
-        except httpx.TransportError:
-            raise _unreachable() from None
+        except httpx.RequestError as error:
+            raise _request_failed(error) from None

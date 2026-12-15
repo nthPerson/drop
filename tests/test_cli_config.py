@@ -108,3 +108,33 @@ def test_real_keyring_round_trip():
     finally:
         store.delete()
     assert store.get() is None
+
+
+def test_keyring_failures_are_a_cli_error_without_the_token(tmp_path, monkeypatch):
+    def fail(*args):
+        raise OSError("CredWrite failed: 1312 drop_" + "z" * 43)
+
+    errors_ns = types.SimpleNamespace(PasswordDeleteError=type("E", (Exception,), {}))
+    monkeypatch.setitem(sys.modules, "keyring", types.SimpleNamespace(
+        get_password=fail, set_password=fail, delete_password=fail, errors=errors_ns))
+    monkeypatch.setitem(sys.modules, "keyring.errors", errors_ns)
+    store = KeyringTokenStore(SERVER)
+    for call in (store.get, lambda: store.set("drop_" + "z" * 43), store.delete, store.probe):
+        with pytest.raises(CliError) as e:
+            call()
+        assert (e.value.code, e.value.exit_code) == ("token_store_unavailable", 3)
+        assert "DROP_TOKEN_STORE=file" in e.value.hint and "OSError" in e.value.hint
+        assert "drop_" not in e.value.message + e.value.hint
+
+
+def test_probes_leave_the_real_token_alone(tmp_path, monkeypatch):
+    saved = _fake_keyring(monkeypatch)
+    keyring_store = KeyringTokenStore(SERVER)
+    keyring_store.set("drop_" + "a" * 43)
+    keyring_store.probe()
+    assert saved == {("drop", "device-token " + SERVER): "drop_" + "a" * 43}
+    file_store = FileTokenStore(tmp_path / "cfg")
+    file_store.set("drop_" + "b" * 43)
+    file_store.probe()
+    assert file_store.get() == "drop_" + "b" * 43
+    assert [p.name for p in (tmp_path / "cfg").iterdir()] == ["token"]

@@ -2,7 +2,8 @@
 
 With `--json` anywhere on the line, a command prints exactly one object to stdout,
 `{"ok": true, ...}` or `{"ok": false, "error": {"code", "message", "hint"}}`, and its exit code
-says what happened (`drop.cli.errors`). Without it, results go to stdout and errors to stderr.
+says what happened (`drop.cli.errors`); an unexpected failure is `internal` (exit 4). Without
+it, results go to stdout and errors to stderr, with control and bidi characters escaped.
 """
 
 import argparse
@@ -16,11 +17,12 @@ from typing import Any, NoReturn, TextIO
 import httpx
 
 from drop.cli import cmd_basic, cmd_send
-from drop.cli.errors import EXIT_INTERRUPTED, EXIT_USAGE, CliError
-from drop.cli.output import Context, Result
+from drop.cli.errors import EXIT_INTERRUPTED, EXIT_UNREACHABLE, EXIT_USAGE, CliError
+from drop.cli.output import Context, Result, terminal_safe
 from drop.common.version import VERSION
 
 COMMANDS = (cmd_basic, cmd_send)
+INTERNAL_HINT = "drop failed unexpectedly. Run drop doctor; if it passes, this is a bug in drop."
 
 
 class _Parser(argparse.ArgumentParser):
@@ -61,9 +63,9 @@ def _report_error(error: CliError, as_json: bool, stdout: TextIO, stderr: TextIO
     if as_json:
         _emit({"ok": False, "error": error.as_json()}, stdout)
     else:
-        stderr.write(f"drop: {error.message}\n")
+        stderr.write(terminal_safe(f"drop: {error.message}") + "\n")
         if error.hint:
-            stderr.write(f"hint: {error.hint}\n")
+            stderr.write(terminal_safe(f"hint: {error.hint}") + "\n")
     return error.exit_code
 
 
@@ -103,6 +105,12 @@ def main(
     except KeyboardInterrupt:
         return _report_error(CliError("interrupted", "Interrupted.", exit_code=EXIT_INTERRUPTED),
                              as_json, stdout, stderr)
+    except Exception as unexpected:  # noqa: BLE001 - keep the contract whatever went wrong
+        # A bug or a failure no command expected. Only the class name is reported: the
+        # exception's text could hold file names or item content.
+        return _report_error(CliError("internal", type(unexpected).__name__,
+                                      exit_code=EXIT_UNREACHABLE, hint=INTERNAL_HINT),
+                             as_json, stdout, stderr)
     finally:
         ctx.close()
     if isinstance(result, int):
@@ -110,6 +118,6 @@ def main(
     if as_json:
         _emit({"ok": True, **result.data}, stdout)
     else:
-        for line in result.lines:
-            stdout.write(line + "\n")
+        for line in result.lines:  # lines carry names from other devices: escape controls
+            stdout.write(terminal_safe(line) + "\n")
     return result.exit_code

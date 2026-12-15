@@ -8,7 +8,8 @@ MAX_DEPTH = 32
 MAX_MANIFEST_ENTRIES = 10_000
 MAX_FILENAME_CHARS = 200
 
-_BIDI = frozenset(chr(c) for c in (*range(0x202A, 0x202F), *range(0x2066, 0x206A)))
+# Bidirectional overrides and isolates: refused in paths, escaped on a terminal (drop.cli).
+BIDI_CHARS = frozenset(chr(c) for c in (*range(0x202A, 0x202F), *range(0x2066, 0x206A)))
 _DRIVE = re.compile(r"[A-Za-z]:")
 
 
@@ -24,7 +25,7 @@ def _is_control(ch: str) -> bool:
 
 def has_unsafe_chars(text: str) -> bool:
     """True if `text` holds a control character or a bidi override/isolate (as paths reject)."""
-    return any(_is_control(c) or c in _BIDI for c in text)
+    return any(_is_control(c) or c in BIDI_CHARS for c in text)
 
 
 def normalize_rel_path(raw: str) -> str:
@@ -41,7 +42,7 @@ def normalize_rel_path(raw: str) -> str:
         raise PathError("backslash")
     if any(_is_control(c) for c in path):
         raise PathError("control_char")
-    if any(c in _BIDI for c in path):
+    if any(c in BIDI_CHARS for c in path):
         raise PathError("bidi_override")
     segments = path.split("/")
     if any(s == "" for s in segments):

@@ -10,6 +10,7 @@ import httpx
 from drop.cli import config as client_config
 from drop.cli.api import ApiClient
 from drop.cli.errors import EXIT_OK, not_enrolled
+from drop.common.paths import BIDI_CHARS
 
 
 @dataclass
@@ -45,6 +46,10 @@ class Context:
     def token_store(self) -> client_config.TokenStore:
         return client_config.token_store(self.config_dir(), self.environ)
 
+    def token_store_for(self, server_url: str) -> client_config.TokenStore:
+        """Where the token for `server_url` will be kept (before a configuration is saved)."""
+        return client_config.token_store_for(self.config_dir(), self.environ, server_url)
+
     def client(self, server_url: str, token: str | None) -> ApiClient:
         """A client for `server_url`, closed with this context."""
         self.close()
@@ -65,3 +70,18 @@ class Context:
         if self._api is not None:
             self._api.close()
             self._api = None
+
+
+def _visible(ch: str) -> str:
+    if ch == "\t":
+        return " "
+    if ch < " " or "\x7f" <= ch <= "\x9f" or ch in BIDI_CHARS:
+        return f"\\x{ord(ch):02x}" if ord(ch) < 0x100 else f"\\u{ord(ch):04x}"
+    return ch
+
+
+def terminal_safe(line: str) -> str:
+    """`line` with every C0 and C1 control character (ESC, CR and newline too) and every bidi
+    override or isolate written as a visible escape such as `\\x1b` or `\\u202e`, and a tab as a
+    space: text from other devices can then neither move the cursor nor reorder the line."""
+    return "".join(_visible(ch) for ch in line)

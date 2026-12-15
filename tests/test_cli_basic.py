@@ -4,10 +4,12 @@ import json
 import socket
 import stat
 import sys
+import types
 from dataclasses import replace
 from datetime import UTC, datetime
 from email.utils import format_datetime
 
+import httpx
 import pytest
 from starlette.testclient import TestClient
 
@@ -16,6 +18,7 @@ from drop.cli.api import ApiClient
 from drop.cli.config import ClientConfig, FileTokenStore, save_config
 from drop.cli.errors import error_from_response
 from drop.cli.main import build_parser, main
+from drop.cli.output import terminal_safe
 from drop.cli.refs import parse_since
 from drop.common.timeutil import now_utc
 from drop.common.version import VERSION
@@ -400,3 +403,199 @@ def test_an_interrupt_is_exit_130(enrolled_cli, monkeypatch):
     monkeypatch.setattr("drop.cli.cmd_basic.ls", interrupted)
     r = enrolled_cli("ls", "--json")
     assert (r.code, r.out["ok"], r.out["error"]["code"]) == (130, False, "interrupted")
+
+
+# --- fix round 1: errors outside CliError, unexpected bodies, terminal safety -----------------
+
+
+def _mock_cli(tmp_path, handler, *argv, enrolled=True, environ=None):
+    """Runs `drop` against `handler` (an httpx.MockTransport handler) instead of a server."""
+    cfg_dir = tmp_path / "mock-cfg"
+    if enrolled:
+        save_config(cfg_dir, ClientConfig("http://127.0.0.1:8761", "01JF0000000000000000000000",
+                                          "lark-dev"))
+        FileTokenStore(cfg_dir).set("drop_" + "a" * 43)
+    out, err = io.StringIO(), io.StringIO()
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        code = main(list(argv), http=http, stdout=out, stderr=err, environ=environ or {
+            "DROP_CONFIG_DIR": str(cfg_dir), "DROP_TOKEN_STORE": "file"})
+    text = out.getvalue()
+    return code, json.loads(text) if "--json" in argv else text, err.getvalue()
+
+
+def test_an_unexpected_error_is_internal_exit_4_without_its_text(enrolled_cli, monkeypatch):
+    def broken(args, ctx):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr("drop.cli.cmd_basic.ls", broken)
+    r = enrolled_cli("ls", "--json")
+    assert (r.code, r.out["ok"], r.out["error"]["code"]) == (4, False, "internal")
+    assert r.out["error"]["message"] == "RuntimeError"
+    assert "secret" not in json.dumps(r.out) + r.err
+    human = enrolled_cli("ls")
+    assert human.code == 4 and "RuntimeError" in human.err and "secret" not in human.err
+
+
+@pytest.mark.parametrize("exc", [httpx.DecodingError("bad gzip"),
+                                 httpx.TooManyRedirects("loop")])
+def test_request_errors_that_are_not_transport_errors_are_exit_4(tmp_path, exc):
+    def handler(request):
+        raise exc
+
+    code, out, _ = _mock_cli(tmp_path, handler, "ls", "--json")
+    assert (code, out["error"]["code"]) == (4, "bad_response")
+
+
+@pytest.mark.parametrize("body", [{}, {"device": {}}, {"device": {"id": "x", "name": "n",
+                                                                  "kind": "machine"}},
+                                  {"device": "x", "token": "t", "replaced": False}])
+def test_an_unexpected_enroll_answer_is_exit_4_and_saves_nothing(tmp_path, body):
+    def handler(request):
+        return httpx.Response(201, json=body)
+
+    code, out, _ = _mock_cli(tmp_path, handler, "enroll", "00000-00000", "--server",
+                             "http://127.0.0.1:8761", "--json", enrolled=False)
+    assert (code, out["error"]["code"]) == (4, "bad_response")
+    assert not (tmp_path / "mock-cfg" / "config.json").exists()
+
+
+def test_an_unexpected_me_answer_fails_the_token_check(tmp_path):
+    def handler(request):
+        if request.url.path == "/client/":
+            return httpx.Response(404, json={"error": {"code": "no_client", "message": "No."}})
+        return httpx.Response(200, json={"device": "lark-dev"})
+
+    code, out, _ = _mock_cli(tmp_path, handler, "doctor", "--json")
+    assert (code, out["error"]["code"]) == (4, "bad_response")
+    assert [c["ok"] for c in out["checks"]][:3] == [True, True, False]
+
+
+def _failing_keyring(monkeypatch):
+    def fail(*args):
+        raise OSError("CredWrite failed: 1312 " + "drop_" + "z" * 43)
+
+    errors_ns = types.SimpleNamespace(PasswordDeleteError=type("PasswordDeleteError",
+                                                               (Exception,), {}))
+    fake = types.SimpleNamespace(get_password=fail, set_password=fail, delete_password=fail,
+                                 errors=errors_ns)
+    monkeypatch.setitem(sys.modules, "keyring", fake)
+    monkeypatch.setitem(sys.modules, "keyring.errors", errors_ns)
+    monkeypatch.setattr("drop.cli.config.sys", types.SimpleNamespace(platform="win32"))
+
+
+def test_a_failing_keyring_stops_enroll_before_the_code_is_used(cli, conn, tailnet_app,
+                                                                 tmp_path, monkeypatch):
+    _failing_keyring(monkeypatch)
+    code = enrollment.mint_code(conn, now_utc()).code
+    out = io.StringIO()
+    with TestClient(tailnet_app, base_url="http://127.0.0.1:8761") as http:
+        exit_code = main(["enroll", code, "--server", "http://127.0.0.1:8761", "--name",
+                          "lark-dev", "--json"], http=http, stdout=out, stderr=io.StringIO(),
+                         environ={"DROP_CONFIG_DIR": str(tmp_path / "kr")})
+    body = json.loads(out.getvalue())
+    assert (exit_code, body["error"]["code"]) == (3, "token_store_unavailable")
+    assert "DROP_TOKEN_STORE=file" in body["error"]["hint"] and "drop_" not in out.getvalue()
+    r = cli("enroll", code, "--server", "http://127.0.0.1:8761", "--name", "lark-dev", "--json")
+    assert r.code == 0 and r.out["replaced"] is False  # the code was never used
+
+
+def test_an_unwritable_config_dir_stops_enroll_before_the_code_is_used(cli, conn, tailnet_app,
+                                                                        tmp_path):
+    not_a_dir = tmp_path / "file"
+    not_a_dir.write_text("x")
+    code = enrollment.mint_code(conn, now_utc()).code
+    out = io.StringIO()
+    with TestClient(tailnet_app, base_url="http://127.0.0.1:8761") as http:
+        exit_code = main(["enroll", code, "--server", "http://127.0.0.1:8761", "--json"],
+                         http=http, stdout=out, stderr=io.StringIO(),
+                         environ={"DROP_CONFIG_DIR": str(not_a_dir), "DROP_TOKEN_STORE": "file"})
+    assert (exit_code, json.loads(out.getvalue())["error"]["code"]) == (3, "config_unwritable")
+    assert cli("enroll", code, "--server", "http://127.0.0.1:8761", "--name", "lark-dev").code == 0
+
+
+def test_the_cli_never_uses_proxy_settings_from_the_environment():
+    api = ApiClient("https://host.example.ts.net:8443", None)
+    try:
+        assert api._http.trust_env is False
+    finally:
+        api.close()
+
+
+@pytest.mark.parametrize("wheel", ['nth_drop-1";rm -rf ~;"-py3-none-any.whl',
+                                   "nth_drop-1 x-py3-none-any.whl", "other-1-py3-none-any.whl",
+                                   "nth_drop-1-py3-none-any.whl\nrm"])
+def test_the_install_hint_names_only_a_plain_wheel(wheel):
+    def handler(request):
+        return httpx.Response(200, json={"version": "1", "wheel": wheel})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        api = ApiClient("http://127.0.0.1:8761", None, http=http)
+        assert api.install_command() is None
+        assert "uv tool" not in api.too_old("0.2.0").hint
+        good = ApiClient("http://127.0.0.1:8761", None, http=httpx.Client(
+            transport=httpx.MockTransport(lambda r: httpx.Response(
+                200, json={"version": "1", "wheel": "nth_drop-1.2.3+local-py3-none-any.whl"}))))
+        assert good.install_command() == ('uv tool install --reinstall "nth-drop @ '
+                                          'http://127.0.0.1:8761/client/'
+                                          'nth_drop-1.2.3+local-py3-none-any.whl"')
+
+
+def _hostile_item():
+    return {"id": "01JF0000000000000000000001", "kind": "file",
+            "title": "evil\x1b[2J\nsecond line\u202e", "text": None,
+            "sender": {"id": "01JF0000000000000000000002", "name": "bad\x1b]0;x\x07name",
+                       "kind": "browser"},
+            "created_at": "2026-12-14T10:00:00Z", "expires_at": "2027-01-13T10:00:00Z",
+            "pinned": False, "total_bytes": 1, "file_count": 1,
+            "entries": [{"path": "dir\x9b31m/f.txt", "type": "file", "size": 1, "mime": None}]}
+
+
+def _has_unsafe(text: str) -> bool:
+    return any((c < " " and c != "\n") or "\x7f" <= c <= "\x9f" or "\u202a" <= c <= "\u202e"
+               or "\u2066" <= c <= "\u2069" for c in text)
+
+
+def test_ls_and_show_human_output_cannot_drive_the_terminal(tmp_path):
+    def handler(request):
+        if request.url.path == "/api/v1/items":
+            return httpx.Response(200, json={"items": [_hostile_item()], "next_before": None})
+        return httpx.Response(200, json=_hostile_item())
+
+    code, out, _ = _mock_cli(tmp_path, handler, "ls")
+    assert code == 0 and len(out.splitlines()) == 1 and not _has_unsafe(out)
+    assert "\\x1b" in out
+    code, out, _ = _mock_cli(tmp_path, handler, "show", "01JF0000000000000000000001")
+    assert code == 0 and not _has_unsafe(out)
+    code, out, _ = _mock_cli(tmp_path, handler, "ls", "--json")
+    assert out["items"][0]["name"] == "evil\x1b[2J\nsecond line\u202e"  # JSON is unchanged
+
+
+def test_an_error_hint_cannot_drive_the_terminal(enrolled_cli, client):
+    assert client.post("/api/v1/devices", json={"name": "ph\x1b[2Jone", "kind": "phone",
+                                                "platform": "ios"}).status_code == 201
+    r = enrolled_cli("ls", "--from", "nosuch")
+    assert r.code == 2 and "ph\\x1b[2Jone" in r.err and not _has_unsafe(r.err)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows file names cannot hold ESC")
+def test_a_skipped_file_name_cannot_drive_the_terminal(enrolled_cli, tmp_path):
+    p = tmp_path / "proj"
+    p.mkdir()
+    (p / "a.txt").write_text("a")
+    (p / "x\x1b[2J.log").write_text("x")
+    r = enrolled_cli("send", str(p), "--exclude", "*.log")
+    assert r.code == 0 and "x\\x1b[2J.log" in r.out and not _has_unsafe(r.out)
+
+
+@pytest.mark.parametrize("line,want", [
+    ("plain é 文字", "plain é 文字"), ("a\tb", "a b"), ("a\nb\r", "a\\x0ab\\x0d"),
+    ("\x1b[31m", "\\x1b[31m"), ("\x7f\x9b", "\\x7f\\x9b"),
+    ("\u202eabc\u2066", "\\u202eabc\\u2066")])
+def test_terminal_safe(line, want):
+    assert terminal_safe(line) == want
+
+
+def test_show_keeps_the_text_lines_readable(enrolled_cli, mclient):
+    mclient.post("/api/v1/items", json={"kind": "text", "text": "one\r\ntwo\nthree\u202e"})
+    out = enrolled_cli("show", "latest").out
+    assert out.endswith('">\none\ntwo\nthree\\u202e\n</drop-item>\n')

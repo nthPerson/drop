@@ -9,8 +9,8 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlsplit
 
-from drop.cli.api import ApiClient, response_json
-from drop.cli.config import ClientConfig, load_config, save_config
+from drop.cli.api import ApiClient, bad_response, response_json
+from drop.cli.config import ClientConfig, check_writable, load_config, save_config
 from drop.cli.errors import (
     ENROLL_HINT,
     EXIT_AUTH,
@@ -97,6 +97,16 @@ def _host_name() -> str:
     return socket.gethostname().split(".")[0].lower()
 
 
+def _enrolled(body: dict[str, Any]) -> tuple[dict[str, str], str, bool]:
+    """The device, token and `replaced` flag from the enrol answer; `bad_response` otherwise."""
+    device, token, replaced = body.get("device"), body.get("token"), body.get("replaced")
+    if not (isinstance(device, dict) and all(isinstance(device.get(k), str) and device[k]
+                                             for k in ("id", "name", "kind"))
+            and isinstance(token, str) and token and isinstance(replaced, bool)):
+        raise bad_response()
+    return {k: device[k] for k in ("id", "name", "kind")}, token, replaced
+
+
 def enroll(args: argparse.Namespace, ctx: Context) -> Result:
     directory = ctx.config_dir()
     if args.server is not None:
@@ -111,21 +121,26 @@ def enroll(args: argparse.Namespace, ctx: Context) -> Result:
             raise CliError("no_server", "This machine has no server yet.", exit_code=EXIT_USAGE,
                            hint="Run: drop enroll CODE --server https://HOST:PORT")
         server = old.server_url
-    body = ctx.client(server, None).post_json("/api/v1/enroll", {
+    # Redeeming the code gives the machine a new token and kills its old one, so first make
+    # sure both the configuration and the token can be stored.
+    check_writable(directory)
+    store = ctx.token_store_for(server)
+    store.probe()
+    device, token, replaced = _enrolled(ctx.client(server, None).post_json("/api/v1/enroll", {
         "code": args.code,
         "name": args.name if args.name is not None else _host_name(),
         "platform": platform.system().lower() or "unknown",
-    })
-    device = body["device"]
+    }))
     if old is not None and old.server_url != server:
-        ctx.token_store().delete()  # the keyring holds one entry per server
+        try:
+            ctx.token_store().delete()  # the keyring holds one entry per server
+        except CliError:
+            pass  # a stale entry for the old server does no harm
     save_config(directory, ClientConfig(server, device["id"], device["name"]))
-    ctx.token_store().set(body["token"])
-    replaced = bool(body["replaced"])
+    store.set(token)
     line = f"Enrolled this machine as {device['name']} with {server}"
     line += f", replacing the earlier enrolment of {device['name']}." if replaced else "."
-    return Result({"device": {k: device[k] for k in ("id", "name", "kind")},
-                   "server_url": server, "replaced": replaced}, [line])
+    return Result({"device": device, "server_url": server, "replaced": replaced}, [line])
 
 
 # --- doctor ---------------------------------------------------------------------------------
@@ -179,8 +194,12 @@ class _Doctor:
         if not self.server_ok or self.api is None or self.cfg is None:
             raise _NotChecked
         # Without Drop-Client-Version, so a client too old is reported by the version check.
-        self.me = self.api.get_json("/api/v1/me", versioned=False)
-        device = self.me["device"]
+        me = self.api.get_json("/api/v1/me", versioned=False)
+        device, server = me.get("device"), me.get("server")
+        if not (isinstance(device, dict) and isinstance(device.get("id"), str)
+                and isinstance(device.get("name"), str) and isinstance(server, dict)):
+            raise bad_response()
+        self.me = me
         if device["id"] != self.cfg.device_id:
             raise CliError("wrong_device",
                            f"The token is {device['name']}'s, not {self.cfg.device_name}'s.",
@@ -316,16 +335,17 @@ def ls(args: argparse.Namespace, ctx: Context) -> Result:
         params["pinned"] = "true"
     page = api.get_json("/api/v1/items", params)
     now = datetime.now(UTC)
-    lines = []
+    summaries, lines = [], []
     for item in page["items"]:
+        summary = _summary(item)
+        summaries.append(summary)
         text = item["text"] if item["kind"] in ("text", "link") else None
         quoted = "" if text is None else json.dumps(text[:HUMAN_PREVIEW_CHARS], ensure_ascii=False)
-        sender = item["sender"]["name"] if item["sender"] else "-"
-        name = _summary(item)["name"] or ""
-        lines.append(f"{item['id']}  {item['kind']:<5}  {sender}  "
-                     f"{_age(item['created_at'], now):>4}  {name}  {quoted}".rstrip())
-    return Result({"items": [_summary(i) for i in page["items"]],
-                   "next_before": page["next_before"]}, lines)
+        # main() escapes control and bidi characters in every human line.
+        lines.append(f"{item['id']}  {item['kind']:<5}  {summary['sender'] or '-'}  "
+                     f"{_age(item['created_at'], now):>4}  {summary['name'] or ''}  "
+                     f"{quoted}".rstrip())
+    return Result({"items": summaries, "next_before": page["next_before"]}, lines)
 
 
 def show(args: argparse.Namespace, ctx: Context) -> Result:
@@ -347,5 +367,6 @@ def show(args: argparse.Namespace, ctx: Context) -> Result:
         lines += [f"  {e['path']}{'/' if e['type'] == 'dir' else ''}"
                   f"{'' if e['size'] is None else '  ' + str(e['size'])}" for e in entries]
     if content is not None:
-        lines.append(content)
+        # One line each (CRLF counts as one break); main() escapes any other control character.
+        lines += content.replace("\r\n", "\n").split("\n")
     return Result({"item": {**summary, "content": content, "entries": entries}}, lines)
