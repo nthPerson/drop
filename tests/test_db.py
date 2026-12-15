@@ -119,9 +119,9 @@ def test_event_log_tx_rolls_back_and_does_not_notify_when_commit_fails(conn):
     assert log.since(0) == []
 
 
-def test_0004_renames_colliding_non_machines(tmp_path, monkeypatch):
-    import sqlite3
-
+def _db_before_0004(tmp_path, monkeypatch, rows):
+    """A database at schema 3 holding `rows` (name, kind, revoked, id or None for a new one),
+    inserted oldest first; the ids by name, and the full list of migrations."""
     from drop.common.ids import new_id
     from drop.server import db
 
@@ -130,13 +130,25 @@ def test_0004_renames_colliding_non_machines(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "_migration_files", lambda: [m for m in every if m[0] <= 3])
     assert db.migrate(c) == 3
     ids = {}
-    for name, kind in (("box", "machine"), ("Box", "browser"), ("pad", "browser"),
-                       ("PAD", "phone"), ("solo", "browser")):
-        ids[name] = new_id()  # ids are ULIDs: each later than the one before
-        c.execute("INSERT INTO devices (id, name, kind, created_at) VALUES (?, ?, ?, ?)",
-                  (ids[name], name, kind, "2026-12-01T00:00:00Z"))
-    c.execute("UPDATE devices SET revoked_at = '2026-12-02T00:00:00Z' WHERE name = 'pad'")
+    for name, kind, revoked, id_ in rows:
+        ids[name] = id_ or new_id()  # ids are ULIDs: each later than the one before
+        c.execute("INSERT INTO devices (id, name, kind, created_at, revoked_at) VALUES"
+                  " (?, ?, ?, '2026-12-01T00:00:00Z', ?)",
+                  (ids[name], name, kind, "2026-12-02T00:00:00Z" if revoked else None))
     monkeypatch.setattr(db, "_migration_files", lambda: every)
+    return c, ids, every
+
+
+def test_0004_renames_colliding_non_machines(tmp_path, monkeypatch):
+    import sqlite3
+
+    from drop.common.ids import new_id
+    from drop.server import db
+
+    c, ids, every = _db_before_0004(tmp_path, monkeypatch, [
+        ("box", "machine", False, None), ("Box", "browser", False, None),
+        ("pad", "browser", True, None), ("PAD", "phone", False, None),
+        ("solo", "browser", False, None)])
     assert db.migrate(c) == max(v for v, _ in every)
     names = {r["id"]: r["name"] for r in c.execute("SELECT id, name FROM devices")}
     assert names == {ids["box"]: "box", ids["Box"]: f"Box ({ids['Box'][-4:]})",
@@ -146,3 +158,48 @@ def test_0004_renames_colliding_non_machines(tmp_path, monkeypatch):
     with pytest.raises(sqlite3.IntegrityError):
         c.execute("INSERT INTO devices (id, name, kind, created_at) VALUES (?, 'BOX', 'browser',"
                   " '2026-12-03T00:00:00Z')", (new_id(),))
+
+
+def test_0004_builds_its_index_on_anything_m1_could_hold(tmp_path, monkeypatch):
+    """M1 let the owner rename a machine to any text and matched enrolment names exactly, so
+    machines can collide too; three or more rows can collide; a short suffix can itself be
+    taken. Every name ends up unique ignoring case, and no row is lost."""
+    from drop.common.ids import new_id
+    from drop.server import db
+
+    older_tab, tab = new_id(), new_id()
+    base = new_id()[:21]  # ids in order whose last four characters are alike for CAM and cam
+    c, ids, every = _db_before_0004(tmp_path, monkeypatch, [
+        # M1: thinkpad renamed Thinkpad in the web app, then enrolled again as thinkpad
+        ("Thinkpad", "machine", False, None), ("thinkpad", "machine", False, None),
+        # the same, the older one since revoked, and a browser and a phone on the name too
+        ("Desk", "machine", True, None), ("DESK", "machine", False, None),
+        ("desk", "browser", False, None),
+        # three browsers, the oldest keeps its name
+        ("Pixel", "browser", False, None), ("PIXEL", "browser", True, None),
+        ("pixel", "phone", False, None),
+        # a short suffix that is already somebody's name
+        ("Tab", "browser", False, older_tab), (f"tab ({tab[-4:]})", "browser", False, None),
+        ("TAB", "browser", False, tab),
+        # two rows whose ids end alike, so their short suffixes would collide
+        ("Cam", "browser", False, base + "0ZZZZ"), ("CAM", "browser", False, base + "1AAAA"),
+        ("cam", "phone", False, base + "2AAAA")])
+    assert db.migrate(c) == max(v for v, _ in every)
+    names = {r["id"]: r["name"] for r in c.execute("SELECT id, name FROM devices")}
+
+    def short(n):
+        return f"{n} ({ids[n][-4:]})"
+
+    assert names == {
+        # a lower-case machine name is the one a CLI stored at enrolment: it is kept
+        ids["Thinkpad"]: short("Thinkpad"), ids["thinkpad"]: "thinkpad",
+        ids["Desk"]: "Desk", ids["DESK"]: short("DESK"), ids["desk"]: short("desk"),
+        ids["Pixel"]: "Pixel", ids["PIXEL"]: short("PIXEL"), ids["pixel"]: short("pixel"),
+        ids["Tab"]: "Tab", ids[f"tab ({tab[-4:]})"]: f"tab ({tab[-4:]})",
+        ids["TAB"]: f"TAB ({tab})",
+        ids["Cam"]: "Cam", ids["CAM"]: f"CAM ({ids['CAM']})", ids["cam"]: f"cam ({ids['cam']})",
+    }
+    assert len({n.lower() for n in names.values()}) == len(names) == 14
+    assert c.execute("SELECT name FROM sqlite_master WHERE name = 'devices_name_nocase'"
+                     ).fetchone() is not None
+    assert c.execute("SELECT count(*) FROM sqlite_temp_master").fetchone()[0] == 0
