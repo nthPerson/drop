@@ -276,6 +276,22 @@ describe("a refused Retry or Cancel (409)", () => {
     expect(line).toHaveFocus();
   });
 
+  test("when the delivery read again is unchanged, the button is still there and keeps the focus", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url.endsWith("/retry") ? json(409, { error: { code: "not_retryable", message: "No." } }) : json(200, failed(1)),
+      ),
+    );
+    render(<Live start={failed(1)} />);
+    const retry = screen.getByRole("button", { name: "Retry" });
+    retry.focus();
+    await act(async () => fireEvent.click(retry));
+    expect(screen.getByRole("alert")).toHaveTextContent(/^Couldn't retry: only a failed delivery can be retried/);
+    expect(screen.getByRole("button", { name: "Retry" })).toBe(retry);
+    expect(retry).toHaveFocus();
+  });
+
   test("when reading it again fails too, the sentence stays and the button works again", async () => {
     vi.stubGlobal(
       "fetch",

@@ -51,7 +51,8 @@ function StateIcon({ state }: { state: ReceiptState }) {
  * colour, then the C9 sentence in `--muted` (`--text` for a failure); the words say the state, so
  * colour is never all there is. A delivered folder line copies the full path; a failed one has
  * Retry, a pending or claimed one Cancel. Past three, a card shows the newest three and "and N
- * more". Results in list pages carry at most 100 renames; no line reads them.
+ * more". Results in list pages carry at most 100 renames; a card's lines do not read them, and the
+ * preview's (`renames`, from the item read whole) list them.
  */
 export function Receipts({ item, devices, onChanged, all = false, renames = false }: Props) {
   const [expanded, setExpanded] = useState(false);
@@ -119,12 +120,16 @@ function ReceiptLine({ delivery: d, online, renames, onUpdated }: LineProps) {
     return () => clearTimeout(t);
   }, [copied]);
 
-  /** The line from the server's copy; when its button went with the old state, the line takes the focus. */
+  /**
+   * The line from the server's copy. When the button pressed went with the old state (gone, or
+   * replaced by the other action), the line takes the focus; when it is still there (the delivery
+   * read again after a refusal is unchanged), it keeps it. A focus the reader moved elsewhere
+   * meanwhile is left alone.
+   */
   const show = (next: Delivery) => {
     flushSync(() => onUpdated(next));
-    // Unless the reader has moved the focus elsewhere meanwhile.
     const active = document.activeElement;
-    if (active === null || active === document.body || lineRef.current?.contains(active)) lineRef.current?.focus();
+    if (active === null || active === document.body) lineRef.current?.focus();
   };
 
   const act = async (action: "retry" | "cancel") => {

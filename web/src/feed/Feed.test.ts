@@ -248,7 +248,7 @@ test("neighboursOf names the cards below and above, null at the ends, undefined 
   expect(neighboursOf(s, "Z")).toBeUndefined();
 });
 
-test("dismissing the feed's last notice moves the focus to the first card, as a delete from the preview does", async () => {
+test("dismissing the feed's last notice moves the focus to the view's h1, not to the oldest card", async () => {
   const notice = {
     id: "01JF8Z3Q4X5Y6Z7A8B9C0DEL01", item_id: null, item_label: "report.pdf",
     target: { id: "01JF0000000000000000THINKP", name: "thinkpad", kind: "machine" },
@@ -264,11 +264,17 @@ test("dismissing the feed's last notice moves the focus to the first card, as a 
       return new Response(JSON.stringify(page(["B", "A"], null)));
     }),
   );
-  render(createElement(Feed, { devices: null, thisDeviceId: "01JF0000000000000000000ME0", wide: true, onOpen: () => {} }));
+  const h1 = document.createElement("h1");
+  h1.tabIndex = -1;
+  document.body.append(h1);
+  const titleRef = { current: h1 };
+  render(createElement(Feed, { devices: null, thisDeviceId: "01JF0000000000000000000ME0", wide: true, onOpen: () => {}, titleRef }));
   const dismiss = await screen.findByRole("button", { name: "Dismiss" });
+  await screen.findByText("item A");
   dismiss.focus();
   await act(async () => dismiss.click());
-  const first = document.querySelector('[data-item-id="A"]') as HTMLElement;
-  expect(first.querySelector(".action-row button")).toHaveFocus();
+  // The first card is the oldest loaded one: focusing it would scroll away from the newest.
+  expect(h1).toHaveFocus();
+  h1.remove();
   vi.unstubAllGlobals();
 });
