@@ -9,6 +9,7 @@ import types
 from dataclasses import replace
 from datetime import UTC, datetime
 from email.utils import format_datetime
+from pathlib import Path
 
 import httpx
 import pytest
@@ -59,7 +60,7 @@ def test_enroll_output_and_config(cli, conn, tmp_path):
 
 def test_enroll_again_reuses_the_saved_server_and_says_replaced(enrolled_cli, conn):
     code = enrollment.mint_code(conn, now_utc()).code
-    r = enrolled_cli("enroll", code, "--name", "lark-dev")
+    r = enrolled_cli("enroll", code, "--name", "lark-dev", "--replace")
     assert r.code == 0 and "lark-dev" in r.out and "replac" in r.out
 
 
@@ -90,7 +91,7 @@ def test_enroll_elsewhere_stores_the_new_token_for_the_new_server(enrolled_cli, 
     old_token = (tmp_path / "cfg" / "token").read_text(encoding="utf-8").splitlines()[0]
     code = enrollment.mint_code(conn, now_utc()).code
     r = enrolled_cli("enroll", code, "--server", "http://localhost:8761", "--name", "lark-dev",
-                     "--json")
+                     "--replace", "--json")
     assert r.code == 0 and r.out["server_url"] == "http://localhost:8761"
     cfg = json.loads((tmp_path / "cfg" / "config.json").read_text())
     assert cfg["server_url"] == "http://localhost:8761"
@@ -166,15 +167,16 @@ def test_enroll_elsewhere_drops_the_old_keyring_entry_and_survives_failing_to(cl
     monkeypatch.setitem(sys.modules, "keyring.errors", errors_ns)
     monkeypatch.setattr("drop.cli.config._keyring_wanted", lambda environ, platform: True)
     fail_delete = False
-    for server in ("http://127.0.0.1:8761", "http://localhost:8761"):
+    for i, server in enumerate(("http://127.0.0.1:8761", "http://localhost:8761")):
+        replace_flag = ["--replace"] if i else []  # every pass after the first re-uses lark-dev
         r = cli("enroll", enrollment.mint_code(conn, now_utc()).code, "--server", server,
-                "--name", "lark-dev", "--json")
+                "--name", "lark-dev", *replace_flag, "--json")
         assert r.code == 0, r
     assert list(entries) == ["device-token http://localhost:8761"]
     fail_delete = True
     for server in ("http://127.0.0.1:8761", "http://localhost:8761"):
         r = cli("enroll", enrollment.mint_code(conn, now_utc()).code, "--server", server,
-                "--name", "lark-dev", "--json")
+                "--name", "lark-dev", "--replace", "--json")
         assert r.code == 0, r  # a stale entry left behind does no harm
     assert sorted(entries) == ["device-token http://127.0.0.1:8761",
                                "device-token http://localhost:8761"]
@@ -260,7 +262,8 @@ def test_errors_in_human_mode_go_to_stderr(cli):
 def test_a_replaced_token_is_exit_3(enrolled_cli, make_cli, conn, tmp_path):
     code = enrollment.mint_code(conn, now_utc()).code
     other = make_cli(tmp_path / "cfg2")
-    r = other("enroll", code, "--server", "http://127.0.0.1:8761", "--name", "lark-dev", "--json")
+    r = other("enroll", code, "--server", "http://127.0.0.1:8761", "--name", "lark-dev",
+              "--replace", "--json")
     assert r.code == 0 and r.out["replaced"] is True
     r = enrolled_cli("ls", "--json")
     assert (r.code, r.out["error"]["code"]) == (3, "bad_token")
@@ -366,7 +369,7 @@ def test_doctor_when_not_enrolled(cli):
 def test_doctor_reports_a_replaced_token(enrolled_cli, make_cli, conn, tmp_path):
     code = enrollment.mint_code(conn, now_utc()).code
     make_cli(tmp_path / "cfg2")("enroll", code, "--server", "http://127.0.0.1:8761",
-                                "--name", "lark-dev")
+                                "--name", "lark-dev", "--replace")
     d = enrolled_cli("doctor", "--json")
     assert (d.code, d.out["error"]["code"]) == (3, "bad_token")
     assert [c["ok"] for c in d.out["checks"]][:3] == [True, True, False]
@@ -644,6 +647,93 @@ def test_an_unexpected_enroll_answer_is_exit_4_and_saves_nothing(tmp_path, body)
                              "http://127.0.0.1:8761", "--json", enrolled=False)
     assert (code, out["error"]["code"]) == (4, "bad_response")
     assert "new code" in out["error"]["hint"]  # the server answered: it has used the code
+    assert not (tmp_path / "mock-cfg" / "config.json").exists()
+
+
+def _enrolled_answer(name="lark-dev"):
+    return {"device": {"id": "01JF0000000000000000000000", "name": name, "kind": "machine"},
+            "token": "drop_" + "b" * 43, "replaced": False}
+
+
+def test_enroll_replace_is_sent_only_with_the_flag(tmp_path):
+    bodies = []
+
+    def handler(request):
+        assert request.url.path == "/api/v1/enroll"
+        bodies.append(json.loads(request.content))
+        return httpx.Response(201, json=_enrolled_answer())
+
+    base = ("enroll", "00000-00000", "--server", "http://127.0.0.1:8761", "--name", "lark-dev",
+            "--json")
+    assert _mock_cli(tmp_path, handler, *base, enrolled=False)[0] == 0
+    assert _mock_cli(tmp_path, handler, *base, "--replace", enrolled=False)[0] == 0
+    assert "replace" not in bodies[0]
+    assert bodies[1]["replace"] is True
+
+
+def test_name_taken_hint_names_name_and_replace(tmp_path):
+    def handler(request):
+        return httpx.Response(409, json={"error": {
+            "code": "name_taken", "message": "A machine called lark-dev is enrolled."}})
+
+    code, out, _ = _mock_cli(tmp_path, handler, "enroll", "00000-00000", "--server",
+                             "http://127.0.0.1:8761", "--name", "lark-dev", "--json",
+                             enrolled=False)
+    assert (code, out["error"]["code"]) == (5, "name_taken")
+    assert out["error"]["message"] == "A machine called lark-dev is enrolled."
+    assert out["error"]["hint"] == (
+        "Pick another name with --name NAME. If this machine takes the place of the one called "
+        "lark-dev, run drop enroll CODE --name lark-dev --replace.")
+    assert not (tmp_path / "mock-cfg" / "config.json").exists()
+
+
+@pytest.mark.parametrize("damage", [b"\xff\xfe not utf-8\n", "unreadable"])
+def test_enroll_replaces_a_damaged_token_file(cli, conn, tmp_path, monkeypatch, damage):
+    token_file = tmp_path / "cfg" / "token"
+    token_file.parent.mkdir()
+    if damage == "unreadable":
+        token_file.write_bytes(b"drop_old\n")
+        real = Path.read_text
+
+        def read_text(self, *args, **kwargs):
+            if self == token_file:
+                raise PermissionError("denied")
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+    else:
+        token_file.write_bytes(damage)
+    code = enrollment.mint_code(conn, now_utc()).code
+    r = cli("enroll", code, "--server", "http://127.0.0.1:8761", "--name", "damaged-box",
+            "--json")
+    assert r.code == 0, r
+    monkeypatch.undo()  # the new token file can be read
+    assert cli("ls", "--json").code == 0
+
+
+def test_a_damaged_token_file_is_not_enrolled(enrolled_cli, tmp_path):
+    (tmp_path / "cfg" / "token").write_bytes(b"\xff\xfe")
+    r = enrolled_cli("ls", "--json")
+    assert (r.code, r.out["error"]["code"]) == (3, "not_enrolled")
+    assert "drop enroll" in r.out["error"]["hint"]
+
+
+def test_a_token_file_that_cannot_be_read_is_config_unreadable(tmp_path):
+    (tmp_path / "token").mkdir()  # reading a folder raises an OSError that is not not-found
+    with pytest.raises(errors.CliError) as e:
+        FileTokenStore(tmp_path).get()
+    assert (e.value.code, e.value.exit_code) == ("config_unreadable", 3)
+
+
+@pytest.mark.parametrize("body", [[], "token", 7, None])
+def test_a_non_object_enroll_answer_says_the_code_is_used(tmp_path, body):
+    def handler(request):
+        return httpx.Response(201) if body is None else httpx.Response(201, json=body)
+
+    code, out, _ = _mock_cli(tmp_path, handler, "enroll", "00000-00000", "--server",
+                             "http://127.0.0.1:8761", "--json", enrolled=False)
+    assert (code, out["error"]["code"]) == (4, "bad_response")
+    assert "new code" in out["error"]["hint"]
     assert not (tmp_path / "mock-cfg" / "config.json").exists()
 
 

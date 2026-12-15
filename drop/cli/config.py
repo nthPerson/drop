@@ -158,6 +158,11 @@ class FileTokenStore:
             lines = self.path.read_text(encoding="utf-8").splitlines()
         except FileNotFoundError:
             return None
+        except OSError as error:
+            raise _unreadable(self.path.parent, error) from None
+        except ValueError:  # UnicodeDecodeError
+            raise CliError("not_enrolled", "This machine's device token file is damaged.",
+                           exit_code=EXIT_AUTH, hint=ENROLL_HINT) from None
         token = lines[0].strip() if lines else ""
         saved_for = lines[1].strip() if len(lines) > 1 else ""
         if token and saved_for and self.server_url and saved_for != self.server_url:
@@ -176,12 +181,12 @@ class FileTokenStore:
         check_writable(self.path.parent)
 
     def backup(self) -> str | None:
+        """None also for a file that cannot be read or decoded: nothing in it is worth putting
+        back, and a damaged file must not stop the enrolment that replaces it."""
         try:
             return self.path.read_text(encoding="utf-8")
-        except FileNotFoundError:
+        except (OSError, ValueError):  # FileNotFoundError and UnicodeDecodeError included
             return None
-        except (OSError, ValueError) as error:
-            raise _unreadable(self.path.parent, error) from None
 
     def restore(self, backup: str | None) -> None:
         with _writing(self.path.parent):
