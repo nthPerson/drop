@@ -4,6 +4,8 @@
 # (for example "CF_Authorization=...") enables the authenticated cache-header check; it is never
 # printed. Set DROP_ACCESS_TEAM_DOMAIN (for example yourteam.cloudflareaccess.com) to require the
 # redirect to go to exactly that Access team; unset, any cloudflareaccess.com host passes.
+# Set DROP_MCP_ORIGIN (for example https://drop-mcp.example.com) to check the Claude connector's
+# hostname as well: listener M answers there without Access in front of it.
 set -euo pipefail
 
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "$1" ]; then
@@ -15,10 +17,25 @@ cookie="${2:-}"
 # Host names compare in ASCII on purpose: [:upper:]/[:lower:] would follow the locale.
 # shellcheck disable=SC2018,SC2019
 team="$(printf '%s' "${DROP_ACCESS_TEAM_DOMAIN:-}" | tr 'A-Z' 'a-z')"
+mcp_origin="${DROP_MCP_ORIGIN:-}"
+if [ -n "$mcp_origin" ] && [[ ! "$mcp_origin" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+  echo "usage: DROP_MCP_ORIGIN must be https://<host>[:<port>], with no path" >&2
+  exit 2
+fi
 failed=0
 
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; failed=1; }
+
+# The host a Location names, in lower case, or nothing. Only a plain host (letters, digits, dots,
+# hyphens), an optional port, then a path, query, fragment or the end: userinfo ("a@b"),
+# backslashes and anything else give nothing.
+location_host() {
+  if [[ "$1" =~ ^https://([A-Za-z0-9.-]+)(:[0-9]+)?([/?#]|$) ]]; then
+    # shellcheck disable=SC2018,SC2019 # ASCII on purpose, as for $team above
+    printf '%s' "${BASH_REMATCH[1]}" | tr 'A-Z' 'a-z'
+  fi
+}
 
 # Unauthenticated request, redirects not followed: passes on a 302 whose Location is on
 # cloudflareaccess.com.
@@ -29,14 +46,7 @@ check_redirect() {
     return
   fi
   code="${out%% *}"
-  location="${out#* }"
-  host=""
-  # Only a plain host (letters, digits, dots, hyphens), an optional port, then a path, query,
-  # fragment or the end. Userinfo ("a@b"), backslashes and anything else do not parse: FAIL.
-  if [[ "$location" =~ ^https://([A-Za-z0-9.-]+)(:[0-9]+)?([/?#]|$) ]]; then
-    # shellcheck disable=SC2018,SC2019 # ASCII on purpose, as for $team above
-    host="$(printf '%s' "${BASH_REMATCH[1]}" | tr 'A-Z' 'a-z')"
-  fi
+  host="$(location_host "${out#* }")"
   if [ "$code" = 302 ] && [ -n "$team" ] && [ "$host" = "$team" ]; then
     pass "GET $path redirects to the Access login of $team"
   elif [ "$code" = 302 ] && [ -z "$team" ] && [[ "$host" =~ (^|\.)cloudflareaccess\.com$ ]]; then
@@ -140,6 +150,91 @@ else
       pass "GET /api/v1/me (authenticated) is private, no-store and not cached"
     fi
   fi
+fi
+
+# --- The Claude connector's hostname: listener M, reached without Access ---------------------
+
+# One request to M: a GET, or a POST when the arguments carry --data-raw. Sets m_code (000 when
+# no answer came; m_rc is then curl's exit status), m_host (the host a redirect's Location names)
+# and m_auth (the WWW-Authenticate header). Redirects are not followed, the body goes to
+# /dev/null, and no Origin header is sent: M refuses one that is not Claude's.
+mcp_request() {
+  local path="$1" out headers
+  shift
+  m_code=000 m_rc=0 m_host="" m_auth=""
+  out="$(curl -sS --max-time 10 -o /dev/null -D - -w '\n%{http_code} %{redirect_url}' \
+    "$@" "$mcp_origin$path" 2>/dev/null)" || m_rc=$?
+  [ "$m_rc" = 0 ] || return 0
+  out="$(printf '%s' "$out" | tr -d '\r')"
+  headers="${out%$'\n'*}"
+  out="${out##*$'\n'}"
+  m_code="${out%% *}"
+  m_host="$(location_host "${out#* }")"
+  m_auth="$(printf '%s\n' "$headers" |
+    awk 'tolower($0) ~ /^www-authenticate:/ {sub(/^[^:]*:[ \t]*/, ""); v = $0} END {print v}')"
+  if [ "$m_code" = 302 ] && { [[ "$m_host" =~ (^|\.)cloudflareaccess\.com$ ]] ||
+    { [ -n "$team" ] && [ "$m_host" = "$team" ]; }; }; then
+    behind_access=1
+  fi
+}
+
+# What M answered, for a FAIL line: "401", "302 (to x.example)" or "no answer (curl exit 7)".
+answered() {
+  if [ "$m_code" = 000 ]; then
+    echo "no answer (curl exit $m_rc)"
+  else
+    echo "$m_code${m_host:+ (to $m_host)}"
+  fi
+}
+
+check_mcp() {
+  local ping='{"jsonrpc":"2.0","id":1,"method":"ping"}' code1 code2
+  behind_access=0
+
+  mcp_request /mcp -H 'Content-Type: application/json' --data-raw "$ping"
+  if [ "$m_code" = 401 ] && [[ "$m_auth" == Bearer* ]]; then
+    pass "mcp-anonymous: POST /mcp without a token is 401 with a Bearer challenge"
+  elif [ "$m_code" = 401 ]; then
+    fail "mcp-anonymous: POST /mcp without a token is 401, but WWW-Authenticate is not Bearer"
+  else
+    fail "mcp-anonymous: POST /mcp without a token: expected 401, got $(answered)"
+  fi
+
+  # A token of the right shape (dropc_ and 43 x "A") that no connector holds.
+  mcp_request /mcp -H 'Content-Type: application/json' \
+    -H "Authorization: Bearer dropc_$(printf 'A%.0s' {1..43})" --data-raw "$ping"
+  if [ "$m_code" = 401 ]; then
+    pass "mcp-bad-token: POST /mcp with an unknown token is 401"
+  else
+    fail "mcp-bad-token: POST /mcp with an unknown token: expected 401, got $(answered)"
+  fi
+
+  mcp_request /
+  code1="$(answered)"
+  mcp_request /api/v1/items
+  code2="$(answered)"
+  if [ "$code1" = 404 ] && [ "$code2" = 404 ]; then
+    pass "mcp-unrouted: GET / and GET /api/v1/items are 404"
+  else
+    fail "mcp-unrouted: expected 404 for GET / and GET /api/v1/items, got $code1 and $code2"
+  fi
+
+  mcp_request /healthz
+  if [ "$m_code" = 200 ]; then
+    pass "mcp-healthz: GET /healthz is 200"
+  else
+    fail "mcp-healthz: GET /healthz: expected 200, got $(answered)"
+  fi
+
+  if [ "$behind_access" = 1 ]; then
+    echo "HINT the MCP hostname is behind Access; it needs a Bypass app (docs/SETUP.md, Part I)"
+  fi
+}
+
+if [ -z "$mcp_origin" ]; then
+  echo "SKIP mcp (DROP_MCP_ORIGIN not set)"
+else
+  check_mcp
 fi
 
 exit "$failed"

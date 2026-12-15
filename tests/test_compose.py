@@ -60,3 +60,9 @@ def test_the_image_carries_the_client_wheel():
     dockerfile = (Path(__file__).parents[1] / "deploy" / "Dockerfile").read_text(encoding="utf-8")
     assert "COPY --from=wheel /dist/*.whl /app/client/" in dockerfile
     assert "DROP_CLIENT_DIR=/app/client" in dockerfile
+
+
+def test_dockerfile_exposes_the_three_listeners():
+    dockerfile = (Path(__file__).parents[1] / "deploy" / "Dockerfile").read_text(encoding="utf-8")
+    exposed = [line.split()[1:] for line in dockerfile.splitlines() if line.startswith("EXPOSE")]
+    assert exposed == [["8760", "8761", "8762"]]

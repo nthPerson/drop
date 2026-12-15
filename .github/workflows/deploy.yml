@@ -92,10 +92,14 @@ jobs:
         env:
           DROP_PUBLIC_ORIGIN: ${{ vars.DROP_PUBLIC_ORIGIN }}
           DROP_ACCESS_TEAM_DOMAIN: ${{ vars.DROP_ACCESS_TEAM_DOMAIN }}
+          DROP_MCP_ORIGIN: ${{ vars.DROP_MCP_ORIGIN }}
         run: |
           if [ -z "$DROP_PUBLIC_ORIGIN" ]; then
             echo "::error::set the repository variable DROP_PUBLIC_ORIGIN (docs/SETUP.md, Part F)"
             exit 1
+          fi
+          if [ -z "$DROP_MCP_ORIGIN" ]; then
+            echo "::warning::DROP_MCP_ORIGIN is not set: the Claude connector's hostname is not being checked (docs/SETUP.md, Part I)"
           fi
           ./deploy/smoke.sh "$DROP_PUBLIC_ORIGIN"
       - name: Summary
