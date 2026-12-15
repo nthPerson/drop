@@ -73,9 +73,12 @@ export function useDevices(refreshKey: number): { devices: DeviceInfo[] | null; 
  *
  * `unread` is per device: when `me.device` changes (Settings, another tab, a fallback) `/me` is
  * fetched again at once, and until an answer for that device is in, the count is 0 rather than
- * another device's.
+ * another device's. `reload()` fetches `/me` at once (after a seen this page recorded).
  */
-export function useFigures(me: Me, refreshKey: number): { server: ServerLimits; pinned: number; unread: number } {
+export function useFigures(
+  me: Me,
+  refreshKey: number,
+): { server: ServerLimits; pinned: number; unread: number; reload: () => void } {
   const { data, reload } = useRefreshed<Me>("/me", refreshKey);
   const device = me.device?.id ?? null;
   // The device the copy the app was opened with answered for: its counts are good for that one only.
@@ -88,5 +91,6 @@ export function useFigures(me: Me, refreshKey: number): { server: ServerLimits; 
   }, [device, reload]);
   const fresh = data ?? me;
   const answeredFor = data ? (data.device?.id ?? null) : opened;
-  return { server: fresh.server, pinned: fresh.counts.pinned, unread: answeredFor === device ? fresh.counts.unread : 0 };
+  const unread = answeredFor === device ? fresh.counts.unread : 0;
+  return { server: fresh.server, pinned: fresh.counts.pinned, unread, reload };
 }

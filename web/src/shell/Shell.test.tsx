@@ -914,6 +914,36 @@ describe("following another tab's device", () => {
     expect(shown()).toHaveTextContent("this device: lark-server");
   });
 
+  test("signed out during a follow: it waits for the sign-in, then follows with every retry still to spend", async () => {
+    render(<App />);
+    await screen.findByRole("complementary");
+    await settle();
+    holdTimers();
+    // The follow is signed out; the sign-in poll then succeeds; the follow fails three times more.
+    const answers = ["signed-out", "ok", "fail", "fail", "fail"];
+    const routes = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const next = url === "/api/v1/me" ? answers.shift() : undefined;
+      if (next === "signed-out") return new Response(null, { status: 401 });
+      if (next === "fail") return new Response(JSON.stringify({ error: { code: "internal", message: "No." } }), { status: 500 });
+      return routes(url, init);
+    });
+    otherTabWrites(BROWSER_DEVICE_KEY, THIS.id);
+    otherTabWrites(DEVICE_KEY, LARK.id);
+    await settle();
+    expect(screen.getByText("You're signed out. Uploads pause until you sign in again.")).toBeVisible();
+    act(() => vi.advanceTimersByTime(3000)); // the sign-in poll
+    await settle();
+    expect(answers).toEqual(["fail", "fail"]); // signed in, and the follow tried again at once (and failed)
+    for (const wait of [1000, 2000, 4000]) {
+      expect(shown()).toHaveTextContent("this device: mf-pc");
+      act(() => vi.advanceTimersByTime(wait));
+      await settle();
+    }
+    expect(answers).toEqual([]);
+    expect(shown()).toHaveTextContent("this device: lark-server");
+  });
+
   test("a follow that keeps failing stops after the last retry", async () => {
     render(<App />);
     await screen.findByRole("complementary");
@@ -940,5 +970,69 @@ describe("following another tab's device", () => {
     }
     expect(tries()).toBe(1 + FOLLOW_RETRIES);
     expect(shown()).toHaveTextContent("this device: mf-pc");
+  });
+});
+
+describe("a seen recorded here (fix round 1)", () => {
+  const ITEM = "01JF0000000000000000SEEN02";
+  let seen: boolean;
+  let puts: number;
+  beforeEach(() => {
+    realFeed.on = true;
+    seen = false;
+    puts = 0;
+    vi.stubGlobal(
+      "EventSource",
+      class {
+        static CLOSED = 2;
+        readyState = 1;
+        addEventListener() {}
+        close() {} // silent: no item.seen event ever arrives
+      },
+    );
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn(async () => {}) } });
+    localStorage.setItem(BROWSER_DEVICE_KEY, THIS.id);
+    localStorage.setItem(DEVICE_KEY, LARK.id);
+    unreadFor[LARK.id] = 1;
+    const shellRoutes = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const viewer = new Headers(init?.headers).get("X-Drop-Device");
+      const item = makeItem({ id: ITEM, kind: "text", text: "for lark", sender: OTHER, for_this_device: viewer === LARK.id, seen });
+      if (url === `/api/v1/items/${ITEM}/seen` && init?.method === "PUT") {
+        puts++;
+        seen = true;
+        unreadFor[LARK.id] = 0;
+        return json({ item_id: ITEM, seen_at: "2026-12-14T10:43:00Z" });
+      }
+      if (url === "/api/v1/items?limit=50") return json({ items: [item], next_before: null });
+      if (url === `/api/v1/items/${ITEM}`) return json(item);
+      return shellRoutes(url, init);
+    });
+  });
+  const feedRow = () => within(screen.getByRole("complementary")).getByRole("link", { name: /^Feed/ });
+
+  test("its preview opened by address marks it once; the card behind and the count follow without any event", async () => {
+    history.replaceState(null, "", `/#/item/${ITEM}`);
+    render(<App />);
+    await screen.findByTestId("preview-actions");
+    await settle();
+    expect(puts).toBe(1);
+    const card = document.querySelector(`[data-item-id="${ITEM}"]`) as HTMLElement;
+    expect(card).toHaveClass("card-for-me");
+    expect(card).not.toHaveClass("card-unread");
+    expect(within(card).queryByRole("img", { name: "Unread", hidden: true })).toBeNull();
+    expect(feedRow()).toHaveTextContent(/^Feed$/);
+  });
+
+  test("a card used: the count is fetched again at once, not when the event comes", async () => {
+    render(<App />);
+    const card = await screen.findByTestId("item-card");
+    await vi.waitFor(() => expect(feedRow()).toHaveTextContent(/^Feed 1$/));
+    holdTimers(); // the 500 ms refetch after events cannot help
+    await act(async () => fireEvent.click(within(card).getByRole("button", { name: "Copy" })));
+    await settle();
+    expect(puts).toBe(1);
+    expect(card).not.toHaveClass("card-unread");
+    expect(feedRow()).toHaveTextContent(/^Feed$/);
   });
 });

@@ -121,10 +121,10 @@ test("useFigures follows the same rule: one /me for a burst, the first load imme
   serve(() => json(200, makeMe({ server: { ...LIMITS, used_bytes: 1024 }, counts: { pinned, unread: 0 } })));
   const me = makeMe({ counts: { pinned: 1, unread: 0 } });
   const { result, rerender } = renderHook(({ k }) => useFigures(me, k), { initialProps: { k: 0 } });
-  expect(result.current).toEqual({ server: LIMITS, pinned: 1, unread: 0 });
+  expect(result.current).toMatchObject({ server: LIMITS, pinned: 1, unread: 0 });
   await act(() => vi.advanceTimersByTimeAsync(0));
   expect(calls("/api/v1/me")).toBe(1);
-  expect(result.current).toEqual({ server: { ...LIMITS, used_bytes: 1024 }, pinned: 2, unread: 0 });
+  expect(result.current).toMatchObject({ server: { ...LIMITS, used_bytes: 1024 }, pinned: 2, unread: 0 });
 
   pinned = 0;
   for (let k = 1; k <= 10; k++) {
@@ -143,7 +143,7 @@ test("useFigures keeps the last figures when /me fails", async () => {
   const { result } = renderHook(() => useFigures(me, 0));
   await vi.waitFor(() => expect(calls("/api/v1/me")).toBe(1));
   await act(async () => {});
-  expect(result.current).toEqual({ server: LIMITS, pinned: 3, unread: 0 });
+  expect(result.current).toMatchObject({ server: LIMITS, pinned: 3, unread: 0 });
 });
 
 test("useFigures: the unread count is the device's own; a new device fetches /me at once and shows 0 until it answers", async () => {

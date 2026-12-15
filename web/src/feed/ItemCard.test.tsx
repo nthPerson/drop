@@ -722,6 +722,20 @@ describe("for this device", () => {
     expect(seenPuts()).toBe(1);
   });
 
+  test("an answer with seen_at null (not recorded for this device) keeps the dot, and a second use sends nothing", async () => {
+    seenAnswer = async () => new Response(JSON.stringify({ item_id: "x", seen_at: null }), { status: 200 });
+    const { container } = render(card(forMe()));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    });
+    expect(container.querySelector("article")).toHaveClass("card-unread");
+    expect(screen.getByRole("img", { name: "Unread" })).toBeVisible();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    });
+    expect(seenPuts()).toBe(1);
+  });
+
   test("on the phone the label has its own line under the header; the dot stays in the header", () => {
     const { container } = render(card(forMe(), false));
     const head = container.querySelector(".card-head") as HTMLElement;

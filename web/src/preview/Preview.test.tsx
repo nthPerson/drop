@@ -321,3 +321,81 @@ test("a delivered receipt in the preview counts the names changed on arrival", a
   const section = await screen.findByRole("region", { name: "Deliveries" });
   expect(within(section).getByText("1 name changed on arrival")).toBeVisible();
 });
+
+// ---- Task 14, fix round 1: opening an item's preview is acting on it --------------------------
+
+describe("an item for this device, opened in its preview", () => {
+  const SEEN = `/api/v1/items/${ID}/seen`;
+  let visibility: DocumentVisibilityState;
+  let seenAnswer: () => Promise<Response>;
+  const seenPuts = () => fetchMock.mock.calls.filter((c) => c[0] === SEEN && c[1]?.method === "PUT");
+
+  function serveForMe(body: Item) {
+    serve(body);
+    const routes = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === SEEN && init?.method === "PUT") return seenAnswer();
+      return routes(url, init);
+    });
+  }
+  const forMe = (over: Partial<Item> = {}) => item({ kind: "text", text: "for you", for_this_device: true, seen: false, ...over });
+
+  beforeEach(() => {
+    visibility = "visible";
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+    seenAnswer = async () => new Response(JSON.stringify({ item_id: ID, seen_at: "2026-12-14T10:43:00Z" }), { status: 200 });
+  });
+  afterEach(() => {
+    delete (document as { visibilityState?: unknown }).visibilityState;
+  });
+
+  test("opened by its address (no card pressed): marked seen once, as soon as it is loaded", async () => {
+    serveForMe(forMe());
+    open();
+    const actions = await screen.findByTestId("preview-actions");
+    // Already sent when its buttons first exist: none of them can run before it.
+    expect(seenPuts()).toHaveLength(1);
+    expect(seenPuts()[0][1]?.body).toBe("{}");
+    // Acting in the preview sends nothing more, nor does a fresh copy of the item.
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn(async () => {}) } });
+    await act(async () => fireEvent.click(within(actions).getByRole("button", { name: "Copy" })));
+    expect(seenPuts()).toHaveLength(1);
+  });
+
+  test("an item seen already, or not for this device, sends nothing", async () => {
+    serveForMe(forMe({ seen: true }));
+    const first = open();
+    await screen.findByTestId("preview-actions");
+    first.unmount();
+    serveForMe(item({ kind: "text", text: "for all", for_this_device: false }));
+    open();
+    await screen.findByTestId("preview-actions");
+    expect(seenPuts()).toHaveLength(0);
+  });
+
+  test("loaded in a background tab: marked when the tab comes to the front, not before", async () => {
+    visibility = "hidden";
+    serveForMe(forMe());
+    open();
+    await screen.findByTestId("preview-actions");
+    expect(seenPuts()).toHaveLength(0);
+    visibility = "visible";
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    expect(seenPuts()).toHaveLength(1);
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    expect(seenPuts()).toHaveLength(1);
+  });
+
+  test("a failed seen PUT never breaks the preview", async () => {
+    seenAnswer = async () => {
+      throw new TypeError("offline");
+    };
+    serveForMe(forMe());
+    open();
+    expect(await screen.findByText("for you")).toBeVisible();
+    await act(async () => {});
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(controls(screen.getByTestId("preview-actions")).map((a) => a.textContent)).toEqual(["Copy", "Send to…", "Delete"]);
+    expect(seenPuts()).toHaveLength(1); // once per open
+  });
+});

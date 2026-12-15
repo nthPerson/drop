@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useRef } from "react";
-import { SEEN_AFTER_MS, useSeen } from "./useSeen";
+import { DEVICE_KEY } from "../api/client";
+import { onSeenRecorded, SEEN_AFTER_MS, useSeen } from "./useSeen";
 
 const ID = "01JF0000000000000000SEEN01";
 const SEEN_URL = (id: string) => `/api/v1/items/${id}/seen`;
@@ -315,4 +316,100 @@ test("without IntersectionObserver a card is never seen by the clock, but using 
   expect(seenCalls()).toHaveLength(0);
   fireEvent.click(screen.getByRole("button"));
   expect(seenCalls()).toHaveLength(1);
+});
+
+// ---- Fix round 1 -----------------------------------------------------------------------------
+
+test("an answer with seen_at null leaves it unread, and nothing more is sent for it", async () => {
+  const onSeen = vi.fn();
+  answer = () => new Response(JSON.stringify({ item_id: ID, seen_at: null }), { status: 200 });
+  render(<Card onSeen={onSeen} />);
+  show(ON);
+  advance(SEEN_AFTER_MS);
+  await answered();
+  expect(onSeen).not.toHaveBeenCalled();
+  show(OFF);
+  show(ON);
+  advance(10_000);
+  fireEvent.click(screen.getByRole("button"));
+  expect(seenCalls()).toHaveLength(1);
+});
+
+test("a recorded answer is announced with the device it was sent for; an unrecorded one is not", async () => {
+  const heard = vi.fn();
+  const stop = onSeenRecorded(heard);
+  localStorage.setItem(DEVICE_KEY, "01JF00000000000000000LARK0");
+  try {
+    render(<Card />);
+    fireEvent.click(screen.getByRole("button"));
+    await answered();
+    expect(heard).toHaveBeenCalledWith({ itemId: ID, device: "01JF00000000000000000LARK0" });
+
+    const B = "01JF0000000000000000SEEN0B";
+    answer = () => new Response(JSON.stringify({ item_id: B, seen_at: null }), { status: 200 });
+    render(<Card itemId={B} />);
+    fireEvent.click(screen.getByRole("button", { name: `Act ${B}` }));
+    await answered();
+    expect(heard).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+    localStorage.removeItem(DEVICE_KEY);
+  }
+});
+
+describe("a card in a scrolling feed", () => {
+  /** The feed: a scroll container 600 px tall in a 1000 px window. */
+  function inFeed() {
+    const result = render(
+      <div data-testid="feed" style={{ overflowY: "auto" }}>
+        <Card />
+      </div>,
+    );
+    const feed = screen.getByTestId("feed");
+    const card = screen.getByTestId(`card-${ID}`);
+    vi.spyOn(feed, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600));
+    vi.stubGlobal("innerHeight", 1000);
+    return { ...result, feed, card };
+  }
+  /** Scrolls the feed so the card's box is `top`..`top + height`. */
+  function scrollCard(feed: HTMLElement, card: HTMLElement, top: number, height: number) {
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(0, top, 800, height));
+    fireEvent.scroll(feed);
+  }
+
+  test("is observed against the feed's own scroll area, not the window", () => {
+    const { feed } = inFeed();
+    expect(observers[0].options?.root).toBe(feed);
+  });
+
+  test("a card several viewports tall becomes seen once it covers half the feed, scrolled slowly", () => {
+    const { feed, card } = inFeed();
+    const tall = 6 * 600;
+    // It comes in at the bottom: the observer's last word is a small fraction of the card.
+    scrollCard(feed, card, 560, tall);
+    show({ isIntersecting: true, intersectionRatio: 0.05, height: 40, viewport: 600 });
+    advance(10_000);
+    expect(seenCalls()).toHaveLength(0);
+    // Scrolled on with no threshold crossed: 280 px visible, under half the feed.
+    scrollCard(feed, card, 320, tall);
+    advance(10_000);
+    expect(seenCalls()).toHaveLength(0);
+    // 350 px: over half of the 600 px feed (under half of the 1000 px window).
+    scrollCard(feed, card, 250, tall);
+    advance(SEEN_AFTER_MS - 1);
+    expect(seenCalls()).toHaveLength(0);
+    advance(1);
+    expect(seenCalls()).toHaveLength(1);
+  });
+
+  test("scrolled back below half before two seconds: the clock stops", () => {
+    const { feed, card } = inFeed();
+    const tall = 6 * 600;
+    show({ isIntersecting: true, intersectionRatio: 0.05, height: 40, viewport: 600 });
+    scrollCard(feed, card, 250, tall);
+    advance(1500);
+    scrollCard(feed, card, 400, tall);
+    advance(10_000);
+    expect(seenCalls()).toHaveLength(0);
+  });
 });

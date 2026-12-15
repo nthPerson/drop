@@ -5,6 +5,7 @@ import { DeviceGate, type RegisteredMe } from "./device/DeviceGate";
 import { Composer } from "./feed/Composer";
 import { ComposerContext, useComposerBridge } from "./feed/ComposerContext";
 import { Feed } from "./feed/Feed";
+import { onSeenRecorded } from "./feed/useSeen";
 import { useRoute } from "./lib/route";
 import { useWide } from "./lib/useWide";
 import { leaveMachine } from "./machines/browserOn";
@@ -83,7 +84,9 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
   const { devices, error: devicesError, reload: reloadDevices } = useDevices(activity);
   // The composer's sending and its "To:", for the machine list's drop targets and a machine's page.
   const composer = useComposerBridge();
-  const { server, pinned, unread } = useFigures(me, activity);
+  const { server, pinned, unread, reload: reloadFigures } = useFigures(me, activity);
+  // A seen recorded here: the count follows at once, not when the `item.seen` event comes.
+  useEffect(() => onSeenRecorded(reloadFigures), [reloadFigures]);
 
   const onActivity = useCallback(() => setActivity((n) => n + 1), []);
   const onSent = useCallback(

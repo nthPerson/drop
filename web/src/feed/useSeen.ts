@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from "react";
-import { ACTION_TIMEOUT_MS, api } from "../api/client";
+import { ACTION_TIMEOUT_MS, api, DEVICE_KEY } from "../api/client";
+import type { Item } from "../api/types";
 
 /** How long a card for this device must be on screen, in a focused and visible window, to count as seen. */
 export const SEEN_AFTER_MS = 2000;
@@ -18,6 +19,63 @@ function onScreen(entry: IntersectionObserverEntry): boolean {
   return viewport > 0 && entry.intersectionRect.height >= viewport / 2;
 }
 
+/** The nearest ancestor that scrolls (the feed): "half the viewport" is half of what it shows. */
+function scrollArea(el: Element): HTMLElement | null {
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    if (/(auto|scroll)/.test(getComputedStyle(node).overflowY)) return node;
+  }
+  return null;
+}
+
+/**
+ * The same rule as `onScreen`, measured from the boxes: for a scroll that crosses no threshold of
+ * the observer's, which are fractions of the card (a card many times taller than the feed moves
+ * a long way between two).
+ */
+function measuredOnScreen(el: Element, area: HTMLElement | null): boolean {
+  const card = el.getBoundingClientRect();
+  const view = area ? area.getBoundingClientRect() : { top: 0, bottom: window.innerHeight, height: window.innerHeight };
+  const visible = Math.min(card.bottom, view.bottom) - Math.max(card.top, view.top);
+  if (visible <= 0 || card.height <= 0) return false;
+  return visible / card.height >= 0.5 || (view.height > 0 && visible >= view.height / 2);
+}
+
+/** A seen the server recorded: the item, and the device the request named. */
+export interface SeenRecorded {
+  itemId: string;
+  device: string | null;
+}
+const recordedListeners = new Set<(news: SeenRecorded) => void>();
+
+/**
+ * Hears of every seen the server recorded from this page, whichever card or preview sent it, so
+ * the feed's copy of the item and the unread count follow at once, without waiting for the
+ * `item.seen` event. Returns the unsubscribe.
+ */
+export function onSeenRecorded(listener: (news: SeenRecorded) => void): () => void {
+  recordedListeners.add(listener);
+  return () => {
+    recordedListeners.delete(listener);
+  };
+}
+
+/**
+ * `PUT /items/{id}/seen`. True when the server recorded it for this device (`seen_at` set); false
+ * when it answered `seen_at: null` (the item is not for the device the request named), which no
+ * retry changes. Throws when the request failed.
+ */
+export async function putSeen(itemId: string): Promise<boolean> {
+  const device = localStorage.getItem(DEVICE_KEY);
+  const answer = await api<{ seen_at?: unknown } | undefined>(`/items/${encodeURIComponent(itemId)}/seen`, {
+    method: "PUT",
+    body: {},
+    timeoutMs: ACTION_TIMEOUT_MS,
+  });
+  const recorded = typeof answer?.seen_at === "string";
+  if (recorded) for (const listener of recordedListeners) listener({ itemId, device });
+  return recorded;
+}
+
 /**
  * The card is in a layer the owner cannot see: a view that is hidden (the feed stays mounted under
  * Pinned, Settings or a machine's page), or anything made inert by a dialog, a preview or a sheet
@@ -31,14 +89,15 @@ interface Options {
   itemId: string;
   /** The item is for this device and not seen yet. Nothing is observed or sent otherwise. */
   active: boolean;
-  /** After the server has recorded it. */
+  /** After the server has recorded it (not after an answer with `seen_at: null`). */
   onSeen: () => void;
 }
 
 /**
  * The seen rule (UI §5.2, decision 11). While `active`, the card counts as on screen when at least
- * half of it is visible or it covers at least half of the viewport, and it is in no hidden or inert
- * layer; while it is, and the window has the focus and the tab is visible, a `SEEN_AFTER_MS` clock
+ * half of it is visible or it covers at least half of the area its feed scrolls in (the window if
+ * none), and it is in no hidden or inert layer; while it is, and the window has the focus and the
+ * tab is visible, a `SEEN_AFTER_MS` clock
  * runs. Anything dropping (scrolling away, a blur, the tab going to the background, a dialog over
  * it, another view) stops the clock, and it starts from zero next time. When it runs out,
  * `PUT /items/{id}/seen` is sent once, then `onSeen()`.
@@ -47,7 +106,8 @@ interface Options {
  * PUT at once, without waiting for the answer, and never fails the action that called it. One PUT
  * per item at a time: a second call, or the clock, while one is in flight or after it succeeded
  * sends nothing. A failed PUT leaves the item unread and is tried again at the next qualifying
- * moment (the clock running out again after a change, or the next use), never in a loop.
+ * moment (the clock running out again after a change, or the next use), never in a loop. An
+ * answer with `seen_at: null` leaves it unread too, and this card sends nothing more for it.
  *
  * Without `IntersectionObserver` (an old browser) a card is never seen by the clock; using it still
  * marks it.
@@ -70,9 +130,10 @@ export function useSeen(ref: RefObject<HTMLElement | null>, { itemId, active, on
   const send = useCallback(() => {
     if (sentFor.current === itemId) return;
     sentFor.current = itemId;
-    api<unknown>(`/items/${encodeURIComponent(itemId)}/seen`, { method: "PUT", body: {}, timeoutMs: ACTION_TIMEOUT_MS }).then(
-      () => {
-        if (mounted.current) onSeenRef.current();
+    putSeen(itemId).then(
+      (recorded) => {
+        // Not recorded: the server would answer the same again, so no retry.
+        if (recorded && mounted.current) onSeenRef.current();
       },
       () => {
         // Still unread: the next qualifying moment tries again.
@@ -84,6 +145,8 @@ export function useSeen(ref: RefObject<HTMLElement | null>, { itemId, active, on
   useEffect(() => {
     const el = ref.current;
     if (!active || !el || typeof IntersectionObserver === "undefined") return;
+    const area = scrollArea(el);
+    let intersecting = false;
     let visible = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const qualifies = () =>
@@ -103,12 +166,24 @@ export function useSeen(ref: RefObject<HTMLElement | null>, { itemId, active, on
     const io = new IntersectionObserver(
       (entries) => {
         const last = entries[entries.length - 1];
-        if (last) visible = onScreen(last);
+        if (last) {
+          intersecting = last.isIntersecting;
+          visible = onScreen(last);
+        }
         update();
       },
-      { threshold: THRESHOLDS },
+      { root: area, threshold: THRESHOLDS },
     );
     io.observe(el);
+    // While any of it is in view, every scroll measures it again (see `measuredOnScreen`).
+    const scroller: HTMLElement | Window = area ?? window;
+    const remeasure = () => {
+      if (!intersecting) return;
+      visible = measuredOnScreen(el, area);
+      update();
+    };
+    scroller.addEventListener("scroll", remeasure, { passive: true });
+    window.addEventListener("resize", remeasure);
     // A dialog, preview or sheet opening (inert) or the view changing (hidden) moves no pixel of the
     // card the observer would notice.
     const layers = new MutationObserver(update);
@@ -120,6 +195,8 @@ export function useSeen(ref: RefObject<HTMLElement | null>, { itemId, active, on
       clearTimeout(timer);
       io.disconnect();
       layers.disconnect();
+      scroller.removeEventListener("scroll", remeasure);
+      window.removeEventListener("resize", remeasure);
       window.removeEventListener("focus", update);
       window.removeEventListener("blur", update);
       document.removeEventListener("visibilitychange", update);
@@ -129,4 +206,30 @@ export function useSeen(ref: RefObject<HTMLElement | null>, { itemId, active, on
   return useCallback(() => {
     if (active) send();
   }, [active, send]);
+}
+
+/**
+ * Opening an item's preview is acting on it (rider c), however it was opened (a card, a typed or
+ * linked address): once `item` is loaded and for this device and unread, `PUT /items/{id}/seen` is
+ * sent once for this open. Sent in a layout effect, so before any of the preview's buttons can be
+ * used. Only while the page is visible: a preview loaded in a background tab marks it when the tab
+ * comes to the front. A failure is not retried in this open and never shows.
+ */
+export function useSeenOnOpen(item: Item | null): void {
+  const tried = useRef<string | null>(null);
+  const due = item !== null && item.for_this_device && !item.seen ? item.id : null;
+  useLayoutEffect(() => {
+    if (due === null || tried.current === due) return;
+    const mark = () => {
+      if (document.visibilityState !== "visible" || tried.current === due) return;
+      tried.current = due;
+      putSeen(due).catch(() => {
+        // Still unread: the card or the next open tries again.
+      });
+    };
+    mark();
+    if (tried.current === due) return;
+    document.addEventListener("visibilitychange", mark);
+    return () => document.removeEventListener("visibilitychange", mark);
+  }, [due]);
 }

@@ -5,6 +5,7 @@ import { ApiError, type DeviceInfo, type Item, type ItemPage } from "../api/type
 import { dayKey, dayLabel } from "../lib/format";
 import { ItemCard } from "./ItemCard";
 import { Notices } from "./Notices";
+import { onSeenRecorded } from "./useSeen";
 
 const PAGE_SIZE = 50;
 const STICK_THRESHOLD_PX = 80;
@@ -261,6 +262,20 @@ export function Feed({
     stickToBottom.current = true; // follow what was just sent down to the bottom
     setState((s) => upsert(s, sent));
   }, [sent]);
+
+  // A seen recorded from this page (a card, the preview): this device's copy follows at once, as the
+  // `item.seen` event would make it, so the card and the count agree while the stream is down.
+  useEffect(
+    () =>
+      onSeenRecorded(({ itemId, device }) => {
+        if (device !== thisDeviceId) return;
+        setState((s) => {
+          const known = s.items.find((x) => x.id === itemId);
+          return known && known.for_this_device && !known.seen ? upsert(s, { ...known, seen: true }) : s;
+        });
+      }),
+    [thisDeviceId],
+  );
 
   useEffect(
     () =>

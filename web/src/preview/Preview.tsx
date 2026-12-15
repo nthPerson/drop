@@ -6,6 +6,7 @@ import { ActionRow } from "../feed/ItemActions";
 import { Expiry } from "../feed/ItemCard";
 import { Receipts } from "../feed/Receipts";
 import { baseName, fileUrl, INLINE_TYPES, itemName, safeHttpUrl, singleFile, typeParts } from "../feed/itemInfo";
+import { useSeenOnOpen } from "../feed/useSeen";
 import { BackIcon, CloseIcon, FileIcon } from "../ui/icons";
 
 interface Props {
@@ -95,6 +96,9 @@ export function Preview({ id, devices, devicesError, onRetryDevices, thisDeviceI
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, []);
+
+  // Opened is acted on: an item for this device is marked seen, however the preview was opened.
+  useSeenOnOpen(state.status === "ready" ? state.item : null);
 
   const changed = (item: Item) => setState({ status: "ready", item });
 
