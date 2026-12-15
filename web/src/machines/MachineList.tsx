@@ -1,6 +1,6 @@
 import { useContext, useEffectEvent, useLayoutEffect, useRef, useState, type DragEvent as ReactDragEvent } from "react";
 import { ACTION_TIMEOUT_MS, api } from "../api/client";
-import { DROP_HINT, droppedText, noInboxText } from "../api/deliveries";
+import { DEVICES_LOAD_FAILED, DROP_HINT, droppedText, NO_MACHINES, noInboxText } from "../api/deliveries";
 import type { Delivery, DeviceInfo, Item } from "../api/types";
 import type { RegisteredMe } from "../device/DeviceGate";
 import { ComposerContext, dragKind, takeDraggedCard } from "../feed/ComposerContext";
@@ -171,7 +171,7 @@ export function MachineList({ id, me, devices, error, onRetry, onNavigate, curre
         {devices === null ? (
           !error && <p className="muted devices-loading">Loading…</p>
         ) : machines.length === 0 ? (
-          <p className="muted devices-loading">No machines yet.</p>
+          <p className="muted devices-loading">{NO_MACHINES}</p>
         ) : (
           <ul className="device-list" aria-labelledby={`${id}-machines`}>
             {machines.map((d) => {
@@ -231,7 +231,7 @@ export function MachineList({ id, me, devices, error, onRetry, onNavigate, curre
         )}
         {error && (
           <div className="devices-error">
-            <p className="devices-error-text">Could not load devices.</p>
+            <p className="devices-error-text">{DEVICES_LOAD_FAILED}</p>
             <button type="button" className="text-btn" onClick={onRetry}>
               Try again
             </button>

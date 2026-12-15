@@ -48,11 +48,15 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/** A notice line by its whole text (the label sits in its own element). */
+const notice = (text: string) => (_: string, el: Element | null) =>
+  (el?.classList.contains("notice-text") ?? false) && el?.textContent === text;
+
 const dismissCalls = () => fetchMock.mock.calls.filter(([, init]) => init?.method === "PUT");
 
 test("one expired delivery: one line naming the item and the machine, with Dismiss", async () => {
   render(<Notices refreshKey={0} />);
-  const line = await screen.findByText("Not delivered: “report.pdf” expired before thinkpad came online.");
+  const line = await screen.findByText(notice("Not delivered: “report.pdf” expired before thinkpad came online."));
   expect(line).toBeVisible();
   expect(fetchMock).toHaveBeenCalledWith(LIST, expect.anything());
   expect(screen.getByRole("button", { name: "Dismiss" })).toBeVisible();
@@ -95,7 +99,7 @@ test("a new refreshKey (a delivery.expired event) fetches the list again", async
   listed = [expired(1)];
   rerender(<Notices refreshKey={1} />);
   await act(() => vi.advanceTimersByTimeAsync(500));
-  expect(screen.getByText("Not delivered: “report.pdf” expired before thinkpad came online.")).toBeVisible();
+  expect(screen.getByText(notice("Not delivered: “report.pdf” expired before thinkpad came online."))).toBeVisible();
   expect(fetchMock.mock.calls.filter(([url]) => url === LIST)).toHaveLength(2);
 });
 
@@ -140,4 +144,14 @@ test("dismissing the last notice hands the focus on (onEmptied); without the foc
   const other = await screen.findByRole("button", { name: "Dismiss" });
   await act(async () => fireEvent.click(other)); // a pointer press that left the focus elsewhere
   expect(onEmptied).toHaveBeenCalledTimes(1);
+});
+
+// Final fix wave, C5: a label can start a text, and a text can hold a bidi override (U+202E).
+test("the item's label sits in its own bdi, so its bidi controls stay inside it", async () => {
+  listed = [expired(1, { item_label: "\u202Eevil text" })];
+  render(<Notices refreshKey={0} />);
+  const line = await screen.findByText((_, el) => el?.classList.contains("notice-text") ?? false);
+  const isolated = line.querySelector("bdi");
+  expect(isolated?.textContent).toBe("\u202Eevil text");
+  expect(line.textContent).toBe("Not delivered: “\u202Eevil text” expired before thinkpad came online.");
 });

@@ -1019,6 +1019,12 @@ a.text-btn:hover,
   font-size: 14px;
 }
 
+/* Where a pending send goes, for a machine ("To: thinkpad › inbox"). */
+.pending-to {
+  color: var(--primary);
+  font-size: 14px;
+}
+
 /* The name opens the preview. A long name is cut in its stem; the extension stays. */
 .name-btn {
   display: flex;
@@ -1844,6 +1850,19 @@ audio.preview-media {
 }
 
 /* Drop target: selected fill and a dashed primary outline. */
+/* On the feed, a file drag shows this strip above the composer (UI §5.3) instead of the overlay. */
+.drop-strip {
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  border: 2px dashed var(--primary);
+  border-radius: 10px;
+  background: var(--selected);
+  color: var(--primary);
+  font-weight: 700;
+  text-align: center;
+  pointer-events: none;
+}
+
 .drop-overlay {
   position: fixed;
   inset: 0;

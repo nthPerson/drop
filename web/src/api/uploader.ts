@@ -1,7 +1,7 @@
 import { createSHA256 } from "hash-wasm";
 import type { PendingEntry } from "../lib/folder";
 import { makeThumbnail } from "../lib/thumbnail";
-import { api, SignedOutError, waitForSignIn } from "./client";
+import { api, lostAnswer, SignedOutError, waitForSignIn } from "./client";
 import { ApiError, type Item } from "./types";
 
 const HASH_SLICE_BYTES = 4 * 1024 * 1024;
@@ -385,7 +385,11 @@ export async function sendEntries(
       ...(emptyDirs.length > 0 ? { empty_dirs: emptyDirs } : {}),
       ...(deliver !== null ? { deliver } : {}),
     };
-    return call(() => api<Item>("/items", { method: "POST", body, signal }), signal, false);
+    // With `deliver`, a lost answer may have created the item and its delivery: say so, not "Couldn't send".
+    return call(() => api<Item>("/items", { method: "POST", body, signal }), signal, false).catch((e: unknown) => {
+      signal?.throwIfAborted();
+      throw deliver !== null ? lostAnswer(e) : e;
+    });
   };
   try {
     return await post();

@@ -234,7 +234,11 @@ describe("the unfiltered feed's notices", () => {
     await act(async () => stream.onEvent?.({ seq: 1, type: "delivery.expired", item_id: null, at: "2027-01-13T10:40:00Z" }));
     await act(() => vi.advanceTimersByTimeAsync(500));
     expect(urls.filter((u) => u === NOTICES)).toHaveLength(2);
-    const notice = screen.getByText("Not delivered: “report.pdf” expired before thinkpad came online.");
+    const notice = screen.getByText(
+      (_, el) =>
+        (el?.classList.contains("notice-text") ?? false) &&
+        el?.textContent === "Not delivered: “report.pdf” expired before thinkpad came online.",
+    );
     const list = document.querySelector(".feed-inner") as HTMLElement;
     expect(notice.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });

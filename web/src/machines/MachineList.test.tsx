@@ -134,10 +134,10 @@ test("while the first load runs it says Loading…", () => {
   expect(screen.getByText("Loading…")).toBeVisible();
 });
 
-test("a failing /devices shows Could not load devices. and Try again refetches", () => {
+test("a failing /devices shows Couldn't load your devices. and Try again refetches", () => {
   const props = list({ devices: null, error: true });
   expect(screen.queryByText("Loading…")).toBeNull();
-  expect(screen.getByText("Could not load devices.")).toBeVisible();
+  expect(screen.getByText("Couldn't load your devices.")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(props.onRetry).toHaveBeenCalledOnce();
 });
@@ -145,7 +145,7 @@ test("a failing /devices shows Could not load devices. and Try again refetches",
 test("a failed refresh keeps the last list and offers Try again under it", () => {
   list({ error: true });
   expect(screen.getByRole("list", { name: "Machines" })).toBeVisible();
-  expect(screen.getByText("Could not load devices.")).toBeVisible();
+  expect(screen.getByText("Couldn't load your devices.")).toBeVisible();
   expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
 });
 

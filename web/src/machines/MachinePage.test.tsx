@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Delivery } from "../api/types";
 import type { RegisteredMe } from "../device/DeviceGate";
 import { ComposerContext, type ComposerApi } from "../feed/ComposerContext";
@@ -206,6 +206,40 @@ test("a failed removal says why and keeps the machine", async () => {
   expect(props.onRemoved).not.toHaveBeenCalled();
 });
 
+// Final fix wave, C8: the shared in-flight pattern (ref guard, aria-disabled, timeout, focus kept).
+test("Remove sends one DELETE however often it is pressed, stays focusable while busy, and gives up after 20 seconds", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  vi.setSystemTime(NOW);
+  fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.startsWith("/api/v1/deliveries?")) return json(200, { deliveries: [], next_before: null });
+    // The DELETE never answers; it rejects as a browser's fetch does once its signal aborts.
+    return new Promise<Response>((_, reject) =>
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))),
+    );
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const props = page();
+  fireEvent.click(screen.getByRole("button", { name: "Remove this machine" }));
+  const confirm = screen.getByRole("group");
+  const remove = within(confirm).getByRole("button", { name: "Remove" });
+  remove.focus();
+  fireEvent.click(remove);
+  fireEvent.click(remove);
+  expect(fetchMock.mock.calls.filter((c) => c[1]?.method === "DELETE")).toHaveLength(1);
+  expect(remove).toHaveAttribute("aria-disabled", "true");
+  expect(remove).not.toBeDisabled();
+  expect(remove).toHaveFocus();
+  fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" })); // ignored while busy
+  expect(screen.getByRole("group")).toBe(confirm);
+
+  await act(() => vi.advanceTimersByTimeAsync(20_000));
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Couldn't remove thinkpad: the Drop server took too long to answer. If thinkpad is still listed, try again.",
+  );
+  expect(screen.getByRole("button", { name: "Remove this machine" })).toHaveFocus();
+  expect(props.onRemoved).not.toHaveBeenCalled();
+});
+
 test("a machine cannot be renamed here: no name field", () => {
   page();
   expect(screen.queryByRole("textbox")).toBeNull();
@@ -236,7 +270,7 @@ test("while the devices load it says Loading…", () => {
 
 test("a failed first load of the devices offers Try again", () => {
   const props = page({ devices: null, error: true });
-  expect(screen.getByText("Could not load devices.")).toBeVisible();
+  expect(screen.getByText("Couldn't load your devices.")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(props.onRetry).toHaveBeenCalledOnce();
 });

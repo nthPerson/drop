@@ -21,6 +21,28 @@ export class RequestTimeoutError extends Error {
 }
 
 /**
+ * A request that cannot be repeated safely went out and no answer came back (the connection
+ * dropped, or never opened: the browser does not say which). The server may have acted on it.
+ */
+export class AnswerLostError extends Error {
+  constructor() {
+    super("The connection dropped before the Drop server answered.");
+    this.name = "AnswerLostError";
+  }
+}
+
+/**
+ * `e` from a request that cannot be repeated safely (an item with `deliver`): a failure without an
+ * answer becomes `AnswerLostError`. A server's answer, a sign-out, a timeout and an abort stay as
+ * they are.
+ */
+export function lostAnswer(e: unknown): unknown {
+  if (e instanceof ApiError || e instanceof SignedOutError || e instanceof RequestTimeoutError) return e;
+  if (e instanceof DOMException && e.name === "AbortError") return e;
+  return new AnswerLostError();
+}
+
+/**
  * How long the owner's one-press actions (send to a machine, retry, cancel, dismiss, delete) wait
  * for an answer. Each keeps its control busy until the request settles, so one that never settled
  * would leave it busy for good.

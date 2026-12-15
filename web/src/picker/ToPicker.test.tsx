@@ -207,7 +207,7 @@ test("a failed first load of the devices says so with Try again, not Loading…"
     <ToPicker title="Send this item to" includeFeed={false} devices={null} error onRetry={onRetry} value={null} wide onPick={vi.fn()} onClose={vi.fn()} />,
   );
   expect(screen.queryByText("Loading…")).toBeNull();
-  expect(screen.getByText("Couldn't load your machines.")).toBeVisible();
+  expect(screen.getByText("Couldn't load your devices.")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(onRetry).toHaveBeenCalledTimes(1);
 });

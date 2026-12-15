@@ -130,3 +130,18 @@ test("a card dropped on a machine is said as its receipt says it: never \"Sent\"
     }
   }
 });
+
+// Final fix wave, C2: a status or code this page does not know is a plain sentence, never a crash.
+test("an unknown status reads as the CLI words it, with no state of its own", () => {
+  const unknown = d({ status: "rejected" as unknown as Delivery["status"] });
+  expect(receiptText(unknown, true)).toEqual({ state: "other", text: "thinkpad:inbox: rejected" });
+});
+
+test("a failure with an unknown code, or without a message, is still a sentence", () => {
+  const made = d({ status: "failed", error: { code: "made_up_code", message: "Something new happened." } });
+  expect(receiptText(made, true).text).toBe("Failed on thinkpad:inbox — Something new happened.");
+  const bare = d({ status: "failed", error: { code: "made_up_code" } as unknown as Delivery["error"] });
+  expect(receiptText(bare, true).text).toBe("Failed on thinkpad:inbox");
+  const refused = new ApiError(409, { code: "made_up_code", message: "" });
+  expect(deliveryErrorText(refused, "retry")).toBe("Couldn't retry. Try again.");
+});

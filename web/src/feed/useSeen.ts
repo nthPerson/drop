@@ -107,7 +107,8 @@ interface Options {
  * per item at a time: a second call, or the clock, while one is in flight or after it succeeded
  * sends nothing. A failed PUT leaves the item unread and is tried again at the next qualifying
  * moment (the clock running out again after a change, or the next use), never in a loop. An
- * answer with `seen_at: null` leaves it unread too, and this card sends nothing more for it.
+ * answer with `seen_at: null` leaves it unread too, and this card sends nothing more for it until it
+ * turns inactive and active again.
  *
  * Without `IntersectionObserver` (an old browser) a card is never seen by the clock; using it still
  * marks it.
@@ -141,6 +142,12 @@ export function useSeen(ref: RefObject<HTMLElement | null>, { itemId, active, on
       },
     );
   }, [itemId]);
+
+  // A card that stops being for this device (its delivery cancelled) may be delivered to it again
+  // later: an earlier unrecorded answer then no longer stands in the way.
+  useEffect(() => {
+    if (!active) sentFor.current = null;
+  }, [active]);
 
   useEffect(() => {
     const el = ref.current;

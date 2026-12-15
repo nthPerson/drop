@@ -1,3 +1,4 @@
+import { moreText } from "../api/deliveries";
 import { displayPath } from "../lib/folder";
 
 /** How many skipped names are listed; the rest are counted. */
@@ -13,7 +14,7 @@ export function Skipped({ paths }: { paths: string[] }) {
         {shown.map((path) => (
           <li key={path}>{displayPath(path)}</li>
         ))}
-        {paths.length > shown.length && <li className="muted">and {paths.length - shown.length} more</li>}
+        {paths.length > shown.length && <li className="muted">{moreText(paths.length - shown.length)}</li>}
       </ul>
     </details>
   );

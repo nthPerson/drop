@@ -381,3 +381,10 @@ describe("renames, in the preview", () => {
     expect(container.querySelector("details")).toBeNull();
   });
 });
+
+test("a delivery in a status this page does not know renders a line, not a blank app", () => {
+  const odd = delivery(1, { status: "rejected" as unknown as Delivery["status"] });
+  render(<Receipts item={item([odd])} devices={DEVICES} onChanged={vi.fn()} />);
+  expect(screen.getByText("lark-server:inbox: rejected")).toBeInTheDocument();
+  expect(controls(screen.getByRole("list"))).toEqual([]);
+});

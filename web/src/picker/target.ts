@@ -100,6 +100,25 @@ export function loadTarget(devices: readonly DeviceInfo[]): Target {
   return (stored && revalidate(stored, devices)) ?? FEED;
 }
 
+/**
+ * While files are dragged over the window: where a drop sends them, "Drop to send. To: thinkpad ›
+ * inbox". The strip above the composer on the feed, the window overlay elsewhere (UI §5.3).
+ */
+export function dropText(t: Target): string {
+  return `Drop to send. ${targetLabel(t)}`;
+}
+
+/** On the pending card of a send: where it goes, for a machine; `null` for the feed. */
+export function pendingToText(t: Target): string | null {
+  return t.kind === "feed" ? null : targetLabel(t);
+}
+
+/** The "To:" picker when there is no machine to choose. */
+export const NO_MACHINES_TO_PICK = "No machines yet. Add one in Settings.";
+
+/** A drop whose files and folders the browser would not hand over: nothing is sent. */
+export const DROP_UNREADABLE = "Couldn't read what was dropped.";
+
 /** The composer's choice went away (its machine or folder is gone): said once, politely. */
 export function targetGoneText(t: Target): string {
   const what = t.kind === "feed" ? "The feed" : t.mode === "folder" ? `${t.name} › ${t.root}` : t.name;

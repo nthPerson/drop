@@ -1,12 +1,20 @@
 import { Fragment, useContext, useEffect, useId, useRef, useState } from "react";
-import { api, SignedOutError } from "../api/client";
-import { receiptText } from "../api/deliveries";
-import { ApiError, type AgentInfo, type Delivery, type DeviceInfo } from "../api/types";
+import { ACTION_TIMEOUT_MS, api } from "../api/client";
+import {
+  DELIVERIES_LOAD_FAILED,
+  DEVICES_LOAD_FAILED,
+  noDeliveriesText,
+  receiptText,
+  removeErrorText,
+  removeQuestion,
+} from "../api/deliveries";
+import type { AgentInfo, Delivery, DeviceInfo } from "../api/types";
 import type { RegisteredMe } from "../device/DeviceGate";
 import { ComposerContext } from "../feed/ComposerContext";
 import { formatAgo } from "../lib/format";
 import { sameName } from "../lib/names";
 import { rootsOf, type Target } from "../picker/target";
+import { ignoreRepeatedPress } from "../picker/ToPicker";
 import { TrashIcon } from "../ui/icons";
 import { useRefreshed } from "./useDevices";
 
@@ -59,7 +67,7 @@ export function MachinePage({ name, devices, error, onRetry, ...rest }: Props) {
 function LoadError({ onRetry }: { onRetry: () => void }) {
   return (
     <div className="devices-error">
-      <p className="devices-error-text">Could not load devices.</p>
+      <p className="devices-error-text">{DEVICES_LOAD_FAILED}</p>
       <button type="button" className="text-btn" onClick={onRetry}>
         Try again
       </button>
@@ -161,27 +169,31 @@ function RecentDeliveries({ machine, refreshKey }: { machine: DeviceInfo; refres
     if (!error) return <p className="muted page-note">Loading…</p>;
     return (
       <div className="devices-error">
-        <p className="devices-error-text">Could not load the deliveries.</p>
+        <p className="devices-error-text">{DELIVERIES_LOAD_FAILED}</p>
         <button type="button" className="text-btn" onClick={reload}>
           Try again
         </button>
       </div>
     );
   }
-  if (data.deliveries.length === 0) return <p className="muted page-note">Nothing has been sent to {machine.name} yet.</p>;
+  if (data.deliveries.length === 0) return <p className="muted page-note">{noDeliveriesText(machine.name)}</p>;
   return (
     <ul className="delivery-list">
       {data.deliveries.map((d) => (
         <li key={d.id} className="delivery-line">
-          <span className="delivery-label">{d.item_label}</span>
-          <span className="muted">{receiptText(d, machine.online).text}</span>
+          <bdi className="delivery-label">{d.item_label}</bdi>
+          <bdi className="muted">{receiptText(d, machine.online).text}</bdi>
         </li>
       ))}
     </ul>
   );
 }
 
-/** "Remove this machine", asked in place; focus moves between the button and the question's Cancel. */
+/**
+ * "Remove this machine", asked in place; focus moves between the button and the question's Cancel.
+ * While the DELETE is in flight both buttons are `aria-disabled` (they keep focus) and a second press
+ * sends nothing; a request that never answers is given up after `ACTION_TIMEOUT_MS`.
+ */
 function RemoveMachine({ machine, onRemoved }: { machine: DeviceInfo; onRemoved: (machine: DeviceInfo) => void }) {
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -202,18 +214,22 @@ function RemoveMachine({ machine, onRemoved }: { machine: DeviceInfo; onRemoved:
     setAsking(yes);
   };
 
+  // One DELETE per press: set at once, before the re-render that shows `busy`.
+  const inFlight = useRef(false);
   const remove = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     setFailure(null);
     try {
-      await api<void>(`/devices/${machine.id}`, { method: "DELETE" });
+      await api<void>(`/devices/${machine.id}`, { method: "DELETE", timeoutMs: ACTION_TIMEOUT_MS });
       onRemoved(machine);
     } catch (e) {
-      // A signed-out error is shown by the app-wide banner instead.
-      if (e instanceof ApiError) setFailure(`Couldn't remove ${machine.name}: ${e.message}`);
-      else if (!(e instanceof SignedOutError)) setFailure(`Couldn't remove ${machine.name}.`);
+      // `null` when signed out: the app-wide banner says so instead.
+      setFailure(removeErrorText(e, machine.name));
       ask(false);
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   };
@@ -223,14 +239,29 @@ function RemoveMachine({ machine, onRemoved }: { machine: DeviceInfo; onRemoved:
       {asking ? (
         <div className="action-row confirm-row" role="group" aria-labelledby={questionId}>
           <span id={questionId} className="confirm-question">
-            Remove {machine.name}? Its token stops working and its queued deliveries are cancelled. Enrolling it again
-            under the same name brings it back.
+            {removeQuestion(machine.name)}
           </span>
           <span className="confirm-buttons">
-            <button type="button" className="text-btn" ref={cancelRef} disabled={busy} onClick={() => ask(false)}>
+            {/* Busy while the DELETE is in flight, but focusable still (`aria-disabled`). */}
+            <button
+              type="button"
+              className="text-btn"
+              ref={cancelRef}
+              aria-disabled={busy || undefined}
+              onKeyDown={ignoreRepeatedPress}
+              onClick={() => {
+                if (!inFlight.current) ask(false);
+              }}
+            >
               Cancel
             </button>
-            <button type="button" className="text-btn danger" disabled={busy} onClick={() => void remove()}>
+            <button
+              type="button"
+              className="text-btn danger"
+              aria-disabled={busy || undefined}
+              onKeyDown={ignoreRepeatedPress}
+              onClick={() => void remove()}
+            >
               <TrashIcon />
               Remove
             </button>

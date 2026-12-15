@@ -172,7 +172,7 @@ test("a failed first load of the devices is said under the choice, with Try agai
     <Settings me={ME} devices={null} devicesError={true} onRetryDevices={onRetry} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} />,
   );
   expect(screen.getByRole("combobox", { name: "This browser is on" })).toBeDisabled();
-  expect(screen.getByText("Could not load devices.")).toBeVisible();
+  expect(screen.getByText("Couldn't load your devices.")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(onRetry).toHaveBeenCalledOnce();
 });

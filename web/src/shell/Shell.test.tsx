@@ -204,16 +204,16 @@ describe("wide", () => {
     await vi.waitFor(() => expect(link).toHaveTextContent(/^Pinned$/), { timeout: 2000 });
   });
 
-  test("a failing /devices shows Could not load devices. and Try again, which refetches, instead of Loading…", async () => {
+  test("a failing /devices shows Couldn't load your devices. and Try again, which refetches, instead of Loading…", async () => {
     failDevices = true;
     render(<App />);
     const sidebar = await screen.findByRole("complementary");
-    expect(await within(sidebar).findByText("Could not load devices.")).toBeVisible();
+    expect(await within(sidebar).findByText("Couldn't load your devices.")).toBeVisible();
     expect(within(sidebar).queryByText("Loading…")).toBeNull();
     failDevices = false;
     fireEvent.click(within(sidebar).getByRole("button", { name: "Try again" }));
     expect(await within(sidebar).findByRole("link", { name: "thinkpad offline" })).toBeVisible();
-    expect(within(sidebar).queryByText("Could not load devices.")).toBeNull();
+    expect(within(sidebar).queryByText("Couldn't load your devices.")).toBeNull();
     expect(calls("/api/v1/devices")).toBe(2);
   });
 
@@ -299,7 +299,7 @@ describe("wide", () => {
     await vi.waitFor(() => expect(posted).toHaveLength(1));
     expect(posted[0]).toMatchObject({ kind: "file", deliver: { to: THINKPAD.id, mode: "folder", root: "inbox", sub: "" } });
     expect(row).not.toHaveClass("drop-target");
-    expect(screen.queryByText("Drop to send")).toBeNull();
+    expect(screen.queryByText(/^Drop to send\./)).toBeNull();
   });
 
   test("removing a machine lands on the feed and the list drops it at once", async () => {
@@ -543,7 +543,7 @@ describe("narrow", () => {
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Menu" }));
     const sheet = screen.getByRole("dialog", { name: "Menu" });
-    expect(await within(sheet).findByText("Could not load devices.")).toBeVisible();
+    expect(await within(sheet).findByText("Couldn't load your devices.")).toBeVisible();
     failDevices = false;
     fireEvent.click(within(sheet).getByRole("button", { name: "Try again" }));
     expect(await within(sheet).findByRole("link", { name: "thinkpad offline" })).toBeVisible();

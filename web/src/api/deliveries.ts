@@ -1,7 +1,8 @@
-import { RequestTimeoutError, SignedOutError } from "./client";
+import { AnswerLostError, RequestTimeoutError, SignedOutError } from "./client";
 import { ApiError, type Delivery, type DeliveryResult } from "./types";
 
-export type ReceiptState = "progress" | "queued" | "delivered" | "notified" | "failed" | "cancelled" | "expired";
+/** `other`: a status this page does not know (a newer server's), said as the CLI says it. */
+export type ReceiptState = "progress" | "queued" | "delivered" | "notified" | "failed" | "cancelled" | "expired" | "other";
 
 /** `thinkpad:downloads/receipts`, `thinkpad:inbox`, or `thinkpad` for a notification. */
 export function destinationText(d: Delivery): string {
@@ -30,12 +31,17 @@ export function receiptText(d: Delivery, targetOnline: boolean | null): { state:
       if (placed.length > 1) return { state: "delivered", text: `Delivered to ${where} (${placed.length} items)` };
       return { state: "delivered", text: `Delivered to ${where}` };
     }
-    case "failed":
-      return { state: "failed", text: d.error ? `Failed on ${where} — ${d.error.message}` : `Failed on ${where}` };
+    case "failed": {
+      const message = d.error?.message;
+      return { state: "failed", text: typeof message === "string" && message ? `Failed on ${where} — ${message}` : `Failed on ${where}` };
+    }
     case "cancelled":
       return { state: "cancelled", text: `Cancelled — not sent to ${where}` };
     case "expired":
       return { state: "expired", text: `Expired before ${machine} came online` };
+    default:
+      // Never a crash: the words `drop status` uses for a status it does not know.
+      return { state: "other", text: `${where}: ${String(d.status)}` };
   }
 }
 
@@ -57,6 +63,9 @@ export function deliveryErrorText(
   const failed = `Couldn't ${action}`;
   // The server may have acted on it after all: the receipt or the notice will say so.
   if (e instanceof RequestTimeoutError) return `${TOO_LONG} If nothing changes here, try again.`;
+  if (e instanceof AnswerLostError && action === "send") {
+    return "The connection dropped before the Drop server answered, so it may have been sent. If it is not in the feed, try again.";
+  }
   if (e instanceof SignedOutError) return `${failed}: you're signed out. Sign in again, then try once more.`;
   if (!(e instanceof ApiError)) return `${failed}: can't reach the Drop server.`;
   // A server failure, or an answer without Drop's error body (a proxy's page): nothing to quote.
@@ -115,9 +124,19 @@ export function deleteErrorText(e: unknown): string | null {
   return "Couldn't delete.";
 }
 
-/** The notice above the feed for an expired delivery the owner has not dismissed. */
+/**
+ * The notice above the feed for an expired delivery the owner has not dismissed, in three parts:
+ * the item's label sits between `before` and `after`, so the page can isolate it (`<bdi>`): a
+ * label is the owner's text and can hold bidi controls.
+ */
+export function noticeParts(d: Delivery): { before: string; label: string; after: string } {
+  return { before: "Not delivered: “", label: d.item_label, after: `” expired before ${d.target.name} came online.` };
+}
+
+/** The notice as one string. */
 export function noticeText(d: Delivery): string {
-  return `Not delivered: “${d.item_label}” expired before ${d.target.name} came online.`;
+  const p = noticeParts(d);
+  return p.before + p.label + p.after;
 }
 
 /** How many names the agent changed on arrival (a delivered folder's `result.renames`). */
@@ -125,15 +144,56 @@ export function renamesText(count: number): string {
   return count === 1 ? "1 name changed on arrival" : `${count} names changed on arrival`;
 }
 
+/** Between the name as sent and the name it was given (the page isolates each name with `<bdi>`). */
+export const RENAME_ARROW = " → ";
+
 /** One change: the name as sent, then the name it was given. */
 export function renameText(r: DeliveryResult["renames"][number]): string {
-  return `${r.from} → ${r.to}`;
+  return r.from + RENAME_ARROW + r.to;
 }
 
 /** What a shortened list leaves out. */
 export function moreText(count: number): string {
   return `and ${count} more`;
 }
+
+/** The device list could not be fetched: the machine list, the "To:" picker, Settings, a machine page. */
+export const DEVICES_LOAD_FAILED = "Couldn't load your devices.";
+
+/** The machine list when there is none. */
+export const NO_MACHINES = "No machines yet.";
+
+/** A machine page's recent deliveries could not be fetched. */
+export const DELIVERIES_LOAD_FAILED = "Couldn't load the deliveries.";
+
+/** A machine page when nothing was ever sent to it. */
+export function noDeliveriesText(machine: string): string {
+  return `Nothing has been sent to ${machine} yet.`;
+}
+
+/** What "Remove this machine" asks before it acts. */
+export function removeQuestion(machine: string): string {
+  return `Remove ${machine}? Its token stops working and its queued deliveries are cancelled. Enrolling it again under the same name brings it back.`;
+}
+
+/** Why removing a machine failed, as a sentence; `null` when signed out (the app-wide banner says so). */
+export function removeErrorText(e: unknown, machine: string): string | null {
+  if (e instanceof SignedOutError) return null;
+  if (e instanceof RequestTimeoutError) {
+    return `Couldn't remove ${machine}: the Drop server took too long to answer. If ${machine} is still listed, try again.`;
+  }
+  if (e instanceof ApiError) return `Couldn't remove ${machine}: ${e.message}`;
+  return `Couldn't remove ${machine}.`;
+}
+
+/** A pending card whose upload failed. */
+export const NOT_SENT = "Not sent";
+
+/** The preview of an item that went to the feed only. */
+export const FEED_ONLY = "In the feed for every device. Not sent to a folder.";
+
+/** Settings → This browser is on: what the choice is for. */
+export const BROWSER_ON_HINT = "Pick the machine this browser runs on, so items sent to that machine are marked for you here.";
 
 /** The label on a card delivered to the device this browser is on (UI §5.2). */
 export const FOR_THIS_DEVICE = "for this device";

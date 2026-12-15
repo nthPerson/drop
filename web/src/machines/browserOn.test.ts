@@ -1,6 +1,6 @@
 import { DEVICE_KEY } from "../api/client";
 import type { Device } from "../api/types";
-import { BROWSER_DEVICE_KEY, leaveMachine } from "./browserOn";
+import { BROWSER_DEVICE_KEY, fallBackToBrowser, leaveMachine } from "./browserOn";
 
 const BROWSER: Device = { id: "01JF0000000000000000BROWSER", name: "mf-pc – Firefox", kind: "browser" };
 const MACHINE = "01JF0000000000000000MACHINE";
@@ -46,4 +46,24 @@ test("when the kept browser is gone too, the device key goes first and then the 
   expect(leaveMachine([])).toBeNull();
   expect(writes).toEqual([["remove", DEVICE_KEY], ["remove", BROWSER_DEVICE_KEY]]);
   expect(localStorage.getItem(DEVICE_KEY)).toBeNull();
+});
+
+// Final fix wave, C4: storage is not the server; a kept id becomes the device key only as a ULID.
+test.each([
+  ["a newline in it", "01JF0000000000000000BROWSR\nX"],
+  ["not an id at all", "anything"],
+  ["an empty string", ""],
+])("falling back ignores a kept browser id with %s", (_what, kept) => {
+  localStorage.setItem(DEVICE_KEY, "01JF00000000000000000LARK0");
+  localStorage.setItem(BROWSER_DEVICE_KEY, kept);
+  expect(fallBackToBrowser()).toBe(false);
+  expect(localStorage.getItem(DEVICE_KEY)).toBe("01JF00000000000000000LARK0");
+  expect(localStorage.getItem(BROWSER_DEVICE_KEY)).toBeNull();
+});
+
+test("falling back uses a kept browser id that is a ULID", () => {
+  localStorage.setItem(DEVICE_KEY, "01JF00000000000000000LARK0");
+  localStorage.setItem(BROWSER_DEVICE_KEY, "01JF0000000000000000BRWSR0");
+  expect(fallBackToBrowser()).toBe(true);
+  expect(localStorage.getItem(DEVICE_KEY)).toBe("01JF0000000000000000BRWSR0");
 });

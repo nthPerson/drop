@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ACTION_TIMEOUT_MS, api } from "../api/client";
-import { deliveryErrorText, noticeText } from "../api/deliveries";
+import { deliveryErrorText, noticeParts } from "../api/deliveries";
 import type { Delivery } from "../api/types";
 import { useRefreshed } from "../machines/useDevices";
 import { ignoreRepeatedPress } from "../picker/ToPicker";
@@ -18,7 +18,7 @@ interface Props {
 }
 
 /**
- * Above the feed: one line per expired delivery not yet dismissed (`noticeText`), naming the item and
+ * Above the feed: one line per expired delivery not yet dismissed (`noticeParts`, the label isolated in a `<bdi>`), naming the item and
  * the machine it waited for, each with Dismiss (`PUT /deliveries/{id}/dismissed`). A dismissed
  * line goes at once; focus moves to the next line's Dismiss, else the previous one's, else
  * `onEmptied` places it.
@@ -75,11 +75,16 @@ function Notice({ delivery: d, onDismissed }: { delivery: Delivery; onDismissed:
     }
   };
 
+  const text = noticeParts(d);
   return (
     <li className="notice">
       <span className="notice-line">
         <XCircleIcon className="notice-icon" />
-        <span className="notice-text">{noticeText(d)}</span>
+        <span className="notice-text">
+          {text.before}
+          <bdi>{text.label}</bdi>
+          {text.after}
+        </span>
         <button
           type="button"
           className="text-btn notice-dismiss"

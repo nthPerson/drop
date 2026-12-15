@@ -413,3 +413,19 @@ describe("a card in a scrolling feed", () => {
     expect(seenCalls()).toHaveLength(0);
   });
 });
+
+test("after a seen_at null answer, a card that stops and starts being for this device sends again", async () => {
+  answer = () => new Response(JSON.stringify({ item_id: ID, seen_at: null }), { status: 200 });
+  const { rerender } = render(<Card />);
+  show(ON);
+  advance(SEEN_AFTER_MS);
+  await answered();
+  expect(seenCalls()).toHaveLength(1);
+  rerender(<Card active={false} />); // its delivery to this device was cancelled
+  answer = () => new Response(JSON.stringify({ item_id: ID, seen_at: "2026-12-14T10:43:00Z" }), { status: 200 });
+  rerender(<Card />); // and it was delivered to this device later
+  show(ON);
+  advance(SEEN_AFTER_MS);
+  await answered();
+  expect(seenCalls()).toHaveLength(2);
+});

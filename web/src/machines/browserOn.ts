@@ -1,5 +1,6 @@
 import { DEVICE_KEY } from "../api/client";
 import type { Device } from "../api/types";
+import { isUlid } from "../lib/ids";
 
 /**
  * "This browser is on <machine>" (Settings): the browser sends the machine's id as its device
@@ -39,7 +40,8 @@ export function leaveMachine(devices: readonly Device[]): Device | null {
 export function fallBackToBrowser(): boolean {
   const own = localStorage.getItem(BROWSER_DEVICE_KEY);
   localStorage.removeItem(BROWSER_DEVICE_KEY);
-  if (own === null || own === localStorage.getItem(DEVICE_KEY)) return false;
+  // Storage is not the server: every request sends the device key, so only a ULID becomes it.
+  if (own === null || !isUlid(own) || own === localStorage.getItem(DEVICE_KEY)) return false;
   localStorage.setItem(DEVICE_KEY, own);
   return true;
 }

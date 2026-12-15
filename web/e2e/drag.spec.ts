@@ -117,3 +117,47 @@ test("files and a folder dropped on a machine: each one item, delivered to its i
   expect(proj.deliveries.map((d) => [d.target.name, d.root])).toEqual([[MACHINE, "inbox"]]);
   expect((await itemsNamed(page, "proj")).length).toBe(before + 1);
 });
+
+// Final fix wave, C1: a file dropped on the feed goes to the "To:", and the page says so before and after.
+test("a file dropped on the feed with a machine To: names it on the strip and the pending card: one item, its receipt", async ({ page }) => {
+  const to = page.getByRole("button", { name: /^To: / });
+  await to.click();
+  const picker = page.getByRole("dialog", { name: "Send to" });
+  await picker.getByRole("group", { name: `${MACHINE} offline` }).getByRole("button", { name: "inbox" }).click();
+  await expect(to).toHaveText(`To: ${MACHINE} › inbox`);
+
+  // The item request waits until the pending card has been seen.
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  await page.route("**/api/v1/items", async (route) => {
+    if (route.request().method() === "POST") await held;
+    await route.continue();
+  });
+
+  const name = `feed-drop-e2e-${Date.now()}.txt`;
+  const dataTransfer = await page.evaluateHandle((fileName) => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(["dropped on the feed"], fileName, { type: "text/plain" }));
+    return dt;
+  }, name);
+  const feed = page.locator("main.feed");
+  await feed.dispatchEvent("dragenter", { dataTransfer });
+  // On the feed, a strip above the composer, not the window overlay (UI §5.3).
+  await expect(page.locator(".composer .drop-strip")).toHaveText(`Drop to send. To: ${MACHINE} › inbox`);
+  await expect(page.locator(".drop-overlay")).toHaveCount(0);
+  await feed.dispatchEvent("drop", { dataTransfer });
+  await expect(page.locator(".drop-strip")).toHaveCount(0);
+
+  const pending = page.getByTestId("pending-card").filter({ hasText: name });
+  await expect(pending).toContainText(`To: ${MACHINE} › inbox`);
+  release();
+
+  const card = cardNamed(page, name);
+  await expect(card.locator(".receipt-text")).toHaveText([QUEUED]);
+  await expect(page.getByTestId("pending-card")).toHaveCount(0);
+  await expect(card).toHaveCount(1);
+  const items = await itemsNamed(page, name);
+  expect(items).toHaveLength(1);
+  expect(items[0].deliveries.map((d) => [d.target.name, d.root])).toEqual([[MACHINE, "inbox"]]);
+  await page.unroute("**/api/v1/items");
+});

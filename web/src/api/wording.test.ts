@@ -1,40 +1,66 @@
-// Every sentence about deliveries (receipts, notices, renames, the failure of an action, the drop
-// hint, "for this device" and the unread count) is written once, in `api/deliveries.ts`; what a
-// "To:" choice means is written in `picker/target.ts`. The components of the delivery views only
-// place them.
-import app from "../App.tsx?raw";
-import deviceGate from "../device/DeviceGate.tsx?raw";
-import composer from "../feed/Composer.tsx?raw";
-import feed from "../feed/Feed.tsx?raw";
-import itemActions from "../feed/ItemActions.tsx?raw";
-import itemCard from "../feed/ItemCard.tsx?raw";
-import notices from "../feed/Notices.tsx?raw";
-import receipts from "../feed/Receipts.tsx?raw";
-import useSeen from "../feed/useSeen.ts?raw";
-import machineList from "../machines/MachineList.tsx?raw";
-import machinePage from "../machines/MachinePage.tsx?raw";
-import useDevices from "../machines/useDevices.ts?raw";
-import toPicker from "../picker/ToPicker.tsx?raw";
-import preview from "../preview/Preview.tsx?raw";
-import menuSheet from "../shell/MenuSheet.tsx?raw";
-import phoneBar from "../shell/PhoneBar.tsx?raw";
-import sidebar from "../shell/Sidebar.tsx?raw";
+// Every sentence about deliveries, machines and devices (receipts, notices, renames, the failure of
+// an action, the drop hint, "for this device", the unread count, what removing a machine does) is
+// written once, in `api/deliveries.ts`; what a "To:" choice means is written in
+// `picker/target.ts`. Every other source file only places them: the list is the directory itself,
+// so a new component is scanned without being named here.
+const SOURCES = import.meta.glob<string>(["../**/*.{ts,tsx}", "!../**/*.test.{ts,tsx}", "!../test/**"], {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
 
-const COMPONENTS = {
-  app, composer, feed, itemActions, itemCard, notices, receipts, preview, machineList, machinePage, toPicker, sidebar,
-  deviceGate, useSeen, useDevices, menuSheet, phoneBar,
+/** The files that may hold these sentences, with why. */
+const ALLOWED: Record<string, string> = {
+  "./deliveries.ts": "the wording module for deliveries, machines and devices",
+  "../picker/target.ts": "the wording module for the 'To:' choice",
 };
 
+/**
+ * One pattern a file may match, with why: a transport error's own message, which the wording
+ * module's sentences quote rather than repeat.
+ */
+const EXEMPT: Record<string, { words: RegExp; why: string }> = {
+  "./client.ts": { words: /took too long/i, why: "the message of RequestTimeoutError itself" },
+  "./uploader.ts": { words: /took too long/i, why: "the message of a chunk's own timeout" },
+};
+
+// Case is ignored: a sentence starting a line and the same words inside one are both caught.
 const WORDING = [
-  /Not delivered/, /came online/, /took too long/, /Couldn't (send|retry|cancel|dismiss|delete)/,
-  /names? changed/, /Queued for/, /Sending to/, /Delivered to/, /Failed on/, /Cancelled —/, /Expired before/,
+  /Not delivered/i, /not sent/i, /came online/i, /took too long/i,
+  /Couldn't (send|retry|cancel|dismiss|delete|remove|read)/i, /Could not/i,
+  /Couldn't load (your |the )?(machines|devices|deliveries)/i, /No machines yet/i,
+  /names? changed/i, /Queued for/i, /Sending to/i, /Delivered to/i, /Failed on/i, /Cancelled —/i, /Expired before/i,
   /\band \{/, / more</, /→/,
-  /Drop on a machine/, /no inbox folder/, /Every device sees it/, /Written into that folder/, /Shows on that device/,
-  /"To: /, /`To: /, /no longer available/, /Sent to/,
-  /for this device"/, />for this device</, /`for this device/, /["'`>]Unread\b/, /unread for/,
+  /Drop on a machine/i, /Drop to send/i, /no inbox folder/i, /Every device sees it/i, /Written into that folder/i,
+  /Shows on that device/i, /"To: /, /`To: /, /no longer available/i, /Sent to/i,
+  /for this device"/i, />for this device</i, /`for this device/i, /["'`>]Unread\b/, /unread for/i,
+  /queued deliveries/i, /has been sent to/i, /Nothing has been sent/i, /may have been sent/i,
 ];
 
-test.each(Object.entries(COMPONENTS))("%s writes no delivery sentence of its own", (_name, source) => {
+/** The source without its comments: a comment may name a sentence it does not write. */
+function code(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
+}
+
+const scanned = Object.entries(SOURCES).filter(([path]) => !(path in ALLOWED));
+
+test("the scan covers the components the delivery views are made of", () => {
+  const paths = scanned.map(([path]) => path);
+  for (const file of [
+    "../feed/PendingCard.tsx", "../settings/Settings.tsx", "../settings/AddMachine.tsx", "../shell/RouteLink.tsx",
+    "../feed/Composer.tsx", "../machines/MachinePage.tsx", "../picker/ToPicker.tsx", "../preview/Preview.tsx",
+  ]) {
+    expect(paths).toContain(file);
+  }
+  for (const allowed of Object.keys(ALLOWED)) expect(SOURCES).toHaveProperty([allowed]);
+});
+
+test.each(scanned)("%s writes no delivery sentence of its own", (path, source) => {
   expect(source.length).toBeGreaterThan(0); // the file was read, not blanked
-  for (const words of WORDING) expect(source).not.toMatch(words);
+  const exempt = EXEMPT[path]?.words.source;
+  for (const words of WORDING) if (words.source !== exempt) expect(code(source)).not.toMatch(words);
+});
+
+test("each exemption is still needed: the file still matches its pattern", () => {
+  for (const [path, { words }] of Object.entries(EXEMPT)) expect(code(SOURCES[path])).toMatch(words);
 });

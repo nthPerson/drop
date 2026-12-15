@@ -9,7 +9,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { ACTION_TIMEOUT_MS, api, SignedOutError } from "../api/client";
+import { ACTION_TIMEOUT_MS, api, lostAnswer, SignedOutError } from "../api/client";
 import { ApiError, type DeviceInfo, type Item, type ServerLimits } from "../api/types";
 import { sendEntries } from "../api/uploader";
 import {
@@ -26,7 +26,10 @@ import { formatBytes } from "../lib/format";
 import {
   deliverBody,
   deliverErrorText,
+  DROP_UNREADABLE,
+  dropText,
   loadTarget,
+  pendingToText,
   revalidate,
   saveTarget,
   targetGoneText,
@@ -68,6 +71,8 @@ const FEED: Target = { kind: "feed" };
 interface Pending {
   key: number;
   name: string;
+  /** `pendingToText` of where it goes. */
+  to: string | null;
   total: number;
   sent: number;
   error: string | null;
@@ -144,7 +149,10 @@ export function Composer({
   const [pending, setPending] = useState<Pending[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [dragging, setDragging] = useState(false);
+  // Files are dragged over the window: a strip above the composer on the feed, where the composer
+  // shows (UI §5.3); the window overlay on a view that hides it.
+  const [dragging, setDragging] = useState<"strip" | "overlay" | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const [folderPicker] = useState(canPickFolder);
 
   const nextKey = useRef(0);
@@ -222,7 +230,10 @@ export function Composer({
     const key = nextKey.current++;
     const controller = new AbortController();
     const name = pendingName(group);
-    setPending((list) => [...list, { key, name, total, sent: 0, error: null, skipped: group.skipped, controller }]);
+    setPending((list) => [
+      ...list,
+      { key, name, to: pendingToText(to), total, sent: 0, error: null, skipped: group.skipped, controller },
+    ]);
 
     let latest = 0;
     let lastShown = 0;
@@ -284,8 +295,9 @@ export function Composer({
       setText("");
       onSent(item);
     } catch (e) {
-      // Signed out: the text stays in the field and the banner explains.
-      if (!(e instanceof SignedOutError)) setError(deliverErrorText(e, to));
+      // Signed out: the text stays in the field and the banner explains. With `deliver`, a lost
+      // answer may have created the item and its delivery (`lostAnswer`).
+      if (!(e instanceof SignedOutError)) setError(deliverErrorText(deliver !== null ? lostAnswer(e) : e, to));
     } finally {
       inFlight.current = false;
       setSending(false);
@@ -325,7 +337,7 @@ export function Composer({
     if (items.length > 0 && typeof items[0].webkitGetAsEntry === "function") {
       entriesFromDataTransfer(dt.items).then(
         ({ entries, emptyDirs, skipped }) => start(to, entries, emptyDirs, skipped),
-        () => setError("Couldn't read what was dropped."),
+        () => setError(DROP_UNREADABLE),
       );
     } else {
       start(to, entriesFromFileList(dt.files), []);
@@ -360,7 +372,7 @@ export function Composer({
       if (!hasFiles(e)) return;
       e.preventDefault();
       depth += 1;
-      setDragging(true);
+      setDragging(rootRef.current?.closest("[hidden]") ? "overlay" : "strip");
     };
     const over = (e: DragEvent) => {
       if (!hasFiles(e)) return;
@@ -370,13 +382,13 @@ export function Composer({
     const leave = (e: DragEvent) => {
       if (!hasFiles(e)) return;
       depth = Math.max(0, depth - 1);
-      if (depth === 0) setDragging(false);
+      if (depth === 0) setDragging(null);
     };
     // Any drop ends the drag, also one a machine row took for itself and stopped there: this runs
     // first, on the way down.
     const ended = () => {
       depth = 0;
-      setDragging(false);
+      setDragging(null);
     };
     const drop = (e: DragEvent) => {
       if (!hasFiles(e) || !e.dataTransfer) return;
@@ -415,13 +427,14 @@ export function Composer({
   }, [menuOpen]);
 
   return (
-    <div className="composer">
+    <div className="composer" ref={rootRef}>
       {pending.length > 0 && (
         <div className="pending-list">
           {pending.map((p) => (
             <PendingCard
               key={p.key}
               name={p.name}
+              to={p.to}
               sent={p.sent}
               total={p.total}
               paused={signedOut}
@@ -452,6 +465,11 @@ export function Composer({
       <p className="to-gone" role="status">
         {gone}
       </p>
+      {dragging === "strip" && (
+        <div className="drop-strip" aria-hidden="true">
+          {dropText(target)}
+        </div>
+      )}
       {/* The "To:" row (UI §5.3); the popover opens above it, the composer being at the bottom. */}
       <div className="composer-to">
         <button
@@ -553,11 +571,11 @@ export function Composer({
         data-testid="photo-input"
         onChange={onPicked}
       />
-      {/* On the body, so it shows over any view, including those that hide the composer. */}
-      {dragging &&
+      {/* On the body, so it shows over the views that hide the composer. */}
+      {dragging === "overlay" &&
         createPortal(
           <div className="drop-overlay" aria-hidden="true">
-            <span>Drop to send</span>
+            <span>{dropText(target)}</span>
           </div>,
           document.body,
         )}

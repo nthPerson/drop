@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from "react";
 import { api, SignedOutError, waitForSignIn } from "../api/client";
+import { FEED_ONLY } from "../api/deliveries";
 import { ApiError, type DeviceInfo, type Item } from "../api/types";
 import { FileTree } from "../feed/FileTree";
 import { ActionRow } from "../feed/ItemActions";
@@ -152,7 +153,7 @@ export function Preview({ id, devices, devicesError, onRetryDevices, thisDeviceI
               <Details item={state.item} thisDeviceId={thisDeviceId} />
               <PreviewSection title="Deliveries">
                 {state.item.deliveries.length === 0 ? (
-                  <p className="preview-note">In the feed for every device. Not sent to a folder.</p>
+                  <p className="preview-note">{FEED_ONLY}</p>
                 ) : (
                   <Receipts item={state.item} devices={devices} onChanged={changed} all renames />
                 )}

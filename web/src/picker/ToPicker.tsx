@@ -1,10 +1,11 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { DEVICES_LOAD_FAILED } from "../api/deliveries";
 import type { DeviceInfo } from "../api/types";
 import { byName } from "../lib/names";
 import { CloseIcon, ComputerIcon, FeedIcon } from "../ui/icons";
 import { inertOutside } from "../ui/inertOutside";
-import { rootsOf, type Target } from "./target";
+import { NO_MACHINES_TO_PICK, rootsOf, type Target } from "./target";
 
 interface Props {
   /** "Send to" (the composer) or "Send this item to" (a card or the preview). */
@@ -136,13 +137,13 @@ export function ToPicker({ title, includeFeed, devices, error, onRetry, value, w
       {devices === null ? (
         !error && <p className="muted picker-note">Loading…</p>
       ) : machines.length === 0 ? (
-        <p className="muted picker-note">No machines yet. Add one in Settings.</p>
+        <p className="muted picker-note">{NO_MACHINES_TO_PICK}</p>
       ) : (
         machines.map((d) => <MachineRow key={d.id} device={d} value={value} onPick={onPick} />)
       )}
       {error && (
         <div className="devices-error">
-          <p className="devices-error-text">Couldn't load your machines.</p>
+          <p className="devices-error-text">{DEVICES_LOAD_FAILED}</p>
           {onRetry && (
             <button type="button" className="text-btn" onClick={onRetry}>
               Try again

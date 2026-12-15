@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ACTION_TIMEOUT_MS, api } from "../api/client";
-import { deliveryErrorText, moreText, receiptText, renamesText, renameText, type ReceiptState } from "../api/deliveries";
+import { deliveryErrorText, moreText, RENAME_ARROW, receiptText, renamesText, type ReceiptState } from "../api/deliveries";
 import { ApiError, type Delivery, type DeliveryResult, type DeviceInfo, type Item } from "../api/types";
 import { ignoreRepeatedPress } from "../picker/ToPicker";
 import { CheckIcon, ClockIcon, RingIcon, TriangleIcon, XCircleIcon } from "../ui/icons";
@@ -43,6 +43,8 @@ function StateIcon({ state }: { state: ReceiptState }) {
     case "cancelled":
     case "expired":
       return <XCircleIcon className={className} />;
+    default:
+      return null; // a status this page does not know: the words alone
   }
 }
 
@@ -167,7 +169,8 @@ function ReceiptLine({ delivery: d, online, renames, onUpdated }: LineProps) {
 
   const action = state === "failed" ? "retry" : d.status === "pending" || d.status === "claimed" ? "cancel" : null;
   const path = state === "delivered" ? d.result?.path : undefined;
-  const words = <span className="receipt-text">{text}</span>;
+  // Isolated: a receipt can end in a file name or the agent's message, which can hold bidi controls.
+  const words = <bdi className="receipt-text">{text}</bdi>;
 
   return (
     <li className="receipt" data-state={state} tabIndex={-1} ref={lineRef}>
@@ -219,7 +222,7 @@ function ReceiptLine({ delivery: d, online, renames, onUpdated }: LineProps) {
 
 /**
  * What the agent renamed on arrival: a count (`renamesText`), then, opened by the reader (a
- * native disclosure), the first `RENAMES_SHOWN` pairs (`renameText`) and how many are left out
+ * native disclosure), the first `RENAMES_SHOWN` pairs (each name in its own `<bdi>`) and how many are left out
  * (`moreText`). Names are text, never markup.
  */
 function Renames({ renames }: { renames: DeliveryResult["renames"] }) {
@@ -230,7 +233,9 @@ function Renames({ renames }: { renames: DeliveryResult["renames"] }) {
       <ul className="rename-list">
         {renames.slice(0, RENAMES_SHOWN).map((r, i) => (
           <li key={i} className="rename">
-            {renameText(r)}
+            <bdi>{r.from}</bdi>
+            {RENAME_ARROW}
+            <bdi>{r.to}</bdi>
           </li>
         ))}
       </ul>

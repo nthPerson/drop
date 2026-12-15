@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { api, SignedOutError } from "../api/client";
+import { BROWSER_ON_HINT, DEVICES_LOAD_FAILED } from "../api/deliveries";
 import { ApiError, type Device, type DeviceInfo } from "../api/types";
 import type { RegisteredMe } from "../device/DeviceGate";
 import { byName } from "../lib/names";
@@ -92,7 +93,7 @@ function BrowserOn({ me, devices, devicesError, onRetryDevices, onDeviceChanged 
     <div className="settings-form">
       <label htmlFor="settings-browser-on">This browser is on</label>
       <p id="settings-browser-on-hint" className="muted settings-note">
-        Pick the machine this browser runs on, so items sent to that machine are marked for you here.
+        {BROWSER_ON_HINT}
       </p>
       <div className="field-row">
         <select
@@ -114,7 +115,7 @@ function BrowserOn({ me, devices, devicesError, onRetryDevices, onDeviceChanged 
       {/* Without the list there is nothing to choose; on the phone nothing else would say why. */}
       {devicesError && (
         <div className="devices-error">
-          <p className="devices-error-text">Could not load devices.</p>
+          <p className="devices-error-text">{DEVICES_LOAD_FAILED}</p>
           <button type="button" className="text-btn" onClick={onRetryDevices}>
             Try again
           </button>

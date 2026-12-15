@@ -379,6 +379,49 @@ describe("the To: row", () => {
     });
   });
 
+  // Final fix wave, C1: where a dropped or pasted file goes is shown before and after.
+  describe("where a drop goes", () => {
+    const files = { types: ["Files"] };
+
+    test("on the feed: a strip above the composer names the To:, and no window overlay", () => {
+      composer();
+      pick("thinkpad", "inbox");
+      fireEvent.dragEnter(window, { dataTransfer: files });
+      const strip = document.querySelector(".drop-strip");
+      expect(strip).toHaveTextContent(/^Drop to send\. To: thinkpad › inbox$/);
+      expect(document.querySelector(".composer")?.contains(strip ?? null)).toBe(true);
+      expect(document.querySelector(".drop-overlay")).toBeNull();
+      fireEvent.dragLeave(window, { dataTransfer: files });
+      expect(document.querySelector(".drop-strip")).toBeNull();
+    });
+
+    test("off the feed (the composer hidden): the window overlay names the To:", () => {
+      localStorage.setItem("drop.to", JSON.stringify({ kind: "machine", id: THINKPAD.id, name: "thinkpad", mode: "folder", root: "downloads" }));
+      render(
+        <div hidden>
+          <Composer limits={LIMITS} signedOut={false} onSent={vi.fn()} devices={DEVICES} />
+        </div>,
+      );
+      fireEvent.dragEnter(window, { dataTransfer: files });
+      expect(document.querySelector(".drop-overlay")).toHaveTextContent(/^Drop to send\. To: thinkpad › downloads$/);
+      expect(document.querySelector(".drop-strip")).toBeNull();
+    });
+
+    test("the pending card of a send to a machine names where it goes; one to the feed does not", () => {
+      serve(hangUntilAborted);
+      composer();
+      fireEvent.change(screen.getByTestId("file-input"), { target: { files: [new File(["a"], "a.txt")] } });
+      expect(screen.getByTestId("pending-card")).not.toHaveTextContent("To:");
+      pick("thinkpad", "inbox");
+      fireEvent.change(screen.getByTestId("file-input"), { target: { files: [new File(["b"], "b.txt")] } });
+      const cards = screen.getAllByTestId("pending-card");
+      expect(cards).toHaveLength(2);
+      expect(cards[1]).toHaveTextContent("To: thinkpad › inbox");
+      // Cancelled, so the uploads stop here and do not reach the next test's fetch.
+      for (const card of cards) fireEvent.click(within(card).getByRole("button", { name: "Cancel" }));
+    });
+  });
+
   describe("Send: one request per press", () => {
     test("two Enters before it re-renders send once; while in flight Send is aria-disabled and keeps the focus", () => {
       const f = serve(() => new Promise<Response>(() => {}));
@@ -467,6 +510,47 @@ describe("the To: row", () => {
       expect(await within(screen.getByTestId("pending-card")).findByRole("alert")).toHaveTextContent(
         "Couldn't send: thinkpad is no longer one of your machines.",
       );
+    });
+  });
+
+  // Final fix wave, C7: the item request went out and the connection dropped before an answer.
+  describe("a dropped connection on a send to a machine says it may have been sent", () => {
+    const LOST =
+      "The connection dropped before the Drop server answered, so it may have been sent. If it is not in the feed, try again.";
+
+    test("a text", async () => {
+      const f = serve(async () => {
+        throw new TypeError("Failed to fetch");
+      });
+      composer();
+      pick("thinkpad", "inbox");
+      fireEvent.change(box(), { target: { value: "hi" } });
+      fireEvent.keyDown(box(), { key: "Enter" });
+      expect(await screen.findByRole("alert")).toHaveTextContent(LOST);
+      expect(box()).toHaveValue("hi");
+      expect(f).toHaveBeenCalledTimes(1);
+    });
+
+    test("files: the pending card says it, and the item is not posted again", async () => {
+      const f = serve(async (path, init) => {
+        if (path === "/blobs/check") return json(200, { present: JSON.parse(init.body as string).sha256 });
+        throw new TypeError("Failed to fetch");
+      });
+      composer();
+      pick("thinkpad", "inbox");
+      fireEvent.change(screen.getByTestId("file-input"), { target: { files: [new File(["a"], "a.txt")] } });
+      expect(await within(screen.getByTestId("pending-card")).findByRole("alert")).toHaveTextContent(LOST);
+      expect(f.mock.calls.filter(([url]) => String(url).endsWith("/items"))).toHaveLength(1);
+    });
+
+    test("a text to the feed keeps M1's words", async () => {
+      serve(async () => {
+        throw new TypeError("Failed to fetch");
+      });
+      composer();
+      fireEvent.change(box(), { target: { value: "hi" } });
+      fireEvent.keyDown(box(), { key: "Enter" });
+      expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't send: can't reach the Drop server.");
     });
   });
 
@@ -647,9 +731,9 @@ describe("card drags are not file drops", () => {
   test("a window drag carrying only application/x-drop-item shows no drop strip", () => {
     render(<Composer limits={LIMITS} signedOut={false} onSent={() => {}} />);
     fireEvent.dragEnter(window, { dataTransfer: { types: ["application/x-drop-item"] } });
-    expect(screen.queryByText("Drop to send")).toBeNull();
+    expect(screen.queryByText(/^Drop to send\./)).toBeNull();
     fireEvent.dragEnter(window, { dataTransfer: { types: ["Files"] } });
-    expect(screen.getByText("Drop to send")).toBeInTheDocument();
+    expect(screen.getByText(/^Drop to send\./)).toBeInTheDocument();
   });
 
   test("a card's picture dragged in Chrome carries Files as well as the item: still no strip, nothing sent", () => {
@@ -658,7 +742,7 @@ describe("card drags are not file drops", () => {
     render(<Composer limits={LIMITS} signedOut={false} onSent={() => {}} />);
     const dataTransfer = { types: ["application/x-drop-item", "Files"], items: [], files: [new File(["x"], "pic.png")] };
     fireEvent.dragEnter(window, { dataTransfer });
-    expect(screen.queryByText("Drop to send")).toBeNull();
+    expect(screen.queryByText(/^Drop to send\./)).toBeNull();
     fireEvent.drop(window, { dataTransfer });
     expect(f).not.toHaveBeenCalled();
     expect(screen.queryByTestId("pending-card")).toBeNull();
@@ -668,12 +752,12 @@ describe("card drags are not file drops", () => {
   test("a drop that a machine row stopped still takes the strip away", () => {
     render(<Composer limits={LIMITS} signedOut={false} onSent={() => {}} />);
     fireEvent.dragEnter(window, { dataTransfer: { types: ["Files"] } });
-    expect(screen.getByText("Drop to send")).toBeInTheDocument();
+    expect(screen.getByText(/^Drop to send\./)).toBeInTheDocument();
     const row = document.createElement("a");
     document.body.append(row);
     row.addEventListener("drop", (e) => e.stopPropagation());
     fireEvent.drop(row, { dataTransfer: { types: ["Files"], items: [], files: [] } });
-    expect(screen.queryByText("Drop to send")).toBeNull();
+    expect(screen.queryByText(/^Drop to send\./)).toBeNull();
     row.remove();
   });
 });
