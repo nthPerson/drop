@@ -6,9 +6,10 @@ folders between the owner's own devices. Single user. `README.md` explains use a
 
 ## Where things stand
 
-- **Built (M0):** the server and the web feed. Deployed and live.
-- **Not built:** CLI and Claude Code skill (M1), per-machine agents and push-to-folder (M2),
-  Claude connector (M3), phone app (M4), Windows desktop (M5), search (M6).
+- **Built (M0, M1):** the server and the web app; listener T, enrolment, the `drop` CLI and the
+  Claude Code skill. M0 is deployed and live.
+- **Not built:** per-machine agents and push-to-folder (M2), Claude connector (M3), phone app
+  (M4), Windows desktop (M5), search (M6).
 - The spec is the authority: `docs/superpowers/specs/2026-12-14-drop-design.md`. The milestone
   plan is `docs/superpowers/plans/2026-12-14-drop-development-plan.md`. The interface is
   decided in `docs/superpowers/specs/2026-12-14-drop-ui-design.md` (layout, cards, the "To:"
@@ -46,6 +47,7 @@ variable `DEPLOY_ENABLED`). The one exception is a push whose changed files are 
 | Shell scripts | `uvx --from shellcheck-py==0.9.0.6 shellcheck deploy/*.sh .github/scripts/*.sh` |
 | Workflows | `uvx --from actionlint-py actionlint .github/workflows/*.yml` |
 | Run locally, no login | `DROP_AUTH_MODE=dev DROP_OWNER_EMAILS=you@example.com DROP_WEB_DIST=web/dist uv run python -m drop.server.main` |
+| Run the CLI locally | `uv run drop …` |
 
 Run all of the first five before saying a change is done. Use `uv` and `pnpm -C web`, never
 `pip` or `npm`.
@@ -65,11 +67,16 @@ Things that cost time if you do not know them:
 ## Layout
 
 ```text
-drop/common/     ids (ULID), time (to_iso), path rules: shared with future clients
-drop/server/     app_web.py (routes, router), access.py (sign-in), uploads.py, blobs.py,
-                 items.py, routes_items.py, downloads.py, events.py, sweeper.py, db.py,
-                 guards.py, config.py, main.py, migrations/
-web/src/         api/ (client, uploader, events), feed/, device/, lib/
+drop/common/     ids (ULID), time (to_iso), path rules, names.py, fsops.py, safewrite.py,
+                 envelope.py, version.py: shared by server and CLI
+drop/server/     app_web.py (routes, router), app_tailnet.py (listener T), access.py (sign-in),
+                 enrollment.py, admin.py, client_dist.py, uploads.py, blobs.py, items.py,
+                 routes_items.py, downloads.py, events.py, sweeper.py, db.py, guards.py,
+                 config.py, main.py, migrations/
+drop/cli/        the drop command line (main.py, cmd_*.py, api.py, config.py, errors.py)
+skills/drop/     the Claude Code skill (SKILL.md)
+web/src/         api/ (client, uploader, events), shell/, feed/, preview/, settings/, device/,
+                 ui/, lib/
 web/e2e/         Playwright tests against a real server
 deploy/          Dockerfile, compose.yml, deploy.sh, ci-deploy.sh, restore.sh, smoke.sh
 tests/           server tests; tests of the deploy scripts with stubbed docker and curl
@@ -81,6 +88,13 @@ tests/           server tests; tests of the deploy scripts with stubbed docker a
   `app_web.py` (`APIRouter(prefix="/api/v1", dependencies=[Depends(require_owner)])`). A test
   walks all routes and fails on an unprotected one; only `/healthz`, `/readyz` and the static
   app are exempt. Authenticate before touching the database.
+- **Every route on listener T requires a device token** (only `/client/…` and
+  `POST /api/v1/enroll` are exempt); who is asking comes from the socket that accepted the
+  request and its token, never from a header.
+- **T is published on host loopback only** and reaches the tailnet through `tailscale serve`:
+  never Funnel, never a tunnel hostname.
+- **CLI output for people goes through `terminal_safe`; feed text through the boundary
+  envelope** (`drop/common/envelope.py`).
 - **Errors** are `{"error": {"code", "message"}}`. **Times** are UTC ISO-8601 with `Z`, through
   `to_iso`. **Ids** are ULIDs.
 - **Writes** go through `db.tx` (`BEGIN IMMEDIATE`); anything that emits an event uses

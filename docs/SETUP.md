@@ -1,4 +1,4 @@
-# Setting up Drop (M0)
+# Setting up Drop
 
 This guide is for you, the owner, and you do every step by hand: nothing in the repository creates
 GitHub, Cloudflare or host resources for you. Each step is labelled **once** (never repeated) or
@@ -6,9 +6,12 @@ GitHub, Cloudflare or host resources for you. Each step is labelled **once** (ne
 only where this guide says so, and never commit them.
 
 The shape of it: GitHub Actions builds the image and pushes it to GHCR. On `lark-server`, Docker
-Compose runs two containers, `app` (the Drop server on port 8760, reachable only on the Compose
-network) and `cloudflared` (a remotely managed tunnel). Cloudflare Access sits in front of
-`drop.nthperson.dev` and the server checks the Access login again on every request.
+Compose runs two containers, `app` (the Drop server) and `cloudflared` (a remotely managed tunnel).
+The server has two listeners. W, on port 8760, serves the web app and is reachable only on the
+Compose network: Cloudflare Access sits in front of `drop.nthperson.dev` and the server checks the
+Access login again on every request. T, on port 8761, serves the `drop` command line: Compose
+publishes it on the host's loopback address only, and `tailscale serve` makes it reachable from
+your tailnet (Part G). Parts A to F set up W; Part G adds T.
 
 ## Part A: GitHub (once)
 
@@ -133,8 +136,8 @@ Over Tailscale SSH, as the user that runs Docker. `sudo` is needed only in step 
    chmod 600 .env
    ```
 
-4. Edit `/srv/drop-stack/.env`. Every value matters, because the server refuses to start in
-   production without them:
+4. Edit `/srv/drop-stack/.env`. Every value but the last matters, because the server refuses to
+   start in production without them:
 
    | Variable | Value |
    |---|---|
@@ -144,11 +147,14 @@ Over Tailscale SSH, as the user that runs Docker. `sudo` is needed only in step 
    | `DROP_ACCESS_AUD` | `<AUD tag>` (from B2) |
    | `DROP_OWNER_EMAILS` | `you@example.com`, comma-separated if several; must match the Access policy |
    | `TUNNEL_TOKEN` | the token from B1 |
+   | `DROP_TAILNET_USERS` | your Tailscale login, such as `owner@example.com` (step G1) |
+   | `DROP_TAILNET_URL` | listener T's tailnet address, such as `https://host.example.ts.net:8443` (step G1) |
 
    Do not set `DROP_ENV` or `DROP_AUTH_MODE` there. `compose.yml` fixes them to `prod` and
    `access` (`DROP_ENV` accepts only `dev`, `test` or `prod`). In that mode the server refuses to
-   start unless the team domain, the AUD tag and the owner emails are all set, so a missing value
-   shows up as a container that exits at once; read `docker compose logs app`.
+   start unless the team domain, the AUD tag, the owner emails and the tailnet users are all set,
+   so a missing value shows up as a container that exits at once; read `docker compose logs app`.
+   (`DROP_TAILNET_USERS` is caught even earlier: Compose itself refuses to start without it.)
 
 ## Part D: First deploy and smoke test
 
@@ -351,6 +357,190 @@ means:
 To roll back by hand, run the `deploy` workflow with an earlier commit. To pause automatic deploys,
 set `DEPLOY_ENABLED` to `false`.
 
+## Part G: Command line and listener T
+
+The `drop` command line (README, "Command line") talks to the server over your tailnet, never
+through Cloudflare. The server answers it on its second listener, T (port 8761 in the container):
+
+- Every request needs a device token, which a machine gets by enrolling with a one-time code. A
+  browser's Access login means nothing on T, and a device token means nothing on the web address.
+- T serves the API, enrolment and the client's installer, nothing else: any other path answers
+  404, and a request from a browser (one with an `Origin` or `Sec-Fetch-Site` header) is refused.
+- `tailscale serve` tells the server which Tailscale login sent a request. A login that is not in
+  `DROP_TAILNET_USERS` is refused. A request with no login (from a tagged machine, or from the host
+  itself) goes on to the token check.
+
+Compose publishes T on `127.0.0.1:8761` of the host and nowhere else; `tailscale serve` makes it
+reachable from your tailnet, over HTTPS, as `https://host.example.ts.net:8443` (your host's
+tailnet name in place of the example).
+
+> **Warning.** Never enable Tailscale Funnel on port 8443, and never route a Cloudflare tunnel
+> hostname (or any other public address) to port 8761. T has no Cloudflare Access in front of
+> it, and Funnel traffic carries no Tailscale login, so `DROP_TAILNET_USERS` cannot stop it: the
+> device token would be the only lock on the open internet. T is meant for your tailnet alone.
+
+### G1. Settings
+
+| Variable | Default | What it does | In the host's `.env`? |
+| --- | --- | --- | --- |
+| `DROP_TAILNET_USERS` | none | the Tailscale logins allowed on T, comma-separated, such as `owner@example.com` | **yes, required**: without it Compose refuses to start the stack, and the server refuses to start in production |
+| `DROP_TAILNET_URL` | unset | T's address as your machines reach it, `https://host.example.ts.net:8443`; must start with `https://`. **Add a machine** in the web app uses it to show the full commands | yes, recommended: without it **Add a machine** shows only `drop enroll CODE`, with no `--server` and no install line |
+| `DROP_CLIENT_DIR` | unset: no client is offered | the folder holding the client wheel that T serves at `/client/` | no: the image sets `/app/client`, where the build puts the wheel |
+| `DROP_WEB_PORT` | `8760` | the port of listener W | no: the health check, the tunnel and `compose.yml` expect the default; it is for local runs and tests |
+| `DROP_TAILNET_PORT` | `8761` | the port of listener T | no, for the same reason |
+
+Your Tailscale login is shown in the Tailscale admin console under **Users**, or, on any machine
+in the tailnet:
+
+```bash
+tailscale status --json | python3 -c 'import json,sys; print(sorted({u["LoginName"] for u in json.load(sys.stdin)["User"].values()}))'
+```
+
+The host's tailnet name is in the admin console under **Machines**, or `tailscale status --json`
+(`Self.DNSName`, without the final dot).
+
+### G2. Turn it on (once)
+
+On a new host, step C4 already put both lines in `.env`: go on with G3. On a host that already
+runs Drop without T, do these three steps **in this order**. The new version refuses to start
+without `DROP_TAILNET_USERS`, and the automatic deploy of a commit that changes `compose.yml`
+stops with exit 3, changing nothing, until the new `compose.yml` is on the host.
+
+1. Append the two lines to `.env` on the host. This adds to the file without opening or printing
+   what is already in it:
+
+   ```bash
+   cd /srv/drop-stack
+   printf 'DROP_TAILNET_USERS=%s\nDROP_TAILNET_URL=%s\n' 'owner@example.com' 'https://host.example.ts.net:8443' >> .env
+   ```
+
+2. Copy the new `compose.yml` from your development machine (step C3):
+
+   ```bash
+   scp deploy/compose.yml <host>:/srv/drop-stack/
+   ```
+
+3. Deploy again: re-run the failed `deploy` job in GitHub Actions, or on the host
+   `./deploy.sh <tag>` (step D1).
+
+Check on the host that T listens on the loopback address only, and answers:
+
+```bash
+ss -ltn | grep 8761
+curl -s http://127.0.0.1:8761/client/
+```
+
+The first shows `127.0.0.1:8761` and no other address; the second prints
+`{"version":"0.2.0","wheel":"nth_drop-0.2.0-py3-none-any.whl"}` (with the current version).
+
+### G3. Publish T on the tailnet (once)
+
+The tailnet needs MagicDNS and HTTPS certificates (Tailscale admin console, **DNS**). Then on the
+host (with `sudo`, unless your user is Tailscale's operator):
+
+```bash
+tailscale serve --bg --https=8443 http://127.0.0.1:8761
+tailscale serve status
+```
+
+`--bg` keeps the setting across restarts. The status must show port 8443 marked
+`(tailnet only)`, proxying to `http://127.0.0.1:8761`:
+
+```text
+https://host.example.ts.net:8443 (tailnet only)
+|-- / proxy http://127.0.0.1:8761
+```
+
+If it says `Funnel on` for 8443, turn Funnel off at once: `tailscale funnel --https=8443 off`.
+
+Check from another machine in the tailnet:
+
+```bash
+curl -s https://host.example.ts.net:8443/client/
+curl -s -o /dev/null -w '%{http_code}\n' https://host.example.ts.net:8443/
+```
+
+Expect the same `{"version":...,"wheel":...}` line as in G2, then `404`.
+
+### G4. Add a machine (every machine)
+
+1. **Get a code.** In the web app, **Settings**, **Add a machine**, **Create a code**: it shows the
+   code, the install line and the enrol command, each with a **Copy** button. If you cannot sign
+   in through a browser, make one on the host instead (it prints the code alone):
+
+   ```bash
+   cd /srv/drop-stack
+   docker compose exec -T app python -m drop.server.admin enroll-code
+   ```
+
+   Keep `-T` wherever the output is captured or piped: without it Compose allocates a terminal and
+   the log line the command writes to stderr ends up in the output. A code looks like
+   `ABCDE-FGHJK`, works once and lasts ten minutes. Ten wrong codes within ten minutes block
+   enrolment until that window has passed.
+
+2. **Install and enrol**, on the new machine. The wheel's name is the one `/client/` gives (G3).
+   The machine's name defaults to its host name in lower case; give each machine the name it has
+   on your tailnet, with `--name` where the two differ. A name is lower-case letters, digits and
+   hyphens, and no browser may already use it (a refused enrolment leaves the code unused).
+
+   **Linux:**
+
+   ```bash
+   command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh
+   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.2.0-py3-none-any.whl"
+   drop enroll --server https://host.example.ts.net:8443 --name <name> <CODE>
+   drop doctor
+   ```
+
+   uv installs itself and `drop` into `~/.local/bin`, without `sudo`. A new terminal has it on
+   `PATH`; a command sent over SSH without a terminal (`ssh <machine> '...'`) does not, so call
+   both by their full paths there: `~/.local/bin/uv tool install ...`, then
+   `~/.local/bin/drop enroll ...` and `~/.local/bin/drop doctor`.
+
+   **Windows**, in PowerShell:
+
+   ```powershell
+   if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex" }
+   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.2.0-py3-none-any.whl"
+   drop enroll --server https://host.example.ts.net:8443 --name <name> <CODE>
+   drop doctor
+   ```
+
+   **Where the token goes.** On Linux, in `~/.config/drop/token` (or under
+   `$XDG_CONFIG_HOME`), a file only your user can read, beside `config.json`. On Windows, in
+   Windows Credential Manager (service `drop`), with `config.json` in `%APPDATA%\Drop`.
+   Credential Manager can fail in a session without an interactive logon, such as over SSH:
+   `drop enroll` then stops with `token_store_unavailable` (exit 3) before using the code. Set
+   `DROP_TOKEN_STORE=file` to keep the token in a file in `%APPDATA%\Drop` instead, and enrol
+   again. Every later `drop` command must see the same setting, so set it for the user rather
+   than for one session:
+
+   ```powershell
+   [Environment]::SetEnvironmentVariable("DROP_TOKEN_STORE", "file", "User")
+   $env:DROP_TOKEN_STORE = "file"
+   ```
+
+3. **Check.** `drop doctor` prints five `ok` lines (config, server, token, version, clock). The
+   machine now shows in the web app's device list, and `drop machines` lists it.
+
+**Upgrading a machine's client.** Run the same install line with `--reinstall` and the wheel
+name that `/client/` gives now:
+`uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/<wheel>"`.
+When the server needs a newer client than a machine has, its commands stop with
+`client_too_old` (exit 5) and say so.
+
+**A lost or retired machine.** Enrol a machine (the replacement, or any you have) under the same
+name with a new code:
+`drop enroll --server https://host.example.ts.net:8443 --name <lost name> <CODE>`. The server gives that name a new
+token and the old token stops working at once; the command says it replaced the earlier
+enrolment. Revoking a device in the web app comes with M2.
+
+### G5. The Claude Code skill (once)
+
+`skills/drop/SKILL.md` teaches Claude Code to use the `drop` commands. Upload the `skills/drop`
+folder to claude.ai as a skill and check that it reaches Claude Code on your other machines, or
+copy the folder to `~/.claude/skills/drop/` on each machine that runs Claude Code.
+
 ## Day-two
 
 All commands run in `/srv/drop-stack` on `lark-server`.
@@ -515,7 +705,8 @@ All commands run in `/srv/drop-stack` on `lark-server`.
   directory is what finally releases them. A `replaced-...` directory left by a restore that
   ended before moving anything holds no database file, only those links, and can be deleted.
 - **Upgrade.** Wait for the `image` job of the new commit to finish, then
-  `./deploy.sh <new tag>`, then run the smoke test.
+  `./deploy.sh <new tag>`, then run the smoke test. If `/client/` now offers a newer client,
+  upgrade the machines too (G4).
 - **Roll back.** `deploy.sh` printed `previous tag: <tag>` when you upgraded; run
   `./deploy.sh <previous tag>`. If you lost the line, `docker image ls` lists the tags that are
   still on the host, and the Actions runs give the commit SHAs. Data is not rolled back: a newer

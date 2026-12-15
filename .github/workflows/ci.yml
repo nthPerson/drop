@@ -78,6 +78,7 @@ jobs:
           DROP_ACCESS_TEAM_DOMAIN: example.cloudflareaccess.com
           DROP_ACCESS_AUD: dummy-aud
           DROP_OWNER_EMAILS: owner@example.com
+          DROP_TAILNET_USERS: owner@example.com
           TUNNEL_TOKEN: dummy-token
   image:
     needs: [python, web, e2e, deploy-scripts]

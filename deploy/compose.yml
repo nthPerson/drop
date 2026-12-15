@@ -24,11 +24,20 @@ services:
     user: "10001:10001"
     volumes:
       - /srv/drop:/data
+    # Listener T, on the host's loopback only: `tailscale serve` publishes it on the tailnet.
+    # Never Funnel, never a tunnel hostname. Listener W (8760) stays on drop_net for cloudflared.
+    ports:
+      - "127.0.0.1:8761:8761"
     environment:
       DROP_PUBLIC_ORIGIN: ${DROP_PUBLIC_ORIGIN:?set DROP_PUBLIC_ORIGIN in .env}
       DROP_ACCESS_TEAM_DOMAIN: ${DROP_ACCESS_TEAM_DOMAIN:?set DROP_ACCESS_TEAM_DOMAIN in .env}
       DROP_ACCESS_AUD: ${DROP_ACCESS_AUD:?set DROP_ACCESS_AUD in .env}
       DROP_OWNER_EMAILS: ${DROP_OWNER_EMAILS:?set DROP_OWNER_EMAILS in .env}
+      # Tailscale logins allowed on listener T, comma-separated.
+      DROP_TAILNET_USERS: ${DROP_TAILNET_USERS:?set DROP_TAILNET_USERS in .env}
+      # Listener T as machines reach it (https://<host>.<tailnet>.ts.net:8443); optional, used
+      # for the commands that "Add a machine" in Settings shows.
+      DROP_TAILNET_URL: ${DROP_TAILNET_URL:-}
       # Optional; an unknown level logs one WARNING and keeps INFO.
       DROP_LOG_LEVEL: ${DROP_LOG_LEVEL:-INFO}
       # Fixed values: set here, never from .env, so .env cannot switch the server to dev mode.
