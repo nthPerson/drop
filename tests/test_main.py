@@ -26,6 +26,7 @@ def started(monkeypatch, tmp_path):
             conn.close()
         seen["servers"] = servers
         seen["config"], seen["server"] = servers[0].config, servers[0]
+        seen["loop"] = type(asyncio.get_running_loop())
 
     monkeypatch.setattr(main, "serve_all", serve_all)
     monkeypatch.setattr(main, "configure_logging", lambda *a, **k: seen.setdefault("logs", (a, k)))
@@ -74,6 +75,16 @@ def test_two_listeners_share_one_broker_after_migrating(started):
 def test_ports_come_from_the_environment(started):
     seen = started(DROP_ENV="dev", DROP_WEB_PORT="9100", DROP_TAILNET_PORT="9101")
     assert [s.config.port for s in seen["servers"]] == [9100, 9101]
+
+
+def test_listeners_run_on_uvicorns_event_loop(started):
+    seen = started(DROP_ENV="dev")
+    factory = seen["config"].get_loop_factory()  # uvloop where installed, as uvicorn.run does
+    loop = factory() if factory else asyncio.new_event_loop()
+    try:
+        assert seen["loop"] is type(loop)
+    finally:
+        loop.close()
 
 
 def test_one_signal_stops_both_listeners(started):
@@ -135,7 +146,9 @@ def _accepts(port: int) -> bool:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 def test_sigterm_stops_both_listeners(tmp_path):
-    web_port, tailnet_port = _free_port(), _free_port()
+    web_port = tailnet_port = _free_port()
+    while tailnet_port == web_port:
+        tailnet_port = _free_port()
     env = {**os.environ, "DROP_ENV": "test", "DROP_AUTH_MODE": "dev",
            "DROP_OWNER_EMAILS": "owner@example.com", "DROP_TAILNET_USERS": "owner@example.com",
            "DROP_DATA_DIR": str(tmp_path), "DROP_WEB_PORT": str(web_port),

@@ -89,7 +89,8 @@ def main() -> None:
             timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_S,
         )
         group.append(_Server(config, web.state.broker, group))
-    asyncio.run(serve_all(group))
+    # uvicorn's own loop choice (uvloop where installed), as Server.run would make it
+    asyncio.run(serve_all(group), loop_factory=group[0].config.get_loop_factory())
 
 
 if __name__ == "__main__":

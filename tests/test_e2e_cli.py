@@ -30,7 +30,9 @@ def _free_port() -> int:
 
 class Server:
     def __init__(self, tmp_path: Path) -> None:
-        self.web, self.tail = _free_port(), _free_port()
+        self.web = self.tail = _free_port()
+        while self.tail == self.web:
+            self.tail = _free_port()
         self.log = tmp_path / "server.log"
         self.env = {**os.environ, "DROP_ENV": "test", "DROP_AUTH_MODE": "dev",
                     "DROP_OWNER_EMAILS": "owner@example.com",

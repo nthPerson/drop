@@ -470,8 +470,8 @@ Expect the same `{"version":...,"wheel":...}` line as in G2, then `404`.
 ### G4. Add a machine (every machine)
 
 1. **Get a code.** In the web app, **Settings**, **Add a machine**, **Create a code**: it shows the
-   code, the install line and the enrol command, each with a **Copy** button. If you cannot sign
-   in through a browser, make one on the host instead (it prints the code alone):
+   code, then the install line and the enrol command, each of those two with a **Copy** button. If
+   you cannot sign in through a browser, make one on the host instead (it prints the code alone):
 
    ```bash
    cd /srv/drop-stack
