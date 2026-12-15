@@ -252,7 +252,9 @@ then has a line `access denied: <reason>`.
 ## Part F: Automatic deploys (once)
 
 After this, every push to `main` that passes CI is deployed: the `production` job joins your
-tailnet, makes one SSH request to `lark-server`, and runs the smoke test. The **Run workflow**
+tailnet, makes one SSH request to `lark-server`, and runs the smoke test. A push that changes
+only documentation (files under `docs/`, and Markdown files anywhere) builds its image and is
+not deployed; the run's summary says which it was. The **Run workflow**
 button of the `deploy` workflow deploys a commit you choose, which is also how to roll back.
 
 What the automation may do is deliberately narrow:

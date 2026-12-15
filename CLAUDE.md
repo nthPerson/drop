@@ -1,0 +1,109 @@
+# Drop
+
+A self-hosted replacement for Microsoft Edge Drop: one private feed for passing text, files and
+folders between the owner's own devices. Single user. `README.md` explains use and operation;
+`docs/SETUP.md` is the hosting guide.
+
+## Where things stand
+
+- **Built (M0):** the server and the web feed. Deployed and live.
+- **Not built:** CLI and Claude Code skill (M1), per-machine agents and push-to-folder (M2),
+  Claude connector (M3), phone app (M4), Windows desktop (M5), search (M6).
+- The spec is the authority: `docs/superpowers/specs/2026-12-14-drop-design.md`. The milestone
+  plan is `docs/superpowers/plans/2026-12-14-drop-development-plan.md`. Do not edit the spec,
+  the plans or `docs/research/` unless asked; `docs/SETUP.md` and `README.md` are kept current.
+
+## Pushing to `main` deploys to production
+
+Every push to `main` that passes CI is deployed to the live host automatically (repository
+variable `DEPLOY_ENABLED`). The one exception is a push whose changed files are all under
+`docs/` or are Markdown files (`.github/scripts/needs-deploy.sh` decides). So:
+
+- Commit and push only when asked. Say that a push will deploy.
+- The deploy only chooses which image runs. `deploy/compose.yml`, `deploy.sh`, `restore.sh` and
+  `ci-deploy.sh` are hand-copied to the host on purpose; if a commit changes one of them, the
+  deploy stops (exit 3) until the owner copies it (`docs/SETUP.md`, step C3). Tell the owner
+  when a change touches these four files.
+- Never widen what the CI key can do: `ci-deploy.sh` accepts one request shape and must stay
+  that narrow. Do not add file sync, shell access or new commands to it without asking.
+- Do not change anything on the host, in Cloudflare, or in the GitHub repository settings
+  without being asked. Reading logs and state over `ssh lark-server` is fine when the owner has
+  asked for help with the deployment.
+
+## Commands
+
+| Task | Command |
+| --- | --- |
+| Install | `uv sync` and `pnpm -C web install` |
+| Server tests | `uv run pytest -q` |
+| Lint | `uv run ruff check .` |
+| Web unit tests | `pnpm -C web test` |
+| Typecheck and build the web app | `pnpm -C web build` |
+| Browser end-to-end tests | `pnpm -C web e2e` |
+| Shell scripts | `uvx --from shellcheck-py==0.9.0.6 shellcheck deploy/*.sh .github/scripts/*.sh` |
+| Workflows | `uvx --from actionlint-py actionlint .github/workflows/*.yml` |
+| Run locally, no login | `DROP_AUTH_MODE=dev DROP_OWNER_EMAILS=you@example.com DROP_WEB_DIST=web/dist uv run python -m drop.server.main` |
+
+Run all of the first five before saying a change is done. Use `uv` and `pnpm -C web`, never
+`pip` or `npm`.
+
+Things that cost time if you do not know them:
+
+- CI's runner has an **older shellcheck** (0.9/0.10) than `uvx` installs by default. Check with
+  the pinned old version above, or the `deploy-scripts` job fails and blocks the image.
+- CI runs the server tests on **Windows** too. Code under `drop/` must work there: no POSIX-only
+  imports at module level, and `os.fsync` only on a handle opened for writing. Tests of bash
+  scripts skip on Windows; a test module that imports `fcntl` must do it inside the test.
+- The end-to-end tests start a real server on **port 8760**. Their first run after a change
+  takes about two minutes (cold start), later runs seconds: a slow first run is not a hang.
+- Do not install `httpx2`. The Starlette test-client deprecation warning is silenced in
+  `pyproject.toml` on purpose.
+
+## Layout
+
+```text
+drop/common/     ids (ULID), time (to_iso), path rules: shared with future clients
+drop/server/     app_web.py (routes, router), access.py (sign-in), uploads.py, blobs.py,
+                 items.py, routes_items.py, downloads.py, events.py, sweeper.py, db.py,
+                 guards.py, config.py, main.py, migrations/
+web/src/         api/ (client, uploader, events), feed/, device/, lib/
+web/e2e/         Playwright tests against a real server
+deploy/          Dockerfile, compose.yml, deploy.sh, ci-deploy.sh, restore.sh, smoke.sh
+tests/           server tests; tests of the deploy scripts with stubbed docker and curl
+```
+
+## Rules the code follows
+
+- **Every API route requires the owner by default.** Routes hang off the one router in
+  `app_web.py` (`APIRouter(prefix="/api/v1", dependencies=[Depends(require_owner)])`). A test
+  walks all routes and fails on an unprotected one; only `/healthz`, `/readyz` and the static
+  app are exempt. Authenticate before touching the database.
+- **Errors** are `{"error": {"code", "message"}}`. **Times** are UTC ISO-8601 with `Z`, through
+  `to_iso`. **Ids** are ULIDs.
+- **Writes** go through `db.tx` (`BEGIN IMMEDIATE`); anything that emits an event uses
+  `EventLog.tx()`, and listeners are notified only after the commit.
+- **One uvicorn worker.** Per-upload locks and the event broker live in the process.
+- **Limits** (in `config.py`): 100 MB per item, 20 GB quota, 8 MiB chunks, 30-day expiry.
+  Uploads reserve their declared size against the quota.
+- **Never delete a file the database does not know.** The sweeper moves orphans to
+  `quarantine/<date>/`; `restore.sh` never deletes a database file. This is what makes a
+  restore safe; do not "simplify" it.
+- **Logs carry ids and counts only**, never file names, text or email addresses.
+- **`/api/` responses** are `Cache-Control: private, no-store`.
+- **Web app:** CSS classes only. The content security policy forbids inline styles and inline
+  scripts; no `dangerouslySetInnerHTML`. Received files are served as downloads unless their
+  type is on the inline allowlist in `downloads.py`.
+- **Dev sign-in (`DROP_AUTH_MODE=dev`) must stay impossible in production.** `config.py` refuses
+  it when `DROP_ENV=prod`, and the server binds all interfaces only in prod.
+- **Workflows:** third-party actions are pinned to a commit with the version in a comment;
+  top-level `permissions: contents: read`.
+
+## Working here
+
+- Write the failing test first for a bug or a new behaviour, and watch it fail.
+- The deploy scripts are tested by running them against stubs (`tests/test_*_script.py`); keep
+  that up when changing them.
+- The repository is public. Keep secrets, tokens and personal email addresses out of code,
+  tests, docs and commit messages; use `owner@example.com` in examples.
+- Sub-agents working in worktrees may be unable to write outside them; have them report inside
+  their own worktree.
