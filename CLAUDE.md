@@ -10,7 +10,10 @@ folders between the owner's own devices. Single user. `README.md` explains use a
 - **Not built:** CLI and Claude Code skill (M1), per-machine agents and push-to-folder (M2),
   Claude connector (M3), phone app (M4), Windows desktop (M5), search (M6).
 - The spec is the authority: `docs/superpowers/specs/2026-12-14-drop-design.md`. The milestone
-  plan is `docs/superpowers/plans/2026-12-14-drop-development-plan.md`. Do not edit the spec,
+  plan is `docs/superpowers/plans/2026-12-14-drop-development-plan.md`. The interface is
+  decided in `docs/superpowers/specs/2026-12-14-drop-ui-design.md` (layout, cards, the "To:"
+  picker, what each milestone adds to the web app): read it before changing `web/`, and
+  where it differs from §8 of the spec, it wins. Do not edit the spec,
   the plans or `docs/research/` unless asked; `docs/SETUP.md` and `README.md` are kept current.
 
 ## Pushing to `main` deploys to production
