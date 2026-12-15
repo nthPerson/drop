@@ -18,15 +18,35 @@ def test_front_matter():
     assert meta["name"].strip() == "drop" and 0 < len(meta["description"].strip()) <= 1024
 
 
+# A quoted heredoc (`<<'EOF'`) at the end of a command: the shell expands nothing inside it.
+QUOTED_HEREDOC = re.compile(r"\s+<<'[A-Z]+'$")
+
+
+def _commands(text: str) -> list[str]:
+    """Every `drop …` in inline backticks, and every line of a fenced block (indented or not)
+    that starts with `drop `."""
+    cmds = re.findall(r"`(drop [^`]+)`", text)
+    for block in re.findall(r"^ *```[a-z]*\n(.*?)^ *```", text, re.DOTALL | re.MULTILINE):
+        cmds += [line.strip() for line in block.splitlines() if line.strip().startswith("drop ")]
+    return cmds
+
+
 def test_every_example_command_parses_and_uses_json():
-    cmds = re.findall(r"`(drop [^`]+)`", SKILL.read_text(encoding="utf-8"))
+    cmds = _commands(SKILL.read_text(encoding="utf-8"))
     assert len(cmds) >= 8
     parser = build_parser()
     for cmd in cmds:
+        cmd = QUOTED_HEREDOC.sub("", cmd)
         argv = shlex.split(cmd.replace("<id>", "01JF0000000000000000000000").replace("CODE", "7K2QM-X94TD"))[1:]
         parser.parse_args(argv)  # raises on an unknown command or flag
         if argv[0] not in ("enroll",):
             assert "--json" in argv, cmd
+
+
+def test_text_goes_on_stdin_never_in_double_quotes():
+    text = SKILL.read_text(encoding="utf-8")
+    assert any(QUOTED_HEREDOC.search(c) and c.startswith("drop text - ") for c in _commands(text))
+    assert 'drop text "' not in text  # bash and PowerShell expand $ and backticks in "…"
 
 
 def test_the_envelope_is_described_with_its_boundary():
