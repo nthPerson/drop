@@ -1,10 +1,11 @@
 import hashlib
 import os
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
+from drop.common import safewrite
 from drop.common.names import Rename
 from drop.common.safewrite import ManifestFile, WriteRefused, WriteResult, write_item
 from drop.common.timeutil import from_iso
@@ -157,6 +158,44 @@ def test_bad_sub_is_refused(root):
         write(root, {"a.txt": b"1"}, sub="../up")
     assert (e.value.code, e.value.detail) == ("bad_path", "dotdot")
     assert after(root) == []
+
+
+# Windows joins a segment that starts "<char>:" as a drive and drops the root before it.
+HOSTILE_SUBS = ["D:evil", "x/D:evil", "x/1:y", "x/C:y", "inbox/CON", "inbox/aux.txt",
+                "inbox/x.", "inbox/x ", "a<b", "a|b/c", "a?", "a*", 'a"b']
+
+
+@pytest.mark.parametrize("sub", HOSTILE_SUBS)
+def test_sub_with_a_name_windows_cannot_hold_is_refused(root, sub):
+    with pytest.raises(WriteRefused) as e:
+        write(root, {"a.txt": b"1"}, sub=sub)
+    assert (e.value.code, e.value.detail) == ("bad_path", "unsafe_name")
+    assert after(root) == []
+
+
+@pytest.mark.parametrize("sub", HOSTILE_SUBS)
+def test_hostile_sub_is_refused_before_any_join(sub):
+    with pytest.raises(WriteRefused):
+        safewrite.sub_segments(sub)
+
+
+@pytest.mark.parametrize("sub", ["", "inbox", "inbox/receipts 2026", "a/b.c/d", ".hidden/x"])
+def test_accepted_sub_stays_under_a_windows_root(sub):
+    base = PureWindowsPath("C:/Users/owner/Downloads")
+    joined = base.joinpath(*safewrite.sub_segments(sub))
+    assert joined.is_relative_to(base)
+    assert joined.drive == base.drive
+
+
+def test_target_outside_the_root_is_refused(tmp_path, root, monkeypatch):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    # Stand in for any path trick that gets past the per-segment checks.
+    monkeypatch.setattr(safewrite, "_walk_sub", lambda base, segments: outside)
+    with pytest.raises(WriteRefused) as e:
+        write(root, {"a.txt": b"1"}, sub="inbox")
+    assert (e.value.code, e.value.detail) == ("bad_path", "outside_root")
+    assert after(outside) == [] and after(root) == []
 
 
 def test_sub_through_a_file_is_refused(root):

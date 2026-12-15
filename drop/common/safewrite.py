@@ -15,7 +15,7 @@ from pathlib import Path
 
 from drop.common.fsops import is_link_like, mark_of_the_web, no_replace_rename
 from drop.common.ids import new_id
-from drop.common.names import WINDOWS_MAX_PATH, Rename, numbered, plan_paths
+from drop.common.names import WINDOWS_MAX_PATH, Rename, numbered, plan_paths, safe_segment
 from drop.common.paths import PathError, normalize_rel_path
 from drop.common.timeutil import from_iso
 
@@ -59,8 +59,8 @@ def write_item(root: Path, files: list[ManifestFile], empty_dirs: list[str], fet
     place (`too_many_clashes` on a later name, say) leaves the earlier names placed. The
     executable bit is never set.
     """
+    segments = sub_segments(sub)
     try:
-        sub = normalize_rel_path(sub) if sub else ""
         planned, plan_renames = plan_paths([f.path for f in files] + list(empty_dirs))
     except PathError as exc:
         raise WriteRefused("bad_path", exc.code) from None
@@ -72,15 +72,23 @@ def write_item(root: Path, files: list[ManifestFile], empty_dirs: list[str], fet
         raise WriteRefused("not_a_directory", "root") from None
     if not base.is_dir():
         raise WriteRefused("not_a_directory", "root")
-    target = base.joinpath(*sub.split("/")) if sub else base
-    staging = target / f".drop-staging-{new_id()}"
+    staging_name = f".drop-staging-{new_id()}"
     if sys.platform == "win32":
         # The staged path is the longer one; it has to fit as well as the final one.
+        staging = base.joinpath(*segments, staging_name)
         for p in planned:
             if len(str(staging.joinpath(*p.split("/")))) > WINDOWS_MAX_PATH:
                 raise WriteRefused("path_too_long", p)
 
-    _walk_sub(base, sub)
+    target = _walk_sub(base, segments)
+    # The spec's containment rule, checked on the real path whatever the checks above missed.
+    try:
+        inside = target.resolve(strict=True).is_relative_to(base)
+    except OSError:
+        inside = False
+    if not inside:
+        raise WriteRefused("bad_path", "outside_root")
+    staging = target / staging_name
     os.mkdir(staging)  # outside the try: the finally removes only a folder this call made
     try:
         for f, rel in zip(files, planned_files, strict=True):
@@ -103,10 +111,27 @@ def write_item(root: Path, files: list[ManifestFile], empty_dirs: list[str], fet
     return WriteResult(placed, renames + clash_renames)
 
 
-def _walk_sub(base: Path, sub: str) -> None:
-    """Create `sub` below `base`, refusing to pass through a link or a file."""
+def sub_segments(sub: str) -> list[str]:
+    """The segments of `sub`, refused unless each is a name every OS holds unchanged.
+
+    `sub` names a folder the owner chose, so a name `safe_segment` would change is refused, not
+    renamed. This also keeps a segment such as `D:evil` from being joined as a Windows drive.
+    """
+    if not sub:
+        return []
+    try:
+        segments = normalize_rel_path(sub).split("/")
+    except PathError as exc:
+        raise WriteRefused("bad_path", exc.code) from None
+    if any(safe_segment(s) != s for s in segments):
+        raise WriteRefused("bad_path", "unsafe_name")
+    return segments
+
+
+def _walk_sub(base: Path, segments: list[str]) -> Path:
+    """Create the `segments` below `base`, refusing to pass through a link or a file."""
     cur = base
-    for segment in sub.split("/") if sub else []:
+    for segment in segments:
         cur = cur / segment
         try:
             os.mkdir(cur)
@@ -116,6 +141,7 @@ def _walk_sub(base: Path, sub: str) -> None:
             raise WriteRefused("symlink_in_path", segment)
         if not cur.is_dir():
             raise WriteRefused("not_a_directory", segment)
+    return cur
 
 
 def _stage_file(staged: Path, f: ManifestFile, fetch: Fetch, host_url: str | None) -> None:
