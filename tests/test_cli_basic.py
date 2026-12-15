@@ -14,7 +14,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from drop.cli import cmd_basic, errors
+from drop.cli import cmd_basic, config, errors
 from drop.cli.api import ApiClient
 from drop.cli.config import ClientConfig, FileTokenStore, save_config
 from drop.cli.errors import error_from_response
@@ -51,7 +51,7 @@ def test_enroll_output_and_config(cli, conn, tmp_path):
     cfg = json.loads((tmp_path / "cfg" / "config.json").read_text())
     assert cfg == {"server_url": "http://127.0.0.1:8761", "device_id": r.out["device"]["id"],
                    "device_name": "lark-dev"}
-    token = (tmp_path / "cfg" / "token").read_text().strip()
+    token = (tmp_path / "cfg" / "token").read_text().splitlines()[0]
     assert token.startswith("drop_") and token not in r.err + json.dumps(r.out)
     if sys.platform != "win32":
         assert stat.S_IMODE((tmp_path / "cfg").stat().st_mode) == 0o700
@@ -63,19 +63,122 @@ def test_enroll_again_reuses_the_saved_server_and_says_replaced(enrolled_cli, co
     assert r.code == 0 and "lark-dev" in r.out and "replac" in r.out
 
 
-def test_enroll_elsewhere_survives_an_old_token_that_cannot_be_deleted(enrolled_cli, conn,
-                                                                       tmp_path, monkeypatch):
+def _saved(tmp_path) -> dict[str, bytes | None]:
+    """config.json and token as they are on disk (None: absent)."""
+    files = {name: tmp_path / "cfg" / name for name in ("config.json", "token")}
+    return {name: p.read_bytes() if p.exists() else None for name, p in files.items()}
+
+
+def _refuse_writing(monkeypatch, name):
+    real = config._write_atomically
+
+    def refuse(path, text):
+        if path.name == name:
+            raise PermissionError("held open")  # as Windows does for a file in use
+        return real(path, text)
+
+    monkeypatch.setattr("drop.cli.config._write_atomically", refuse)
+
+
+def test_enroll_elsewhere_stores_the_new_token_for_the_new_server(enrolled_cli, conn, tmp_path,
+                                                                  monkeypatch):
     def held_open(self):
         raise PermissionError("the old token file is in use")
 
+    # One token file, which the new token replaces: nothing needs deleting first.
     monkeypatch.setattr("drop.cli.config.FileTokenStore.delete", held_open)
+    old_token = (tmp_path / "cfg" / "token").read_text(encoding="utf-8").splitlines()[0]
     code = enrollment.mint_code(conn, now_utc()).code
     r = enrolled_cli("enroll", code, "--server", "http://localhost:8761", "--name", "lark-dev",
                      "--json")
     assert r.code == 0 and r.out["server_url"] == "http://localhost:8761"
     cfg = json.loads((tmp_path / "cfg" / "config.json").read_text())
     assert cfg["server_url"] == "http://localhost:8761"
-    assert enrolled_cli("ls", "--json").code == 0  # the new token was saved
+    token, server = (tmp_path / "cfg" / "token").read_text(encoding="utf-8").splitlines()
+    assert token.startswith("drop_") and token != old_token and server == "http://localhost:8761"
+    assert enrolled_cli("ls", "--json").code == 0  # the new token, for the new server
+
+
+def test_enroll_that_cannot_store_the_token_changes_nothing(enrolled_cli, conn, tmp_path,
+                                                            monkeypatch):
+    before = _saved(tmp_path)
+    _refuse_writing(monkeypatch, "token")
+    code = enrollment.mint_code(conn, now_utc()).code
+    r = enrolled_cli("enroll", code, "--server", "http://localhost:8761", "--name", "other-box",
+                     "--json")
+    assert (r.code, r.out["error"]["code"]) == (3, "config_unwritable")
+    assert "new code" in r.out["error"]["hint"]  # the server has used this one
+    assert _saved(tmp_path) == before  # the old server's config and its token, together
+    assert enrolled_cli("ls", "--json").code == 0
+
+
+def test_enroll_that_cannot_save_the_config_puts_the_old_token_back(enrolled_cli, conn,
+                                                                    tmp_path, monkeypatch):
+    before = _saved(tmp_path)
+    _refuse_writing(monkeypatch, "config.json")
+    code = enrollment.mint_code(conn, now_utc()).code
+    r = enrolled_cli("enroll", code, "--server", "http://localhost:8761", "--name", "other-box",
+                     "--json")
+    assert (r.code, r.out["error"]["code"]) == (3, "config_unwritable")
+    assert "new code" in r.out["error"]["hint"]
+    assert _saved(tmp_path) == before
+    assert enrolled_cli("ls", "--json").code == 0
+
+
+def test_a_first_enroll_that_cannot_save_the_config_leaves_no_token(cli, conn, tmp_path,
+                                                                    monkeypatch):
+    _refuse_writing(monkeypatch, "config.json")
+    code = enrollment.mint_code(conn, now_utc()).code
+    r = cli("enroll", code, "--server", "http://127.0.0.1:8761", "--name", "lark-dev", "--json")
+    assert (r.code, r.out["error"]["code"]) == (3, "config_unwritable")
+    assert "new code" in r.out["error"]["hint"]
+    assert _saved(tmp_path) == {"config.json": None, "token": None}
+
+
+def test_a_token_saved_for_another_server_is_never_sent(enrolled_cli, tmp_path):
+    cfg = config.load_config(tmp_path / "cfg")
+    save_config(tmp_path / "cfg", replace(cfg, server_url="http://localhost:8761"))
+    r = enrolled_cli("ls", "--json")
+    assert (r.code, r.out["error"]["code"]) == (3, "not_enrolled")
+    assert "another server" in r.out["error"]["message"]
+    assert "drop enroll" in r.out["error"]["hint"]
+
+
+def test_enroll_elsewhere_drops_the_old_keyring_entry_and_survives_failing_to(cli, conn,
+                                                                            monkeypatch):
+    entries: dict[str, str] = {}
+
+    class PasswordDeleteError(Exception):
+        pass
+
+    def delete_password(service, username):
+        if username == "device-token http://127.0.0.1:8761" and fail_delete:
+            raise RuntimeError("keyring locked")
+        if username not in entries:
+            raise PasswordDeleteError
+        del entries[username]
+
+    errors_ns = types.SimpleNamespace(PasswordDeleteError=PasswordDeleteError)
+    monkeypatch.setitem(sys.modules, "keyring", types.SimpleNamespace(
+        get_password=lambda service, username: entries.get(username),
+        set_password=lambda service, username, pw: entries.__setitem__(username, pw),
+        delete_password=delete_password, errors=errors_ns))
+    monkeypatch.setitem(sys.modules, "keyring.errors", errors_ns)
+    monkeypatch.setattr("drop.cli.config._keyring_wanted", lambda environ, platform: True)
+    fail_delete = False
+    for server in ("http://127.0.0.1:8761", "http://localhost:8761"):
+        r = cli("enroll", enrollment.mint_code(conn, now_utc()).code, "--server", server,
+                "--name", "lark-dev", "--json")
+        assert r.code == 0, r
+    assert list(entries) == ["device-token http://localhost:8761"]
+    fail_delete = True
+    for server in ("http://127.0.0.1:8761", "http://localhost:8761"):
+        r = cli("enroll", enrollment.mint_code(conn, now_utc()).code, "--server", server,
+                "--name", "lark-dev", "--json")
+        assert r.code == 0, r  # a stale entry left behind does no harm
+    assert sorted(entries) == ["device-token http://127.0.0.1:8761",
+                               "device-token http://localhost:8761"]
+    assert cli("ls", "--json").code == 0
 
 
 def test_enroll_needs_a_server_the_first_time(cli):
@@ -205,7 +308,7 @@ def test_old_client_hint_names_the_wheel_to_install(enrolled_cli, tailnet_app, t
 
 
 def test_api_client_uploads_streams_and_deletes(enrolled_cli, tailnet_app, tmp_path):
-    token = (tmp_path / "cfg" / "token").read_text().strip()
+    token = (tmp_path / "cfg" / "token").read_text().splitlines()[0]
     with TestClient(tailnet_app, base_url="http://127.0.0.1:8761") as http:
         api = ApiClient("http://127.0.0.1:8761/", token, http=http)
         upload = api.post_json("/api/v1/uploads", {"size": 5})
@@ -540,6 +643,7 @@ def test_an_unexpected_enroll_answer_is_exit_4_and_saves_nothing(tmp_path, body)
     code, out, _ = _mock_cli(tmp_path, handler, "enroll", "00000-00000", "--server",
                              "http://127.0.0.1:8761", "--json", enrolled=False)
     assert (code, out["error"]["code"]) == (4, "bad_response")
+    assert "new code" in out["error"]["hint"]  # the server answered: it has used the code
     assert not (tmp_path / "mock-cfg" / "config.json").exists()
 
 

@@ -138,3 +138,31 @@ def test_probes_leave_the_real_token_alone(tmp_path, monkeypatch):
     file_store.probe()
     assert file_store.get() == "drop_" + "b" * 43
     assert [p.name for p in (tmp_path / "cfg").iterdir()] == ["token"]
+
+
+def test_a_file_token_is_bound_to_its_server(tmp_path):
+    FileTokenStore(tmp_path, SERVER).set("drop_" + "a" * 43)
+    assert (tmp_path / "token").read_text().splitlines() == ["drop_" + "a" * 43, SERVER]
+    assert FileTokenStore(tmp_path, SERVER).get() == "drop_" + "a" * 43
+    assert FileTokenStore(tmp_path).get() == "drop_" + "a" * 43
+    with pytest.raises(CliError) as e:
+        FileTokenStore(tmp_path, "https://other.example.ts.net:8443").get()
+    assert (e.value.code, e.value.exit_code) == ("not_enrolled", 3)
+    assert "drop_" not in e.value.message + e.value.hint
+
+
+def test_a_token_file_without_its_server_still_works(tmp_path):
+    (tmp_path / "token").write_text("drop_" + "a" * 43 + "\n")
+    assert FileTokenStore(tmp_path, SERVER).get() == "drop_" + "a" * 43
+
+
+@pytest.mark.parametrize("before", [None, "drop_old\n" + SERVER + "\n"])
+def test_a_file_token_backup_restores_what_was_there(tmp_path, before):
+    store = FileTokenStore(tmp_path, SERVER)
+    if before is not None:
+        (tmp_path / "token").write_text(before)
+    backup = store.backup()
+    store.set("drop_new")
+    store.restore(backup)
+    path = tmp_path / "token"
+    assert (path.read_text() if path.exists() else None) == before

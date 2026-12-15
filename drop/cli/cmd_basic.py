@@ -11,7 +11,13 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from drop.cli.api import ApiClient, bad_response, response_json
-from drop.cli.config import ClientConfig, check_writable, load_config, save_config
+from drop.cli.config import (
+    ClientConfig,
+    KeyringTokenStore,
+    check_writable,
+    load_config,
+    save_config,
+)
 from drop.cli.errors import (
     ENROLL_HINT,
     EXIT_AUTH,
@@ -128,6 +134,15 @@ def _enrolled(body: dict[str, Any]) -> tuple[dict[str, str], str, bool]:
     return {k: device[k] for k in ("id", "name", "kind")}, token, replaced
 
 
+def _code_spent(error: CliError) -> CliError:
+    """`error`, after the server has used the code: enrolling again needs a new one."""
+    hint = f"{error.hint} " if error.hint else ""
+    return CliError(error.code, f"{error.message} The enrolment code has been used.",
+                    exit_code=error.exit_code,
+                    hint=hint + "Then get a new code in the web app (Settings → Add a machine) "
+                                "and run drop enroll again.")
+
+
 def enroll(args: argparse.Namespace, ctx: Context) -> Result:
     directory = ctx.config_dir()
     if args.server is not None:
@@ -147,18 +162,37 @@ def enroll(args: argparse.Namespace, ctx: Context) -> Result:
     check_writable(directory)
     store = ctx.token_store_for(server)
     store.probe()
-    device, token, replaced = _enrolled(ctx.client(server, None).post_json("/api/v1/enroll", {
+    backup = store.backup()
+    answer = ctx.client(server, None).post_json("/api/v1/enroll", {
         "code": args.code,
         "name": args.name if args.name is not None else _default_name(),
         "platform": platform.system().lower() or "unknown",
-    }))
-    if old is not None and old.server_url != server:
+    })
+    try:
+        device, token, replaced = _enrolled(answer)
+    except CliError as error:  # the server answered 2xx: it has used the code
+        raise _code_spent(error) from None
+    # The token first, then the configuration that names its server: whatever fails, the two
+    # never disagree, so a token is never sent to a server that did not issue it.
+    try:
+        store.set(token)
+    except CliError as error:
+        raise _code_spent(error) from None
+    try:
+        save_config(directory, ClientConfig(server, device["id"], device["name"]))
+    except CliError as error:
         try:
-            ctx.token_store().delete()  # the keyring holds one entry per server
-        except (CliError, OSError):  # OSError: the file store's token is held open, say
-            pass  # a stale entry for the old server does no harm; the code is already spent
-    save_config(directory, ClientConfig(server, device["id"], device["name"]))
-    store.set(token)
+            store.restore(backup)
+        except CliError:
+            pass  # the file store's token names its server, so it is never sent elsewhere
+        raise _code_spent(error) from None
+    if old is not None and old.server_url != server:
+        stale = ctx.token_store_for(old.server_url)
+        if isinstance(stale, KeyringTokenStore):  # one entry per server; one file was replaced
+            try:
+                stale.delete()
+            except CliError:
+                pass  # a stale entry for the old server does no harm
     line = f"Enrolled this machine as {device['name']} with {server}"
     line += f", replacing the earlier enrolment of {device['name']}." if replaced else "."
     return Result({"device": device, "server_url": server, "replaced": replaced}, [line])

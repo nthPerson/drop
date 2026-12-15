@@ -52,6 +52,12 @@ def _bad_config() -> CliError:
                     exit_code=EXIT_AUTH, hint=ENROLL_HINT + " --server URL")
 
 
+def _unreadable(directory: Path, error: Exception) -> CliError:
+    return CliError("config_unreadable",
+                    f"Drop cannot read its configuration in {directory} "
+                    f"({type(error).__name__}).", exit_code=EXIT_AUTH, hint=_FOLDER_HINT)
+
+
 def load_config(directory: Path) -> ClientConfig | None:
     """The saved configuration; None when there is none."""
     try:
@@ -59,10 +65,7 @@ def load_config(directory: Path) -> ClientConfig | None:
     except FileNotFoundError:
         return None
     except OSError as error:
-        raise CliError("config_unreadable",
-                       f"Drop cannot read its configuration in {directory} "
-                       f"({type(error).__name__}).", exit_code=EXIT_AUTH,
-                       hint=_FOLDER_HINT) from None
+        raise _unreadable(directory, error) from None
     try:
         data = json.loads(raw)
         values = [data[f] for f in ("server_url", "device_id", "device_name")]
@@ -128,30 +131,64 @@ class TokenStore(Protocol):
     def probe(self) -> None:
         """Raises `CliError` unless a token could be stored; leaves the stored token alone."""
         ...
+    def backup(self) -> str | None:
+        """What `restore` needs to put the stored token back as it is now."""
+        ...
+    def restore(self, backup: str | None) -> None: ...
+
+
+def _other_server() -> CliError:
+    return CliError("not_enrolled", "The saved device token is for another server than the "
+                    "one this machine is configured for.", exit_code=EXIT_AUTH,
+                    hint=ENROLL_HINT)
 
 
 class FileTokenStore:
-    """The token in `<dir>/token`, mode 0600 on POSIX (in a 0700 directory)."""
+    """The token in `<dir>/token`, mode 0600 on POSIX (in a 0700 directory), with the server it
+    was issued by on the line after it. Given `server_url`, `get` refuses a token saved for
+    another server, so a token is never sent to a server that did not issue it. A file without
+    a server line (written before 0.2.0 was final) is taken as it is."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, server_url: str | None = None) -> None:
         self.path = directory / TOKEN_FILE
+        self.server_url = server_url
 
     def get(self) -> str | None:
         try:
-            token = self.path.read_text(encoding="utf-8").strip()
+            lines = self.path.read_text(encoding="utf-8").splitlines()
         except FileNotFoundError:
             return None
+        token = lines[0].strip() if lines else ""
+        saved_for = lines[1].strip() if len(lines) > 1 else ""
+        if token and saved_for and self.server_url and saved_for != self.server_url:
+            raise _other_server()
         return token or None
 
     def set(self, token: str) -> None:
+        text = token + "\n" + (self.server_url + "\n" if self.server_url else "")
         with _writing(self.path.parent):
-            _write_atomically(self.path, token + "\n")
+            _write_atomically(self.path, text)
 
     def delete(self) -> None:
         self.path.unlink(missing_ok=True)
 
     def probe(self) -> None:
         check_writable(self.path.parent)
+
+    def backup(self) -> str | None:
+        try:
+            return self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as error:
+            raise _unreadable(self.path.parent, error) from None
+
+    def restore(self, backup: str | None) -> None:
+        with _writing(self.path.parent):
+            if backup is None:
+                self.path.unlink(missing_ok=True)
+            else:
+                _write_atomically(self.path, backup)
 
 
 def _keyring_failed(error: Exception) -> CliError:
@@ -190,6 +227,15 @@ class KeyringTokenStore:
         self._set(self.username + " (probe)", "probe")
         self._delete(self.username + " (probe)")
 
+    def backup(self) -> str | None:
+        return self.get()
+
+    def restore(self, backup: str | None) -> None:
+        if backup is None:
+            self.delete()
+        else:
+            self.set(backup)
+
     @staticmethod
     def _set(username: str, secret: str) -> None:
         try:
@@ -225,17 +271,18 @@ def token_store_for(directory: Path, environ: Mapping[str, str], server_url: str
     `sys.platform`)."""
     if _keyring_wanted(environ, platform):
         return KeyringTokenStore(server_url)
-    return FileTokenStore(directory)
+    return FileTokenStore(directory, server_url)
 
 
 def token_store(
     directory: Path, environ: Mapping[str, str], platform: str | None = None
 ) -> TokenStore:
     """The store for the configured server. On Windows the keyring entry is named after that
-    server, so without a configuration this raises `not_enrolled`."""
-    if not _keyring_wanted(environ, platform):
-        return FileTokenStore(directory)
+    server, so without a configuration this raises `not_enrolled`; the file store then gives
+    any token it holds."""
     cfg = load_config(directory)
+    if not _keyring_wanted(environ, platform):
+        return FileTokenStore(directory, None if cfg is None else cfg.server_url)
     if cfg is None:
         raise not_enrolled()
     return KeyringTokenStore(cfg.server_url)

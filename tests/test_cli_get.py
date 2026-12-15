@@ -218,6 +218,11 @@ def test_a_server_url_with_a_control_character_is_refused(enrolled_cli, tmp_path
     data = json.loads(cfg.read_text(encoding="utf-8"))
     cfg.write_text(json.dumps({**data, "server_url": data["server_url"] + "\r\nZoneId=0"}),
                    encoding="utf-8")
+    # A token file names its server; one without that line (as older ones) is taken as it is,
+    # so the hand-edited address reaches the writer's own check.
+    token_file = tmp_path / "cfg" / "token"
+    token = token_file.read_text(encoding="utf-8").splitlines()[0]
+    token_file.write_text(f"{token}\n", encoding="utf-8")
     out = tmp_path / "out"; out.mkdir()
     r = enrolled_cli("get", "latest", "--out", str(out), "--json")
     assert (r.code, r.out["error"]["code"]) == (5, "bad_server_url")
