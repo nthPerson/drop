@@ -1,9 +1,11 @@
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
+from drop.cli import walk
 from drop.cli.errors import CliError
 from drop.cli.walk import DEFAULT_EXCLUDES, plan_send
 
@@ -99,6 +101,21 @@ def test_local_file_fields(tmp_path):
     assert (local.path, local.rel, local.size, local.mtime) == (f, "run.sh", 10,
                                                                 "2027-01-15T08:00:00Z")
     assert local.mode_exec is (sys.platform != "win32")
+
+
+@pytest.mark.parametrize("error", [OSError, ValueError, OverflowError])
+def test_a_modification_time_that_cannot_be_converted_is_sent_as_none(tmp_path, monkeypatch,
+                                                                      error):
+    # Windows raises OSError for a time before 1970; absurd times raise the other two anywhere.
+    class Unconvertible(datetime):
+        @classmethod
+        def fromtimestamp(cls, *args, **kwargs):
+            raise error("timestamp out of range")
+
+    monkeypatch.setattr(walk, "datetime", Unconvertible)
+    f = tmp_path / "old.txt"; f.write_text("x")
+    [item], _ = plan_send([f], excludes=DEFAULT_EXCLUDES)
+    assert [(local.rel, local.mtime) for local in item.files] == [("old.txt", None)]
 
 
 def test_empty_folders_are_listed_only_where_nothing_is_below(tmp_path):

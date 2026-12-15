@@ -6,6 +6,7 @@ import platform
 import socket
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -20,7 +21,7 @@ from drop.cli.errors import (
     CliError,
     error_from_response,
 )
-from drop.cli.output import Context, Result
+from drop.cli.output import Context, Result, terminal_safe
 from drop.cli.refs import KINDS, parse_since, resolve_ref
 from drop.common.envelope import wrap_untrusted
 from drop.common.timeutil import from_iso
@@ -39,7 +40,8 @@ def register(subparsers: Any) -> None:
     p.add_argument("--server", metavar="URL",
                    help="the server's tailnet address, such as https://host.example.ts.net:8443 "
                         "(needed the first time)")
-    p.add_argument("--name", help="this machine's name (default: its host name)")
+    p.add_argument("--name", help="this machine's name (default: its host name, with -wsl "
+                                  "inside WSL)")
     p.set_defaults(func=enroll)
 
     p = subparsers.add_parser("doctor", help="check the configuration, server, token and clock")
@@ -93,8 +95,27 @@ def _server_url(raw: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
-def _host_name() -> str:
-    return socket.gethostname().split(".")[0].lower()
+OSRELEASE = Path("/proc/sys/kernel/osrelease")
+MACHINE_NAME_MAX = 63  # the server's machine-name rule
+WSL_SUFFIX = "-wsl"
+
+
+def _is_wsl(path: Path = OSRELEASE) -> bool:
+    """Whether this is Linux inside WSL, whose kernel release names Microsoft. Any failure to
+    read it (no such file off Linux) means it is not."""
+    try:
+        return "microsoft" in path.read_text(encoding="utf-8").lower()
+    except (OSError, ValueError):
+        return False
+
+
+def _default_name() -> str:
+    """The lower-cased host name. Inside WSL, which shares its Windows host's name, that name
+    with `-wsl`: enrolling under the host's name would take over the Windows machine."""
+    host = socket.gethostname().split(".")[0].lower()
+    if not _is_wsl():
+        return host
+    return host[:MACHINE_NAME_MAX - len(WSL_SUFFIX)] + WSL_SUFFIX
 
 
 def _enrolled(body: dict[str, Any]) -> tuple[dict[str, str], str, bool]:
@@ -128,14 +149,14 @@ def enroll(args: argparse.Namespace, ctx: Context) -> Result:
     store.probe()
     device, token, replaced = _enrolled(ctx.client(server, None).post_json("/api/v1/enroll", {
         "code": args.code,
-        "name": args.name if args.name is not None else _host_name(),
+        "name": args.name if args.name is not None else _default_name(),
         "platform": platform.system().lower() or "unknown",
     }))
     if old is not None and old.server_url != server:
         try:
             ctx.token_store().delete()  # the keyring holds one entry per server
-        except CliError:
-            pass  # a stale entry for the old server does no harm
+        except (CliError, OSError):  # OSError: the file store's token is held open, say
+            pass  # a stale entry for the old server does no harm; the code is already spent
     save_config(directory, ClientConfig(server, device["id"], device["name"]))
     store.set(token)
     line = f"Enrolled this machine as {device['name']} with {server}"
@@ -289,10 +310,24 @@ def machines(args: argparse.Namespace, ctx: Context) -> Result:
 
 
 def _device_id(api: ApiClient, value: str) -> str:
+    """The device `value` names: an id, else the exact name, else the one name that matches
+    when case is ignored. Names are unique only as written, so several may match that way."""
     devices = api.get_json("/api/v1/devices")["devices"]
     for d in devices:
-        if d["id"] == value.upper() or d["name"].lower() == value.lower():
+        if d["id"] == value.upper():
             return d["id"]
+    for d in devices:
+        if d["name"] == value:
+            return d["id"]
+    folded = [d for d in devices if d["name"].lower() == value.lower()]
+    if len(folded) == 1:
+        return folded[0]["id"]
+    if folded:
+        names = ", ".join(terminal_safe(d["name"]) for d in folded)
+        raise CliError("ambiguous_device",
+                       f"{len(folded)} devices match {value!r}: {names}.",
+                       exit_code=EXIT_USAGE,
+                       hint="Give --from the exact name, or the device id from drop machines.")
     names = ", ".join(d["name"] for d in devices)
     raise CliError("unknown_device", f"No device is named {value!r}.", exit_code=EXIT_NOT_FOUND,
                    hint=f"The devices are: {names}.")

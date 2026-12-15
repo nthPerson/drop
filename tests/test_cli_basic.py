@@ -14,7 +14,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from drop.cli import errors
+from drop.cli import cmd_basic, errors
 from drop.cli.api import ApiClient
 from drop.cli.config import ClientConfig, FileTokenStore, save_config
 from drop.cli.errors import error_from_response
@@ -63,6 +63,21 @@ def test_enroll_again_reuses_the_saved_server_and_says_replaced(enrolled_cli, co
     assert r.code == 0 and "lark-dev" in r.out and "replac" in r.out
 
 
+def test_enroll_elsewhere_survives_an_old_token_that_cannot_be_deleted(enrolled_cli, conn,
+                                                                       tmp_path, monkeypatch):
+    def held_open(self):
+        raise PermissionError("the old token file is in use")
+
+    monkeypatch.setattr("drop.cli.config.FileTokenStore.delete", held_open)
+    code = enrollment.mint_code(conn, now_utc()).code
+    r = enrolled_cli("enroll", code, "--server", "http://localhost:8761", "--name", "lark-dev",
+                     "--json")
+    assert r.code == 0 and r.out["server_url"] == "http://localhost:8761"
+    cfg = json.loads((tmp_path / "cfg" / "config.json").read_text())
+    assert cfg["server_url"] == "http://localhost:8761"
+    assert enrolled_cli("ls", "--json").code == 0  # the new token was saved
+
+
 def test_enroll_needs_a_server_the_first_time(cli):
     r = cli("enroll", "00000-00000", "--json")
     assert (r.code, r.out["ok"], r.out["error"]["code"]) == (1, False, "no_server")
@@ -70,9 +85,42 @@ def test_enroll_needs_a_server_the_first_time(cli):
 
 def test_enroll_sends_the_lower_cased_host_name(cli, conn, monkeypatch):
     monkeypatch.setattr("drop.cli.cmd_basic.socket.gethostname", lambda: "Lark-Dev.local")
+    monkeypatch.setattr("drop.cli.cmd_basic._is_wsl", lambda: False)
     r = cli("enroll", enrollment.mint_code(conn, now_utc()).code,
             "--server", "http://localhost:8761", "--json")
     assert r.code == 0 and r.out["device"]["name"] == "lark-dev"
+
+
+@pytest.mark.parametrize("host,name", [
+    ("Lark-Dev.local", "lark-dev-wsl"),
+    ("a" * 63, "a" * 59 + "-wsl"),  # cut to keep within the 63 characters of a machine name
+])
+def test_inside_wsl_the_default_name_is_the_host_name_with_wsl(cli, conn, monkeypatch, host,
+                                                                name):
+    # WSL shares its Windows host's name: the same default would take over that machine.
+    monkeypatch.setattr("drop.cli.cmd_basic.socket.gethostname", lambda: host)
+    monkeypatch.setattr("drop.cli.cmd_basic._is_wsl", lambda: True)
+    r = cli("enroll", enrollment.mint_code(conn, now_utc()).code,
+            "--server", "http://localhost:8761", "--json")
+    assert (r.code, r.out["device"]["name"]) == (0, name)
+
+
+def test_inside_wsl_a_given_name_is_used_as_is(cli, conn, monkeypatch):
+    monkeypatch.setattr("drop.cli.cmd_basic._is_wsl", lambda: True)
+    r = cli("enroll", enrollment.mint_code(conn, now_utc()).code,
+            "--server", "http://localhost:8761", "--name", "lark-dev", "--json")
+    assert (r.code, r.out["device"]["name"]) == (0, "lark-dev")
+
+
+@pytest.mark.parametrize("content,wsl", [
+    (b"5.15.167.4-microsoft-standard-WSL2\n", True), (b"4.4.0-19041-Microsoft\n", True),
+    (b"6.8.0-49-generic\n", False), (b"\xff\xfe not text", False), (None, False)])
+def test_wsl_is_told_from_the_kernel_release(tmp_path, content, wsl):
+    path = tmp_path / "osrelease"
+    if content is not None:
+        path.write_bytes(content)  # None: the file is missing, as on Windows and macOS
+    assert cmd_basic._is_wsl(path) is wsl
+    assert cmd_basic._is_wsl(tmp_path) is False  # a read error means "not WSL"
 
 
 def test_plain_http_is_refused_off_loopback(cli):
@@ -296,6 +344,39 @@ def test_ls_filters(enrolled_cli, mclient):
     r = enrolled_cli("ls", "--from", "nosuch", "--json")
     assert r.code == 2 and "lark-dev" in r.out["error"]["hint"]
     assert len(names("--since", "1h")) == 3
+
+
+def test_from_takes_an_id_then_an_exact_name_then_one_case_insensitive_name(
+        enrolled_cli, mclient, client):
+    assert mclient.post("/api/v1/items", json={"kind": "text", "text": "a"}).status_code == 201
+    browser = client.post("/api/v1/devices", json={"name": "Lark-Dev", "kind": "browser",
+                                                   "platform": "linux"}).json()
+    devices = enrolled_cli("machines", "--json").out["devices"]
+    machine_id = next(d["id"] for d in devices if d["name"] == "lark-dev")
+
+    def senders(value):
+        r = enrolled_cli("ls", "--from", value, "--json")
+        assert r.code == 0, r
+        return [i["sender"] for i in r.out["items"]]
+
+    assert senders("lark-dev") == ["lark-dev"]  # the exact name, not the browser made later
+    assert senders("Lark-Dev") == []  # the browser, which sent nothing
+    assert senders(machine_id.lower()) == ["lark-dev"]
+    assert senders(browser["id"]) == []
+    r = enrolled_cli("ls", "--from", "LARK-DEV", "--json")
+    assert (r.code, r.out["error"]["code"]) == (1, "ambiguous_device")
+    assert "lark-dev" in r.out["error"]["message"] and "Lark-Dev" in r.out["error"]["message"]
+    assert "--from" in r.out["error"]["hint"]
+
+
+def test_an_ambiguous_from_names_its_candidates_safely(enrolled_cli, client):
+    for name in ("ph\x1b[2Jone", "Ph\x1b[2Jone"):
+        assert client.post("/api/v1/devices", json={"name": name, "kind": "phone",
+                                                    "platform": "ios"}).status_code == 201
+    r = enrolled_cli("ls", "--from", "PH\x1b[2JONE", "--json")
+    assert (r.code, r.out["error"]["code"]) == (1, "ambiguous_device")
+    assert "ph\\x1b[2Jone" in r.out["error"]["message"] and "\x1b" not in r.out["error"]["message"]
+    assert enrolled_cli("ls", "--from", "Ph\x1b[2Jone", "--json").code == 0  # exact name
 
 
 def test_ls_item_fields(enrolled_cli, mclient, upload_bytes):
@@ -571,6 +652,30 @@ def test_ls_and_show_human_output_cannot_drive_the_terminal(tmp_path):
     assert code == 0 and not _has_unsafe(out)
     code, out, _ = _mock_cli(tmp_path, handler, "ls", "--json")
     assert out["items"][0]["name"] == "evil\x1b[2J\nsecond line\u202e"  # JSON is unchanged
+
+
+def test_json_output_cannot_drive_the_terminal_and_keeps_the_text(tmp_path):
+    hostile = {**_hostile_item(), "kind": "text", "entries": [], "file_count": 0,
+               "text": "csi\x9b31m bidi\u202e\u2066 lines\u2028\u2029 end\x85"}
+
+    def handler(request):
+        return httpx.Response(200, json=hostile)
+
+    code, shown, _ = _mock_cli(tmp_path, handler, "show", hostile["id"], "--json")
+    assert code == 0 and shown["item"]["name"] == hostile["title"]  # the same JSON value
+    assert hostile["text"] in shown["item"]["content"]
+    out = io.StringIO()
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        main(["show", hostile["id"], "--json"], http=http, stdout=out, stderr=io.StringIO(),
+             environ={"DROP_CONFIG_DIR": str(tmp_path / "mock-cfg"), "DROP_TOKEN_STORE": "file"})
+    raw = out.getvalue()
+    assert raw.count("\n") == 1 and raw.endswith("\n")
+    assert not _has_unsafe(raw) and "\u2028" not in raw and "\u2029" not in raw
+    assert all(e in raw for e in ("\\u009b", "\\u0085", "\\u202e", "\\u2066", "\\u2028"))
+    # The same value as before, up to the envelopes' random boundaries.
+    boundary = re.compile(r"drop-item-[0-9a-f]{16}")
+    same = [boundary.sub("drop-item-B", json.dumps(v)) for v in (json.loads(raw), shown)]
+    assert same[0] == same[1]
 
 
 def test_an_error_hint_cannot_drive_the_terminal(enrolled_cli, client):

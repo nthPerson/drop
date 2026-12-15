@@ -9,6 +9,7 @@ it, results go to stdout and errors to stderr, with control and bidi characters 
 import argparse
 import json
 import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from contextlib import redirect_stdout
@@ -19,10 +20,14 @@ import httpx
 from drop.cli import cmd_basic, cmd_get, cmd_send
 from drop.cli.errors import EXIT_INTERRUPTED, EXIT_UNREACHABLE, EXIT_USAGE, CliError
 from drop.cli.output import Context, Result, terminal_safe
+from drop.common.paths import BIDI_CHARS
 from drop.common.version import VERSION
 
 COMMANDS = (cmd_basic, cmd_send, cmd_get)
 INTERNAL_HINT = "drop failed unexpectedly. Run drop doctor; if it passes, this is a bug in drop."
+# What json.dumps leaves raw but a terminal may act on: C1 controls (U+009B is an 8-bit CSI),
+# bidi overrides and the two Unicode line breaks. They occur only inside JSON strings.
+_JSON_UNSAFE = re.compile("[\x80-\x9f\u2028\u2029" + "".join(sorted(BIDI_CHARS)) + "]")
 
 
 class _Parser(argparse.ArgumentParser):
@@ -56,7 +61,9 @@ def _utf8(stream: TextIO, errors: str = "replace") -> TextIO:
 
 
 def _emit(obj: dict[str, Any], stdout: TextIO) -> None:
-    stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    text = json.dumps(obj, ensure_ascii=False)
+    # Escaped, the output is still the same JSON value, and it cannot drive a terminal.
+    stdout.write(_JSON_UNSAFE.sub(lambda m: f"\\u{ord(m.group()):04x}", text) + "\n")
 
 
 def _report_error(error: CliError, as_json: bool, stdout: TextIO, stderr: TextIO) -> int:

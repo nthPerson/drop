@@ -340,6 +340,24 @@ def test_a_file_gone_before_upload_is_file_changed_and_released(enrolled_cli, co
     assert conn.execute("SELECT count(*) FROM uploads").fetchone()[0] == 0
 
 
+def test_a_file_edited_in_place_during_the_upload_is_file_changed_and_released(
+        enrolled_cli, conn, tmp_path, monkeypatch):
+    real_hash = uploader.sha256_file
+
+    def hash_then_edit(path):
+        digest = real_hash(path)
+        path.write_bytes(os.urandom(3000))  # same size, other bytes: only finish can tell
+        return digest
+
+    monkeypatch.setattr(uploader, "sha256_file", hash_then_edit)
+    f = tmp_path / "f.bin"; f.write_bytes(os.urandom(3000))
+    r = enrolled_cli("send", str(f), "--json")
+    assert (r.code, r.out["error"]["code"]) == (5, "file_changed")
+    assert "f.bin" in r.out["error"]["message"]
+    assert conn.execute("SELECT count(*) FROM uploads").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM items").fetchone()[0] == 0
+
+
 def _text_from_real_stdin(enrolled_cli, tailnet_app, tmp_path, monkeypatch, raw: bytes):
     """`drop text - --json` with `sys.stdin` a real text stream over `raw` that, like a piped
     stdin on Windows, decodes with a code page other than UTF-8."""

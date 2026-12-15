@@ -32,7 +32,7 @@ def sha256_file(path: Path) -> str:
 
 
 def file_changed(rel: str) -> CliError:
-    """A planned file that is gone, unreadable or shorter than when it was walked."""
+    """A planned file that is gone, unreadable, shorter or edited since it was walked."""
     return CliError("file_changed", f"{rel} changed or went away while it was being sent.",
                     exit_code=EXIT_REFUSED, hint="Send it again once it is finished.")
 
@@ -66,7 +66,13 @@ class Uploader:
                     self._send_chunks(f, path, local, created["received"])
             except OSError:
                 raise file_changed(local.rel) from None
-            self.api.post_json(f"{path}/finish", {"sha256": sha256})
+            try:
+                self.api.post_json(f"{path}/finish", {"sha256": sha256})
+            except CliError as e:
+                if e.code != "hash_mismatch":
+                    raise
+                # The bytes sent are not the bytes hashed: the file was edited meanwhile.
+                raise file_changed(local.rel) from None
         except BaseException:
             self._release(path)
             raise

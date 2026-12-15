@@ -28,7 +28,7 @@ class LocalFile:
     path: Path
     rel: str  # the path in the item: NFC, `/`-separated
     size: int
-    mtime: str
+    mtime: str | None  # None when the file's time cannot be converted
     mode_exec: bool
 
 
@@ -50,12 +50,19 @@ def _nfc(name: str) -> str:
     return unicodedata.normalize("NFC", name)
 
 
+def _mtime(st: os.stat_result) -> str | None:
+    try:
+        return to_iso(datetime.fromtimestamp(st.st_mtime, UTC))
+    except (OSError, ValueError, OverflowError):  # before 1970 on Windows, or absurd anywhere
+        return None
+
+
 def _local_file(path: Path, rel: str, st: os.stat_result) -> LocalFile:
     return LocalFile(
         path=path,
         rel=rel,
         size=st.st_size,
-        mtime=to_iso(datetime.fromtimestamp(st.st_mtime, UTC)),
+        mtime=_mtime(st),
         mode_exec=sys.platform != "win32" and bool(st.st_mode & 0o111),
     )
 
