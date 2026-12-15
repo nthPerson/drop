@@ -1,0 +1,265 @@
+import hashlib
+import json
+import os
+import sys
+from contextlib import contextmanager
+
+import pytest
+
+from drop.cli.api import ApiClient
+
+
+def _post_dir(mclient, upload_bytes, paths, *, mtime=None, title=None):
+    """A dir item through `mclient` whose files all hold b"x"; returns the item."""
+    sha = upload_bytes(mclient, b"x")
+    entry = {"sha256": sha, "size": 1, **({"mtime": mtime} if mtime else {})}
+    body = {"kind": "dir", "entries": [{"path": p, **entry} for p in paths],
+            **({"title": title} if title else {})}
+    r = mclient.post("/api/v1/items", json=body)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+@contextmanager
+def _no_fetch(self, path):
+    raise AssertionError("a file was fetched")
+    yield  # pragma: no cover
+
+
+def test_get_a_folder_round_trip(enrolled_cli, tmp_path):
+    src = tmp_path / "proj"; (src / "empty").mkdir(parents=True)
+    (src / "run.sh").write_bytes(b"#!/bin/sh\n"); (src / "r\u00e9sum\u00e9.txt").write_bytes(b"cv")
+    if sys.platform != "win32":
+        (src / "run.sh").chmod(0o755)
+    enrolled_cli("send", str(src), "--json")
+    out = tmp_path / "out"; out.mkdir()
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    assert r.code == 0 and r.out["written"] == [str((out / "proj").resolve())] and r.out["renames"] == []
+    assert (out / "proj" / "run.sh").read_bytes() == b"#!/bin/sh\n"
+    assert (out / "proj" / "r\u00e9sum\u00e9.txt").read_bytes() == b"cv"
+    assert (out / "proj" / "empty").is_dir()
+    if sys.platform != "win32":
+        assert (out / "proj" / "run.sh").stat().st_mode & 0o111 == 0
+
+
+def test_get_reports_the_item_and_its_kind(enrolled_cli, tmp_path):
+    src = tmp_path / "proj"; src.mkdir(); (src / "a.txt").write_bytes(b"a")
+    item = enrolled_cli("send", str(src), "--json").out["items"][0]
+    out = tmp_path / "out"; out.mkdir()
+    r = enrolled_cli("get", item["id"].lower(), "--out", str(out), "--json")
+    assert (r.out["ok"], r.out["item"], r.out["kind"]) == (True, item["id"], "dir")
+
+
+def test_get_restores_the_modification_time(enrolled_cli, tmp_path):
+    src = tmp_path / "notes.txt"; src.write_bytes(b"n")
+    os.utime(src, (1_700_000_000, 1_700_000_000))
+    enrolled_cli("send", str(src), "--json")
+    out = tmp_path / "out"; out.mkdir()
+    assert enrolled_cli("get", "latest", "--out", str(out), "--json").code == 0
+    assert int((out / "notes.txt").stat().st_mtime) == 1_700_000_000
+
+
+def test_get_twice_never_overwrites(enrolled_cli, tmp_path):
+    src = tmp_path / "proj"; src.mkdir(); (src / "a.txt").write_bytes(b"first")
+    enrolled_cli("send", str(src), "--json")
+    out = tmp_path / "out"; out.mkdir()
+    assert enrolled_cli("get", "latest", "--out", str(out), "--json").code == 0
+    (out / "proj" / "a.txt").write_bytes(b"edited here")
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    assert r.code == 0
+    assert r.out["written"] == [str((out / "proj (1)").resolve())]
+    assert r.out["renames"] == [{"from": "proj", "to": "proj (1)"}]
+    assert (out / "proj" / "a.txt").read_bytes() == b"edited here"
+    assert (out / "proj (1)" / "a.txt").read_bytes() == b"first"
+
+
+def test_get_writes_to_the_current_directory_by_default(enrolled_cli, tmp_path, monkeypatch):
+    (tmp_path / "one.txt").write_bytes(b"1")
+    enrolled_cli("send", str(tmp_path / "one.txt"), "--json")
+    out = tmp_path / "out"; out.mkdir()
+    monkeypatch.chdir(out)
+    r = enrolled_cli("get", "latest", "--json")
+    assert r.code == 0 and r.out["written"] == [str((out / "one.txt").resolve())]
+    assert (out / "one.txt").read_bytes() == b"1"
+
+
+def test_get_text_writes_a_txt(enrolled_cli, tmp_path):
+    item = enrolled_cli("text", "parking 4471#", "--json").out["item"]
+    r = enrolled_cli("get", "latest:text", "--out", str(tmp_path), "--json")
+    assert (tmp_path / f"{item['id']}.txt").read_text(encoding="utf-8") == "parking 4471#\n"
+    assert r.out["written"] == [str((tmp_path / f"{item['id']}.txt").resolve())]
+
+
+def test_get_a_titled_text_uses_a_safe_title(enrolled_cli, mclient, tmp_path):
+    r = mclient.post("/api/v1/items", json={"kind": "text", "text": "line 1\nline 2",
+                                            "title": "Parking: level 2"})
+    assert r.status_code == 201
+    out = tmp_path / "out"; out.mkdir()
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    assert r.code == 0 and r.out["kind"] == "text"
+    assert (out / "Parking_ level 2.txt").read_bytes() == b"line 1\nline 2\n"
+
+
+def test_a_long_title_is_cut_to_one_segment(enrolled_cli, mclient, tmp_path):
+    r = mclient.post("/api/v1/items", json={"kind": "text", "text": "x", "title": "t" * 256})
+    assert r.status_code == 201
+    out = tmp_path / "out"; out.mkdir()
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    if sys.platform == "win32":  # 255 characters below any folder pass Windows' path limit
+        assert (r.code, r.out["error"]["code"]) == (5, "path_too_long")
+        return
+    assert r.code == 0
+    assert [p.name for p in out.iterdir()] == ["t" * 251 + ".txt"]
+
+
+def test_get_a_link_writes_a_txt_never_a_shortcut(enrolled_cli, tmp_path):
+    item = enrolled_cli("text", "https://example.com/x", "--json").out["item"]
+    out = tmp_path / "out"; out.mkdir()
+    r = enrolled_cli("get", "latest:link", "--out", str(out), "--json")
+    assert r.code == 0 and r.out["kind"] == "link"
+    assert [p.name for p in out.iterdir()] == [f"{item['id']}.txt"]
+    assert (out / f"{item['id']}.txt").read_bytes() == b"https://example.com/x\n"
+
+
+def test_get_a_text_twice_numbers_the_second(enrolled_cli, tmp_path):
+    item = enrolled_cli("text", "hello", "--json").out["item"]
+    out = tmp_path / "out"; out.mkdir()
+    enrolled_cli("get", "latest", "--out", str(out), "--json")
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    assert r.out["renames"] == [{"from": f"{item['id']}.txt", "to": f"{item['id']} (1).txt"}]
+
+
+def test_windows_hostile_names_are_renamed_and_reported(enrolled_cli, mclient, upload_bytes, tmp_path):
+    _post_dir(mclient, upload_bytes, ["proj/CON.txt", "proj/notes:v2.txt"])
+    r = enrolled_cli("get", "latest", "--out", str(tmp_path), "--json")
+    assert sorted(map(tuple, (x.values() for x in r.out["renames"]))) == [
+        ("proj/CON.txt", "proj/_CON.txt"), ("proj/notes:v2.txt", "proj/notes_v2.txt")]
+    assert (tmp_path / "proj" / "_CON.txt").read_bytes() == b"x"
+    assert (tmp_path / "proj" / "notes_v2.txt").read_bytes() == b"x"
+
+
+def test_a_corrupted_blob_writes_nothing(enrolled_cli, blobs, tmp_path):
+    (tmp_path / "a.txt").write_bytes(b"genuine")
+    enrolled_cli("send", str(tmp_path / "a.txt"), "--json")
+    stored = blobs.path(hashlib.sha256(b"genuine").hexdigest())
+    stored.chmod(0o644)
+    stored.write_bytes(b"forgery")
+    (tmp_path / "out").mkdir()
+    r = enrolled_cli("get", "latest", "--out", str(tmp_path / "out"), "--json")
+    assert (r.code, r.out["error"]["code"]) == (5, "hash_mismatch")
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_an_interrupted_get_leaves_nothing(enrolled_cli, monkeypatch, tmp_path):
+    src = tmp_path / "proj"; src.mkdir()
+    (src / "a.txt").write_bytes(b"a"); (src / "b.txt").write_bytes(b"b")
+    enrolled_cli("send", str(src), "--json")
+    real = ApiClient.stream
+    calls = []
+
+    @contextmanager
+    def flaky(self, path):
+        calls.append(path)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        with real(self, path) as response:
+            yield response
+
+    monkeypatch.setattr(ApiClient, "stream", flaky)
+    out = tmp_path / "out"; out.mkdir()
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    assert (r.code, r.out["error"]["code"]) == (130, "interrupted")
+    assert len(calls) == 2
+    assert list(out.iterdir()) == []
+
+
+def test_a_malformed_mtime_is_refused_before_anything_is_fetched(
+        enrolled_cli, mclient, upload_bytes, conn, monkeypatch, tmp_path):
+    item = _post_dir(mclient, upload_bytes, ["proj/a.txt"])
+    with conn:
+        conn.execute("UPDATE item_entries SET mtime = 'yesterday' WHERE item_id = ?", (item["id"],))
+    monkeypatch.setattr(ApiClient, "stream", _no_fetch)
+    out = tmp_path / "out"; out.mkdir()
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    assert (r.code, r.out["error"]["code"]) == (5, "bad_mtime")
+    assert list(out.iterdir()) == []
+
+
+def test_an_mtime_before_1601_is_refused(enrolled_cli, mclient, upload_bytes, monkeypatch, tmp_path):
+    _post_dir(mclient, upload_bytes, ["proj/a.txt"], mtime="1500-01-01T00:00:00Z")
+    monkeypatch.setattr(ApiClient, "stream", _no_fetch)
+    out = tmp_path / "out"; out.mkdir()
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    assert (r.code, r.out["error"]["code"]) == (5, "bad_mtime")
+    assert list(out.iterdir()) == []
+
+
+def test_a_malformed_file_entry_is_a_bad_response(enrolled_cli, mclient, upload_bytes, conn,
+                                                  monkeypatch, tmp_path):
+    item = _post_dir(mclient, upload_bytes, ["proj/a.txt"])
+    with conn:
+        conn.execute("UPDATE item_entries SET size = -1 WHERE item_id = ?", (item["id"],))
+    monkeypatch.setattr(ApiClient, "stream", _no_fetch)
+    out = tmp_path / "out"; out.mkdir()
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    assert (r.code, r.out["error"]["code"]) == (4, "bad_response")
+    assert list(out.iterdir()) == []
+
+
+def test_a_server_url_with_a_control_character_is_refused(enrolled_cli, tmp_path):
+    enrolled_cli("text", "x", "--json")
+    cfg = tmp_path / "cfg" / "config.json"
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    cfg.write_text(json.dumps({**data, "server_url": data["server_url"] + "\r\nZoneId=0"}),
+                   encoding="utf-8")
+    out = tmp_path / "out"; out.mkdir()
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    assert (r.code, r.out["error"]["code"]) == (5, "bad_server_url")
+    assert list(out.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0,
+                    reason="POSIX permissions; root writes anywhere")
+def test_an_unwritable_out_is_a_clear_refusal(enrolled_cli, tmp_path):
+    enrolled_cli("text", "x", "--json")
+    out = tmp_path / "out"; out.mkdir(); out.chmod(0o500)
+    try:
+        r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    finally:
+        out.chmod(0o700)
+    assert (r.code, r.out["error"]["code"]) == (5, "write_failed")
+    assert list(out.iterdir()) == []
+
+
+def test_get_human_output_names_what_was_written(enrolled_cli, mclient, upload_bytes, tmp_path):
+    _post_dir(mclient, upload_bytes, ["proj/CON.txt"])
+    r = enrolled_cli("get", "latest", "--out", str(tmp_path))
+    assert r.code == 0
+    assert f"Wrote {(tmp_path / 'proj').resolve()}" in r.out
+    assert "proj/CON.txt" in r.out and "proj/_CON.txt" in r.out
+
+
+def test_pin_unpin_rm(enrolled_cli):
+    item = enrolled_cli("text", "x", "--json").out["item"]
+    pinned = enrolled_cli("pin", "latest", "--json").out["item"]
+    assert (pinned["id"], pinned["pinned"], pinned["expires_at"]) == (item["id"], True, None)
+    assert enrolled_cli("pin", item["id"], "--json").out["item"]["pinned"] is True  # idempotent
+    assert enrolled_cli("unpin", item["id"], "--json").out["item"]["expires_at"] is not None
+    assert enrolled_cli("rm", item["id"], "--json").out == {"ok": True, "deleted": item["id"]}
+    assert enrolled_cli("show", item["id"], "--json").code == 2
+
+
+def test_pin_rm_of_a_missing_item_is_not_found(enrolled_cli):
+    missing = "01JFQ7Z2V4X8K3M5N6P7Q8R9ST"
+    assert enrolled_cli("pin", missing, "--json").code == 2
+    assert enrolled_cli("rm", missing, "--json").code == 2
+
+
+def test_rm_refuses_latest(enrolled_cli):
+    r = enrolled_cli("rm", "latest", "--json")
+    assert (r.code, r.out["error"]["code"]) == (1, "bad_ref")
+
+
+def test_out_must_be_a_directory(enrolled_cli, tmp_path):
+    r = enrolled_cli("get", "latest", "--out", str(tmp_path / "missing"), "--json")
+    assert (r.code, r.out["error"]["code"]) == (1, "not_a_directory")

@@ -16,12 +16,12 @@ from typing import Any, NoReturn, TextIO
 
 import httpx
 
-from drop.cli import cmd_basic, cmd_send
+from drop.cli import cmd_basic, cmd_get, cmd_send
 from drop.cli.errors import EXIT_INTERRUPTED, EXIT_UNREACHABLE, EXIT_USAGE, CliError
 from drop.cli.output import Context, Result, terminal_safe
 from drop.common.version import VERSION
 
-COMMANDS = (cmd_basic, cmd_send)
+COMMANDS = (cmd_basic, cmd_send, cmd_get)
 INTERNAL_HINT = "drop failed unexpectedly. Run drop doctor; if it passes, this is a bug in drop."
 
 

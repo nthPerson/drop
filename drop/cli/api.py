@@ -128,6 +128,12 @@ class ApiClient:
     def post_json(self, path: str, body: object) -> dict[str, Any]:
         return self._json(self.request("POST", path, json=body))
 
+    def put_json(self, path: str, body: object) -> dict[str, Any]:
+        return self._json(self.request("PUT", path, json=body))
+
+    def delete_json(self, path: str) -> dict[str, Any]:
+        return self._json(self.request("DELETE", path))
+
     def put_bytes(self, path: str, data: bytes, params: dict[str, Any]) -> dict[str, Any]:
         return self._json(self.request("PUT", path, content=data, params=params,
                                        headers={"Content-Type": "application/octet-stream"}))
