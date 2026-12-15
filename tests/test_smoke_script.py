@@ -308,18 +308,60 @@ RIGHT = {
 @pytest.fixture(scope="module")
 def tls(tmp_path_factory):
     """A self-signed certificate for 127.0.0.1: DROP_MCP_ORIGIN must be https, and curl is told
-    to trust it through CURL_CA_BUNDLE, so the script itself takes no TLS shortcut."""
-    if not shutil.which("openssl"):
-        pytest.skip("needs openssl to make a test certificate")
-    folder = tmp_path_factory.mktemp("tls")
-    cert, key = folder / "cert.pem", folder / "key.pem"
-    subprocess.run(
-        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-         "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
-         "-keyout", str(key), "-out", str(cert)],
-        check=True, capture_output=True, timeout=60,
+    to trust it through CURL_CA_BUNDLE, so the script itself takes no TLS shortcut.
+
+    It is valid from a day ago to a day ahead. `openssl req -x509` (3.0) can only start it at
+    the current second, and a backward step of the wall clock then made curl refuse it as "not
+    yet valid" (exit 60) for every request until the clock caught up: the flaky failures."""
+    import datetime
+    import ipaddress
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    now = datetime.datetime.now(datetime.UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
     )
-    return cert, key
+    folder = tmp_path_factory.mktemp("tls")
+    cert, key_file = folder / "cert.pem", folder / "key.pem"
+    cert.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    key_file.write_bytes(key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ))
+    return cert, key_file
+
+
+def test_the_test_certificate_survives_the_clock_stepping_back(tls):
+    """The wall clock can step back by seconds (WSL resyncs it every half minute or so; NTP can
+    step a CI runner's). A certificate valid only from the second it was made is then "not yet
+    valid" and curl fails every request with exit 60. Valid from a day earlier, it cannot be."""
+    import datetime
+
+    from cryptography import x509
+
+    cert = x509.load_pem_x509_certificate(tls[0].read_bytes())
+    now = datetime.datetime.now(datetime.UTC)
+    assert cert.not_valid_before_utc <= now - datetime.timedelta(hours=12)
+    assert cert.not_valid_after_utc >= now + datetime.timedelta(hours=12)
 
 
 def _run_mcp(tls, answers):
@@ -404,10 +446,12 @@ def test_mcp_checks_fail_on_each_wrong_answer(tls, change, failing, hint):
 def test_mcp_origin_that_does_not_answer_fails(tls):
     import socket
 
+    # Bound and not listening, for the whole run: a connection is refused at once, and no other
+    # process can take the port. (Closing it first let a parallel run's stub take it: curl then
+    # reached that stub and failed with exit 35 or 60 instead.)
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    r = _run("access", mcp=f"https://127.0.0.1:{port}", ca=tls[0])
+        r = _run("access", mcp=f"https://127.0.0.1:{s.getsockname()[1]}", ca=tls[0])
     assert r.returncode == 1
     assert len(_lines(r, "FAIL")) == 4, r.stdout
     assert "no answer (curl exit 7)" in r.stdout
