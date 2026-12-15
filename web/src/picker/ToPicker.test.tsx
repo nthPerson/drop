@@ -72,6 +72,19 @@ test("a connector device is never offered as a target", () => {
   expect(screen.queryByText("Claude (claude.ai)")).toBeNull();
 });
 
+test("the iPhone Shortcut is never offered as a target", () => {
+  const shortcut = makeDevice({ id: "01JF0000000000000000SHRTCT", kind: "shortcut", name: "iPhone Shortcut", online: null });
+  const { unmount } = render(
+    <ToPicker title="Send this item to" includeFeed={false} devices={[...DEVICES, shortcut]} value={{ kind: "feed" }} wide onPick={vi.fn()} onClose={vi.fn()} />,
+  );
+  expect(rows().map(([name]) => name)).toEqual(["lark-server", "MF-PC", "thinkpad", "iPhone"]);
+  expect(screen.queryByText("iPhone Shortcut")).toBeNull();
+  unmount();
+  picker({ devices: [shortcut] });
+  expect(screen.getByText("No machines yet. Add one in Settings.")).toBeVisible();
+  expect(screen.queryByText("iPhone Shortcut")).toBeNull();
+});
+
 test("an offline machine says so, keeps a hollow dot, and can still be chosen", () => {
   const props = picker();
   const thinkpad = group("thinkpad");

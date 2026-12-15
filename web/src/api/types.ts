@@ -91,6 +91,30 @@ export interface ConnectorStatus {
   last_used_at: string | null;
 }
 
+/**
+ * The iPhone Shortcut as `GET /api/v1/shortcut` describes it, never its token: the same fields as
+ * the connector's status. `id` is `null` until the first token is made.
+ */
+export interface ShortcutStatus {
+  id: string | null;
+  name: string;
+  enabled: boolean;
+  token_created_at: string | null;
+  last_used_at: string | null;
+}
+
+/** Whether the owner's Cloudflare service-token values are saved, and when; never the values. */
+export interface CloudflareStatus {
+  client_id_set: boolean;
+  updated_at: string | null;
+}
+
+/** The saved values themselves (`GET /shortcut/cloudflare`), for the phone's Copy buttons only. */
+export interface CloudflareValues {
+  client_id: string | null;
+  client_secret: string | null;
+}
+
 export type ItemKind = "text" | "link" | "file" | "files" | "dir";
 
 export interface Entry {

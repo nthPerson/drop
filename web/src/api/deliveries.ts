@@ -287,6 +287,97 @@ export function connectorErrorText(e: unknown, action: ConnectorAction): string 
   return e.message ? `${failed}: ${e.message}` : `${failed}. Try again.`;
 }
 
+/** Settings → Share from other apps, on Android: the whole section (the system share sheet lists Drop). */
+export const ANDROID_SHARE = "Android needs none of this: share to Drop from any app.";
+
+/** Settings → Share from other apps: what the section is for. */
+export const SHORTCUT_INTRO =
+  "The iPhone Shortcut sends what you share on the iPhone to the feed. It needs the Cloudflare service token's Client ID and Client Secret, and a Drop token.";
+
+/** Where the Shortcut's Drop token is made, and what is done with it. */
+export const SHORTCUT_TOKEN_HINT = "Create it on the iPhone, then paste it into the Shortcut.";
+
+/** Said beside "Copy Drop token" while it can be copied. */
+export const SHORTCUT_TOKEN_ONCE = "This token can be copied only now. Drop keeps only a fingerprint of it.";
+
+/** What "Replace token" asks before it acts. */
+export const SHORTCUT_REPLACE_TEXT = "The old token stops working at once. You will need to paste the new one into the Shortcut.";
+
+/** What "Turn off" asks before it acts. */
+export const SHORTCUT_OFF_TEXT = "The Shortcut stops working at once. Shares already in the feed stay.";
+
+/** What "Forget" asks before the Cloudflare values go. */
+export const CLOUDFLARE_FORGET_TEXT = "The Shortcut stops working until the values are saved again.";
+
+/** Save pressed with a field empty: nothing is sent. */
+export const CLOUDFLARE_BOTH_NEEDED = "Paste both the Client ID and the Client Secret.";
+
+/** The Shortcut's status could not be fetched. */
+export const SHORTCUT_LOAD_FAILED = "Couldn't load the iPhone Shortcut's settings.";
+
+/** The saved values could not be read for the phone's Copy buttons. */
+export const CLOUDFLARE_VALUES_FAILED = "Couldn't load the saved values to copy them.";
+
+/** The browser refused to copy the Drop token. It is never shown, so Copy is the only way. */
+export const SHORTCUT_COPY_FAILED =
+  "Copying did not work in this browser. Try Copy Drop token again, or open Drop in Safari on the iPhone and use Replace token there.";
+
+/** The browser refused to copy a Cloudflare value. */
+export const CLOUDFLARE_COPY_FAILED =
+  "Copying did not work in this browser. Copy the value from the Cloudflare dashboard instead.";
+
+/** The owner's requests about the iPhone Shortcut. */
+export type ShortcutAction = ConnectorAction | "save" | "forget";
+
+const SHORTCUT_FAILED: Record<ShortcutAction, string> = {
+  create: "Couldn't create the token",
+  replace: "Couldn't replace the token",
+  "turn off": "Couldn't turn off the Shortcut",
+  save: "Couldn't save the values",
+  forget: "Couldn't forget the values",
+};
+
+/**
+ * Why a request about the Shortcut failed, as a sentence; `null` when signed out (the app-wide
+ * banner says so). The same rules as `connectorErrorText`: without an answer the server may have
+ * acted, and a token made but never copied can only be replaced. A Client ID or Secret of the
+ * wrong shape is said in the server's own sentence, under the field.
+ */
+export function shortcutErrorText(e: unknown, action: ShortcutAction): string | null {
+  if (e instanceof SignedOutError) return null;
+  const failed = SHORTCUT_FAILED[action];
+  const createAgain = "If the Shortcut's token shows as on, use Replace token to get one you can copy.";
+  const replaceAgain = "Replace it again to get one you can copy.";
+  const again = action === "save" || action === "forget" || action === "turn off";
+  if (e instanceof RequestTimeoutError || e instanceof AnswerLostError) {
+    const why = e instanceof RequestTimeoutError ? "the Drop server took too long to answer" : "the connection dropped before the Drop server answered";
+    if (action === "create") return `${failed}: ${why}. It may have made one all the same. ${createAgain}`;
+    if (action === "replace") return `${failed}: ${why}, so the old token may have stopped working already. ${replaceAgain}`;
+    if (again) return `${failed}: ${why}. Check what the section shows now, and try again if it is not what you asked for.`;
+  }
+  if (e instanceof NoTokenError) {
+    if (action === "replace") {
+      return `${failed}: the Drop server answered without the new one, and the old token may have stopped working already. ${replaceAgain}`;
+    }
+    return `${failed}: the Drop server answered without one, but it may have made one all the same. ${createAgain}`;
+  }
+  if (!(e instanceof ApiError)) return `${failed}: can't reach the Drop server.`;
+  if (e.code === "bad_client_id" || e.code === "bad_client_secret") return e.message;
+  if (e.status >= 500 || e.code.startsWith("http_")) return `${failed}: the server had a problem. Try again.`;
+  return e.message ? `${failed}: ${e.message}` : `${failed}. Try again.`;
+}
+
+/**
+ * Settings → Phones, tablets and browsers: what "Remove" asks before it acts. A browser or phone has
+ * no token; it is simply asked for a name again the next time it opens Drop.
+ */
+export function removeDeviceQuestion(name: string, thisDevice: boolean): string {
+  const after = thisDevice
+    ? "This browser then asks for a name, as on its first visit."
+    : "Opening Drop there again asks for a name, as on its first visit.";
+  return `Remove ${name}? It gets no more notifications, and anything still on its way to it is cancelled. ${after}`;
+}
+
 /** A share from another app that the worker could not read or keep (Android's share target). */
 export const SHARE_FAILED = "Drop could not take that share. Open Drop and send it with +.";
 

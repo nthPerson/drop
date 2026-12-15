@@ -123,6 +123,14 @@ test("a connector device is not a machine", () => {
   expect(within(screen.getByRole("list", { name: "Phones and tablets" })).getAllByRole("listitem")).toHaveLength(1);
 });
 
+test("the iPhone Shortcut is neither a machine nor a phone", () => {
+  const shortcut = makeDevice({ id: "01JF0000000000000000SHRTCT", kind: "shortcut", name: "iPhone Shortcut", online: null });
+  list({ devices: [...DEVICES, shortcut] });
+  expect(machineRows()).toHaveLength(3);
+  expect(screen.queryByText("iPhone Shortcut")).toBeNull();
+  expect(within(screen.getByRole("list", { name: "Phones and tablets" })).getAllByRole("listitem")).toHaveLength(1);
+});
+
 test("a connector alone is no machine yet, and no phone", () => {
   list({ devices: [makeDevice({ id: "01JF0000000000000000CNNCTR", kind: "connector", name: "Claude (claude.ai)", online: null })] });
   expect(screen.getByText("No machines yet.")).toBeVisible();

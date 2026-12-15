@@ -147,6 +147,60 @@ test("a text sent To: a registered phone says it was sent as a notification, and
   await expect(card.getByText("for this device", { exact: true })).toBeVisible();
 });
 
+test("a registered phone removed from another device's Settings leaves the picker and asks for a name; so does a browser removing itself", async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  const phone = unique("phone-removed");
+  await nameDevice(page, phone);
+
+  const desk = await browser.newContext({ baseURL, viewport: { width: 1280, height: 800 } });
+  try {
+    const other = await desk.newPage();
+    const deskName = unique("desk-remover");
+    await nameDevice(other, deskName);
+    const picker = other.getByRole("dialog", { name: "Send to" });
+    const phoneRow = picker.getByRole("group", { name: new RegExp(`^${phone}\\b`) });
+    await other.getByRole("button", { name: /^To: / }).click();
+    await expect(phoneRow).toBeVisible();
+    await other.keyboard.press("Escape");
+    await expect(picker).toHaveCount(0);
+
+    await other.getByRole("complementary").getByRole("link", { name: "Settings" }).click();
+    const section = other.getByRole("region", { name: "Phones, tablets and browsers" });
+    await section.getByRole("button", { name: `Remove ${phone}` }).click();
+    await section.getByRole("group").getByRole("button", { name: "Remove" }).click();
+    await expect(section.getByRole("button", { name: `Remove ${phone}` })).toHaveCount(0);
+
+    // Gone from the picker.
+    await other.getByRole("complementary").getByRole("link", { name: "Feed" }).click();
+    await other.getByRole("button", { name: /^To: / }).click();
+    await expect(picker).toBeVisible();
+    await expect(phoneRow).toHaveCount(0);
+    await expect(picker.getByText(phone)).toHaveCount(0);
+    await other.keyboard.press("Escape");
+    await expect(picker).toHaveCount(0);
+
+    // The device in use removes itself: it has none left, and the name sheet appears.
+    await other.getByRole("complementary").getByRole("link", { name: "Settings" }).click();
+    await section.getByRole("button", { name: `Remove ${deskName}` }).click();
+    await section.getByRole("group").getByRole("button", { name: "Remove" }).click();
+    await expect(other.getByLabel("Name this device")).toBeVisible();
+    const again = unique("desk-again");
+    await other.getByLabel("Name this device").fill(again);
+    await other.getByRole("button", { name: "Continue" }).click();
+    await expect(section.getByRole("button", { name: `Remove ${again}` })).toBeVisible();
+    await expect(section.getByRole("button", { name: `Remove ${deskName}` })).toHaveCount(0);
+  } finally {
+    await desk.close();
+  }
+
+  // The phone itself, opened again, is asked for a name.
+  await page.reload();
+  await expect(page.getByLabel("Name this device")).toBeVisible();
+});
+
 test.describe("with notifications allowed", () => {
   test.use({ permissions: ["notifications"] });
 

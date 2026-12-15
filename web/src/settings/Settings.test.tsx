@@ -33,9 +33,12 @@ function serve(res: () => Response) {
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.unstubAllGlobals());
 
+/** The This device section: Share from other apps has a Save of its own. */
+const thisDevice = () => screen.getByRole("region", { name: "This device" });
+
 function rename(to: string) {
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: to } });
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  fireEvent.click(within(thisDevice()).getByRole("button", { name: "Save" }));
 }
 
 test("Save renames this device", async () => {
@@ -70,9 +73,9 @@ test("a name another device has is refused under the field", async () => {
 test("Save is off until the name changes", () => {
   serve(() => json(200, ME.device));
   render(<Settings me={ME} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} devicesError={false} onRetryDevices={vi.fn()} />);
-  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  expect(within(thisDevice()).getByRole("button", { name: "Save" })).toBeDisabled();
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "  mf-pc " } });
-  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  expect(within(thisDevice()).getByRole("button", { name: "Save" })).toBeDisabled();
 });
 
 test("Storage shows the meter, the figures and the expiry rule", () => {
@@ -84,10 +87,17 @@ test("Storage shows the meter, the figures and the expiry rule", () => {
   expect(screen.getByText("Items expire after 30 days unless pinned.")).toBeVisible();
 });
 
-test("Add a machine and the Claude connector sit between This device and Storage", () => {
+test("Add a machine, the devices, the Claude connector and Share from other apps sit between This device and Storage", () => {
   render(<Settings me={ME} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} devicesError={false} onRetryDevices={vi.fn()} />);
   const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
-  expect(headings).toEqual(["This device", "Add a machine", "Claude connector", "Storage"]);
+  expect(headings).toEqual([
+    "This device",
+    "Add a machine",
+    "Phones, tablets and browsers",
+    "Claude connector",
+    "Share from other apps",
+    "Storage",
+  ]);
   expect(screen.getByRole("button", { name: "Create a code" })).toBeVisible();
 });
 
@@ -152,7 +162,7 @@ describe("This browser is on", () => {
   test("on a machine the name field is replaced by the name and the fixed line", () => {
     render(<Settings me={ON_LARK_DEV} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} devicesError={false} onRetryDevices={vi.fn()} />);
     expect(screen.queryByLabelText("Name")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(within(thisDevice()).queryByRole("button", { name: "Save" })).toBeNull();
     expect(screen.getByText("lark-dev", { selector: "p, strong, span" })).toBeVisible();
     expect(screen.getByText("A machine keeps the name it was enrolled with.")).toBeVisible();
   });
@@ -205,6 +215,19 @@ test("Settings shows the Claude connector section and BrowserOn never lists the 
   const options = [...screen.getByRole("combobox", { name: "This browser is on" }).querySelectorAll("option")];
   expect(options.map((o) => o.textContent)).toEqual(["Not on a machine", "lark-dev", "thinkpad"]);
   expect(options.map((o) => o.value)).not.toContain(connector.id);
+});
+
+test("the iPhone Shortcut is never a machine to be on, nor a device to remove", () => {
+  const shortcut = makeDevice({ id: "01JF0000000000000000SHRTCT", name: "iPhone Shortcut", kind: "shortcut", online: null });
+  serve(() => json(404, { error: { code: "not_found", message: "Not found." } }));
+  render(
+    <Settings me={ME} devices={[...DEVICES, shortcut]} devicesError={false} onRetryDevices={vi.fn()} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} />,
+  );
+  const options = [...screen.getByRole("combobox", { name: "This browser is on" }).querySelectorAll("option")];
+  expect(options.map((o) => o.value)).not.toContain(shortcut.id);
+  const devices = screen.getByRole("region", { name: "Phones, tablets and browsers" });
+  expect(within(devices).queryByText("iPhone Shortcut")).toBeNull();
+  expect(within(devices).getAllByRole("listitem").map((li) => li.querySelector(".device-name")?.textContent)).toEqual(["iPhone", "mf-pc"]);
 });
 
 describe("Install as an app", () => {

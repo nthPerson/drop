@@ -116,6 +116,13 @@ test("an item from the connector shows the sender Claude (claude.ai)", () => {
   expect(container.querySelector(".card-received")).not.toBeNull();
 });
 
+test("an item from the iPhone Shortcut shows the sender iPhone Shortcut", () => {
+  const shortcut: Device = { id: "01JF0000000000000000SHRTCT", name: "iPhone Shortcut", kind: "shortcut" };
+  const { container } = render(card(text({ sender: shortcut })));
+  expect(container.querySelector(".card-sender")).toHaveTextContent(/^iPhone Shortcut$/);
+  expect(container.querySelector(".card-received")).not.toBeNull();
+});
+
 test("the name and the thumbnail open the preview", () => {
   const onOpen = vi.fn();
   render(card(make("image"), true, { onOpen }));

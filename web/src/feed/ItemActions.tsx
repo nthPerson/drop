@@ -15,17 +15,21 @@ export const COPIED_MS = 1500;
 /**
  * Copy, with "Copied" beside it, or (on a phone card) in the toast above the composer. `onError`
  * hears of a copy the browser refused (an insecure context, no permission); without it nothing is
- * said. `buttonRef` reaches the button, to give it focus.
+ * said. `buttonRef` reaches the button, to give it focus. `text` may be a function, for a secret
+ * kept in memory and never put in the page: it is read inside the press, so the copy is too.
  */
 export function CopyButton({
   text,
+  label = "Copy",
   className,
   toast,
   onError,
   buttonRef,
   describedBy,
 }: {
-  text: string;
+  text: string | (() => string);
+  /** The button's words; "Copy" unless the page has several. */
+  label?: string;
   className: string;
   toast: boolean;
   onError?: () => void;
@@ -42,7 +46,8 @@ export function CopyButton({
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(text);
+      // Called before anything is awaited: a browser allows the copy only inside the press.
+      await navigator.clipboard.writeText(typeof text === "function" ? text() : text);
       if (toast) showToast("Copied");
       else setCopied(true);
     } catch {
@@ -60,7 +65,7 @@ export function CopyButton({
         aria-describedby={describedBy}
         onClick={() => void copy()}
       >
-        Copy
+        {label}
       </button>
       {!toast && (
         <span className="copy-status" role="status">

@@ -9,7 +9,9 @@ import { adoptMachine, leaveMachine } from "../machines/browserOn";
 import { StorageMeter } from "../ui/StorageMeter";
 import { AddMachine } from "./AddMachine";
 import { Connector } from "./Connector";
+import { Devices } from "./Devices";
 import { Notifications } from "./Notifications";
+import { ShareFromApps } from "./ShareFromApps";
 
 interface Props {
   me: RegisteredMe;
@@ -24,7 +26,10 @@ interface Props {
   onDeviceChanged: (device: Device | null) => void;
 }
 
-/** Settings: the sections whose milestones have landed (This device, Add a machine, Claude connector, Storage). */
+/**
+ * Settings: the sections whose milestones have landed (This device, Add a machine, Phones, tablets
+ * and browsers, Claude connector, Share from other apps, Storage).
+ */
 export function Settings({ me, devices, devicesError, onRetryDevices, onRenamed, onDeviceChanged }: Props) {
   const kind = me.device.kind;
   return (
@@ -52,7 +57,9 @@ export function Settings({ me, devices, devicesError, onRetryDevices, onRenamed,
           {!isStandalone() && <Install />}
         </section>
         <AddMachine />
+        <Devices me={me} devices={devices} onChanged={onRetryDevices} onDeviceChanged={onDeviceChanged} />
         <Connector />
+        <ShareFromApps />
         <section className="settings-section" aria-labelledby="settings-storage">
           <h2 id="settings-storage" className="settings-heading">
             Storage
