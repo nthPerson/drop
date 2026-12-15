@@ -17,8 +17,10 @@ Cloudflare Access in front, so no layer reads a body before the token is checked
 """
 
 import logging
+import os
 import re
 import sqlite3
+import traceback
 from datetime import timedelta
 from typing import Annotated
 
@@ -58,6 +60,7 @@ MAX_MCP_BODY_BYTES = 524_288
 _LAST_SEEN_EVERY = timedelta(seconds=60)
 _DIGITS = re.compile(r"[0-9]+")
 _INTERNAL = {"error": {"code": "internal", "message": "Something went wrong on the server."}}
+_PACKAGE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # drop/
 
 Conn = Annotated[sqlite3.Connection, Depends(db.get_conn)]
 
@@ -136,7 +139,8 @@ class McpGuard:
 
 class McpHeaders:
     """Pure ASGI: every answer of listener M is private, never stored, never sniffed and sends no
-    referrer."""
+    referrer. Outermost, it is also where the exception Starlette raises again after a 500 stops,
+    so the server never logs its text."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -155,7 +159,13 @@ class McpHeaders:
                 headers["Referrer-Policy"] = "no-referrer"
             await send(message)
 
-        await self.app(scope, receive, send_with_headers)
+        try:
+            await self.app(scope, receive, send_with_headers)
+        except Exception:  # noqa: BLE001 - already answered and logged by `_internal`
+            # Starlette answers an unhandled exception with `_internal`'s 500 and then raises it
+            # again "so the server can log it". uvicorn would log the traceback, message
+            # included, and the message can quote what was sent or stored. It ends here.
+            return
 
 
 class _McpApp(FastAPI):
@@ -167,9 +177,15 @@ class _McpApp(FastAPI):
 
 def _internal(request: Request, exc: Exception) -> Response:
     """Any unhandled exception on M: C1's 500 body on every path. The log names the route's
-    pattern, never the path, which could carry whatever was sent."""
+    pattern, never the path, which could carry whatever was sent; and the exception's type and
+    where it was raised, never its message or traceback, which can quote what was sent or
+    stored (an exception message often holds the value that failed to parse)."""
     route = getattr(request.scope.get("route"), "path", "(no route)")
-    log.error("unhandled error on %s %s", request.method, route, exc_info=exc)
+    frames = traceback.extract_tb(exc.__traceback__)
+    frames = [f for f in frames if f.filename.startswith(_PACKAGE)] or frames  # ours, if any
+    where = f"{os.path.basename(frames[-1].filename)}:{frames[-1].lineno}" if frames else "?"
+    log.error("unhandled error on %s %s error=%s at=%s", request.method, route,
+              type(exc).__name__, where)
     return JSONResponse(_INTERNAL, status_code=500)
 
 

@@ -448,3 +448,284 @@ def test_a_process_without_p_or_outside_the_scratch_folder_is_refused(e2e_tmp):
 def test_this_module_cannot_start_a_process_that_is_not_isolated():
     with pytest.raises(AssertionError):
         subprocess.run([sys.executable, "-c", "pass"], check=False)
+
+
+# --- M3: the connector over a real listener M --------------------------------------------------
+#
+# Claude's side of the connector against the real server process: both protocol eras on M (the
+# server's third socket), a delivery the connector asked for written by the real agent, a token
+# turned off, and the server's own log, which must hold nothing that was sent or stored.
+
+MCP_LEGACY = "2025-06-18"
+MCP_MODERN = "2026-07-28"
+SENTINEL = "zq-sentinel-7f3a"
+_ENVELOPE = r'<drop-item-([0-9a-f]{16}) id="([^"]*)" sender="([^"]*)">\n(.*?)\n</drop-item-\1>'
+
+
+def _mint_connector_token(web: Web) -> str:
+    r = web.http.post("/api/v1/connector/token", json={})
+    assert r.status_code == 201, r.text
+    return r.json()["token"]
+
+
+class _Mcp:
+    """Claude on listener M: `post` sends one JSON-RPC message with the era's headers (none for
+    the first `initialize`, which comes before a version is agreed)."""
+
+    def __init__(self, server: Server, token: str | None) -> None:
+        headers = {"Authorization": f"Bearer {token}"} if token is not None else {}
+        self.http = httpx.Client(trust_env=False, timeout=10, headers=headers,
+                                 base_url=f"http://127.0.0.1:{server.mcp}")
+        self.ids = itertools.count(1)
+
+    def close(self) -> None:
+        self.http.close()
+
+    def post(self, method: str, params: dict | None = None, *, era: str = "modern",
+             notification: bool = False, headers: dict | None = None) -> httpx.Response:
+        message: dict = {"jsonrpc": "2.0", "method": method}
+        if not notification:
+            message["id"] = next(self.ids)
+        params = dict(params or {})
+        sent: dict = {}
+        if era == "modern":
+            params.setdefault("_meta", {
+                "io.modelcontextprotocol/protocolVersion": MCP_MODERN,
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": {"name": "e2e", "version": "0"}})
+            sent = {"MCP-Protocol-Version": MCP_MODERN, "Mcp-Method": method}
+            if method == "tools/call":
+                sent["Mcp-Name"] = params["name"]
+        elif era == "legacy":
+            sent = {"MCP-Protocol-Version": MCP_LEGACY}
+        else:
+            assert era == "handshake", era
+        if params:
+            message["params"] = params
+        return self.http.post("/mcp", json=message, headers={**sent, **(headers or {})})
+
+    def result(self, method: str, params: dict | None = None, *, era: str = "modern") -> dict:
+        from mcp_types.jsonrpc import JSONRPCResponse
+
+        r = self.post(method, params, era=era)
+        assert r.status_code == 200, r.text
+        assert r.headers["cache-control"] == "private, no-store"
+        JSONRPCResponse.model_validate(r.json())
+        return r.json()["result"]
+
+    def call(self, name: str, *, era: str = "modern", **arguments) -> dict:
+        from mcp_types import _v2025_11_25, _v2026_07_28
+
+        result = self.result("tools/call", {"name": name, "arguments": arguments}, era=era)
+        (_v2026_07_28 if era == "modern" else _v2025_11_25).CallToolResult.model_validate(result)
+        return result
+
+    def meta(self, name: str, **arguments) -> dict:
+        import json
+
+        result = self.call(name, **arguments)
+        assert result["isError"] is False, result
+        return json.loads(result["content"][0]["text"].split("\n\n", 1)[0])
+
+
+@contextmanager
+def _mcp(server: Server, token: str | None) -> Iterator[_Mcp]:
+    m = _Mcp(server, token)
+    try:
+        yield m
+    finally:
+        m.close()
+
+
+def test_e2e_mcp_both_eras(server, web, enrolled_box, e2e_tmp):
+    import json
+    import re
+
+    from mcp_types import _v2025_11_25, _v2026_07_28
+
+    from drop.cli.config import FileTokenStore
+
+    token = _mint_connector_token(web)
+    with _mcp(server, token) as m:
+        # The initialize era, as a client of 2025-06-18 speaks it.
+        init = m.result("initialize", {"protocolVersion": MCP_LEGACY, "capabilities": {},
+                                       "clientInfo": {"name": "e2e", "version": "0"}},
+                        era="handshake")
+        _v2025_11_25.InitializeResult.model_validate(init)
+        assert init["protocolVersion"] == MCP_LEGACY and init["serverInfo"]["name"] == "drop"
+        r = m.post("notifications/initialized", era="legacy", notification=True)
+        assert (r.status_code, r.content) == (202, b"")
+        listed = m.result("tools/list", era="legacy")
+        _v2025_11_25.ListToolsResult.model_validate(listed)
+        assert len(listed["tools"]) == 7
+        posted = m.call("drop_post", era="legacy", text="Posted over M, initialize era")
+        assert posted["isError"] is False
+        post_id = json.loads(posted["content"][0]["text"])["id"]  # metadata only, no envelope
+
+        # The discover era (2026-07-28) sees the post, inside an envelope.
+        discovered = m.result("server/discover")
+        _v2026_07_28.DiscoverResult.model_validate(discovered)
+        assert MCP_MODERN in discovered["supportedVersions"]
+        listed = m.result("tools/list")
+        _v2026_07_28.ListToolsResult.model_validate(listed)
+        assert len(listed["tools"]) == 7
+        text = m.call("drop_list")["content"][0]["text"]
+        head = text.split("\n\n", 1)[0]
+        assert post_id in head and "Posted over M" not in head
+        found = {e[1]: e for e in re.findall(_ENVELOPE, text, re.DOTALL)}
+        assert found[post_id][2] == "Claude (claude.ai)"
+        assert found[post_id][3] == "preview: Posted over M, initialize era"
+
+    # Health needs no token; nothing else is served; a token is required, and only the
+    # connector's own.
+    with _mcp(server, None) as anon:
+        assert anon.http.get("/healthz").json() == {"ok": True}
+        r = anon.http.get("/")
+        assert (r.status_code, r.json()["error"]["code"]) == (404, "not_found")
+        r = anon.post("tools/list")
+        assert (r.status_code, r.json()["error"]["code"]) == (401, "bad_token")
+        assert r.headers["www-authenticate"] == 'Bearer realm="drop"'
+    box_token = FileTokenStore(e2e_tmp / "cfg", f"http://127.0.0.1:{server.tail}").get()
+    assert box_token
+    with _mcp(server, box_token) as box:
+        r = box.post("tools/list")
+        assert (r.status_code, r.json()["error"]["code"]) == (401, "bad_token")
+
+
+def _files_under(root: Path) -> set[str]:
+    return {p.relative_to(root).as_posix() for p in root.rglob("*")}
+
+
+def test_e2e_connector_delivery_through_a_real_agent(server, web, agent_proc, e2e_tmp):
+    import re
+
+    token = _mint_connector_token(web)
+    home_before = _files_under(e2e_tmp / "home")
+    item = web.post_file("from-claude.txt", b"x")
+    with _mcp(server, token) as m:
+        meta = m.meta("drop_deliver", id=item["id"], machine=MACHINE)
+        assert meta["delivery"]["root"] == "inbox" and meta["already"] is False
+        d = web.wait_delivery(meta["delivery"]["id"], status="delivered", timeout=20)
+        assert d["requested_via"] == "connector" and d["root"] == "inbox" and d["sub"] == ""
+        assert (e2e_tmp / "inbox" / "from-claude.txt").read_bytes() == b"x"
+
+        # Asked again once delivered: a new delivery, and the machine picks a new name.
+        again = m.meta("drop_deliver", id=item["id"], machine=MACHINE.upper())
+        assert again["already"] is False and again["delivery"]["id"] != d["id"]
+        web.wait_delivery(again["delivery"]["id"], status="delivered", timeout=20)
+        assert (e2e_tmp / "inbox" / "from-claude (1).txt").read_bytes() == b"x"
+
+        # Where it landed is the machine's word: inside the envelope only.
+        text = m.call("drop_status", id=again["delivery"]["id"])["content"][0]["text"]
+        head, _, rest = text.partition("\n\n")
+        assert '"status":"delivered"' in head and "from-claude" not in head
+        ((_, _, sender, body),) = re.findall(_ENVELOPE, rest, re.DOTALL)
+        assert sender == MACHINE
+        assert "placed: from-claude (1).txt" in body.split("\n")
+        assert "renamed: from-claude.txt → from-claude (1).txt" in body.split("\n")
+    assert _files_under(e2e_tmp / "home") == home_before
+
+
+def test_e2e_revoke_takes_effect_at_once(server, web):
+    token = _mint_connector_token(web)
+    item = web.post_file("revoke-me.txt", b"r")
+    with _mcp(server, token) as m:
+        assert len(m.result("tools/list")["tools"]) == 7
+        queued = m.meta("drop_deliver", id=item["id"], machine=MACHINE)["delivery"]["id"]
+        r = web.http.delete("/api/v1/connector/token")
+        assert r.status_code == 200 and r.json()["connector"]["enabled"] is False, r.text
+        r = m.post("tools/list")
+        assert (r.status_code, r.json()["error"]["code"]) == (401, "bad_token")
+        d = web.delivery(queued)
+        assert (d["status"], d["error"]["code"]) == ("cancelled", "connector_revoked"), d
+        fresh = _mint_connector_token(web)
+        assert m.post("tools/list").status_code == 401  # the old token stays dead
+    with _mcp(server, fresh) as m:
+        assert len(m.result("tools/list")["tools"]) == 7
+
+
+def test_e2e_server_log_holds_no_content(server, web, agent_proc, e2e_tmp):
+    """SENTINEL in every place content can enter (feed text, a title, file and folder names, what
+    the machine reports back, every tool's arguments, the tool name, headers, `_meta`, the bearer
+    token, and an exception's message raised outside the tools), and the real server's log, as it
+    runs at its default level, holds none of it, nor the connector's token."""
+    import sqlite3
+
+    start = len(server.output())
+    token = _mint_connector_token(web)
+    text = web.http.post("/api/v1/items", json={"kind": "text", "text": f"{SENTINEL} text",
+                                                "title": f"{SENTINEL} title"})
+    assert text.status_code == 201, text.text
+    text = text.json()
+    file = web.post_file(f"{SENTINEL}-file.txt", SENTINEL.encode())
+    folder = web.post_dir({f"{SENTINEL}-dir/{SENTINEL}-inner.txt": b"x"})
+    git = web.post_dir({f"{SENTINEL}-git/.git/config": b"[core]"})
+    owner = web.deliver(git["id"], _inbox(web))  # the agent refuses it and says why
+    web.wait_delivery(owner["id"], status="failed", timeout=20)
+
+    with _mcp(server, token) as m:
+        for it in (file, folder, file):  # the second time, the machine renames it
+            meta = m.meta("drop_deliver", id=it["id"], machine=MACHINE)
+            web.wait_delivery(meta["delivery"]["id"], status="delivered", timeout=20)
+        assert m.call("drop_deliver", id=git["id"], machine=MACHINE)["isError"] is True
+        valid = {"drop_list": {}, "drop_read": {"id": text["id"]},
+                 "drop_status": {"id": file["id"]}, "drop_machines": {},
+                 "drop_post": {"text": "hello"},
+                 "drop_deliver": {"id": folder["id"], "machine": MACHINE},
+                 "drop_pin": {"id": text["id"], "pinned": True}}
+        listed = m.result("tools/list")["tools"]
+        assert {t["name"] for t in listed} == set(valid)
+        for tool in listed:
+            base = valid[tool["name"]]
+            for era in ("legacy", "modern"):
+                assert m.call(tool["name"], era=era, **base)["isError"] is False, tool["name"]
+            strings = [name for name, p in tool["inputSchema"]["properties"].items()
+                       if p["type"] == "string"]
+            for name in strings:
+                m.call(tool["name"], **{**base, name: SENTINEL})
+            m.call(tool["name"], **{**base, SENTINEL: SENTINEL})
+        for ref in (text["id"], file["id"], folder["id"]):
+            m.call("drop_read", id=ref)
+            m.call("drop_status", id=ref)
+        m.call("drop_list", query=SENTINEL)
+        m.call("drop_post", text=SENTINEL, title=SENTINEL)
+        m.post("tools/call", {"name": SENTINEL, "arguments": {}})
+        m.post("tools/call", {"name": "drop_list", "arguments": {}}, headers={"Mcp-Name": SENTINEL})
+        m.post("tools/list", headers={"MCP-Protocol-Version": SENTINEL})
+        m.post("tools/list", {"_meta": {
+            "io.modelcontextprotocol/protocolVersion": MCP_MODERN,
+            "io.modelcontextprotocol/clientCapabilities": {SENTINEL: {}},
+            "io.modelcontextprotocol/clientInfo": {"name": SENTINEL, "version": SENTINEL}}})
+        m.post(SENTINEL)
+
+        # An exception whose message holds content, outside the tools: the connector's row
+        # holds a time that does not parse, so the token check itself raises.
+        db = sqlite3.connect(e2e_tmp / "data" / "drop.db", timeout=10)
+        try:
+            with db:
+                db.execute("UPDATE devices SET last_seen_at = ? WHERE kind = 'connector'",
+                           (SENTINEL,))
+            r = m.post("tools/list")
+            assert (r.status_code, r.json()["error"]["code"]) == (500, "internal"), r.text
+            assert SENTINEL not in r.text
+        finally:
+            with db:
+                db.execute("UPDATE devices SET last_seen_at = NULL WHERE kind = 'connector'")
+            db.close()
+        assert m.post("tools/list").status_code == 200
+
+    for value in (SENTINEL, "dropc_" + SENTINEL + "_" * (43 - len(SENTINEL))):
+        with _mcp(server, value) as wrong:
+            assert wrong.post("tools/list").status_code == 401
+
+    deadline = time.monotonic() + 5
+    while "unhandled error on POST /mcp" not in server.output()[start:]:
+        assert time.monotonic() < deadline, server.output()[start:]
+        time.sleep(POLL_S)
+    log = server.output()[start:]
+    assert "mcp tool=drop_deliver outcome=ok" in log and "connector token refused: unknown" in log
+    assert SENTINEL not in log
+    assert token not in log
+    for line in log.splitlines():  # M's own lines carry no traceback either
+        if '"logger": "drop.server.app_mcp"' in line:
+            assert '"exc"' not in line, line
