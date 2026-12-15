@@ -70,6 +70,15 @@ def machine(conn):
 
 
 @pytest.fixture
+def other_machine(conn):
+    from drop.common.timeutil import now_utc
+    from drop.server import enrollment
+
+    code = enrollment.mint_code(conn, now_utc()).code
+    return enrollment.redeem_code(conn, code, "thinkpad", "linux", now_utc())
+
+
+@pytest.fixture
 def mclient(tailnet_app, machine):
     """A tailnet client holding `machine`'s token, as the CLI sends it."""
     with TestClient(tailnet_app, base_url="http://127.0.0.1:8761",

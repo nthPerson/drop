@@ -7,9 +7,10 @@ from fastapi.responses import JSONResponse
 
 
 class ApiError(Exception):
-    """Raised by a handler; answered by `api_error_response`. `extra` joins `code` and `message`."""
+    """Raised by a handler; answered by `api_error_response`. `extra` joins `code` and `message`.
+    The first three are positional-only, so `extra` may itself carry a `status` (a delivery's)."""
 
-    def __init__(self, status: int, code: str, message: str, **extra: Any) -> None:
+    def __init__(self, status: int, code: str, message: str, /, **extra: Any) -> None:
         super().__init__(code)
         self.status = status
         self.code = code

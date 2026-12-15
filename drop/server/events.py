@@ -9,7 +9,7 @@ import asyncio
 import json
 import sqlite3
 import threading
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
@@ -18,7 +18,12 @@ from starlette.concurrency import run_in_threadpool
 from drop.common.timeutil import now_utc, to_iso
 from drop.server import db
 
-EVENT_TYPES = frozenset({"item.created", "item.updated", "item.deleted", "item.expired"})
+EVENT_TYPES = frozenset({
+    "item.created", "item.updated", "item.deleted", "item.expired", "item.seen",
+    "delivery.created", "delivery.claimed", "delivery.delivered", "delivery.failed",
+    "delivery.cancelled", "delivery.expired", "delivery.requeued",
+    "device.online", "device.offline", "device.updated",
+})
 
 PING = ": ping\n\n"
 # A stream is authorised once, when it opens; ending it after this long makes the client
@@ -159,7 +164,13 @@ def _frame(event: dict[str, Any]) -> str:
 
 
 async def sse_frames(
-    log: EventLog, since: int, ping_s: float = 20, max_s: float | None = None
+    log: EventLog,
+    since: int,
+    ping_s: float = 20,
+    max_s: float | None = None,
+    *,
+    accept: Callable[[dict[str, Any]], bool] | None = None,
+    clock: Callable[[], float] | None = None,
 ) -> AsyncIterator[str]:
     """One frame per event after `since`, then a ping whenever `ping_s` passes with nothing new.
 
@@ -168,36 +179,45 @@ async def sse_frames(
     `MAX_STREAM_S`) and the client must reconnect (with `Last-Event-ID`) and pass the owner check
     again. At the deadline the current highest sequence is read once; events up to it are still
     sent, later ones are left for the next stream. The caller may also stop early.
+
+    `accept(event)` narrows the stream (an agent sees only its own deliveries): an event it
+    refuses is not sent, but the stream moves past it all the same. `clock` (seconds, monotonic)
+    replaces the event loop's clock, for tests.
     """
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + (MAX_STREAM_S if max_s is None else max_s)
+    if clock is None:
+        clock = asyncio.get_running_loop().time
+    deadline = clock() + (MAX_STREAM_S if max_s is None else max_s)
     cut_off: int | None = None
     last = since
-    quiet_since = loop.time()
+    quiet_since = clock()
     while True:
         if log.broker is not None and log.broker.closed:
             return  # shutting down
-        if cut_off is None and loop.time() >= deadline:
+        if cut_off is None and clock() >= deadline:
             cut_off = await run_in_threadpool(log.last_seq)
         seen = log.broker.generation if log.broker is not None else None
         events = await run_in_threadpool(log.since, last)
         if cut_off is not None:
             events = [e for e in events if e["seq"] <= cut_off]
+        sent = False
         for event in events:
-            yield _frame(event)
             last = event["seq"]
+            if accept is None or accept(event):
+                yield _frame(event)
+                sent = True
+        if sent:
+            quiet_since = clock()
         if events:
-            quiet_since = loop.time()
-            continue
+            continue  # there may be more after this batch
         if cut_off is not None:
             return  # everything up to the cut-off has been sent
-        now = loop.time()
+        now = clock()
         if now >= deadline:
             continue  # take the cut-off, then send what is left up to it
         until_ping = ping_s - (now - quiet_since)
         if until_ping <= 0:
             yield PING
-            quiet_since = loop.time()
+            quiet_since = clock()
             continue
         remaining = min(until_ping, deadline - now)
         if log.broker is None:
