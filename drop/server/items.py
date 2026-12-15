@@ -7,6 +7,7 @@ blobs already uploaded; an item only refers to them by hash.
 
 import re
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -231,9 +232,11 @@ def create_item(
     payload: dict[str, Any],
     *,
     origin: str = "web",
+    guard: Callable[[sqlite3.Connection], None] | None = None,
 ) -> dict[str, Any]:
     """Validate and store a new item. `origin` is the listener it came through. With a
-    `deliver` destination the item and its delivery are stored together, or neither is."""
+    `deliver` destination the item and its delivery are stored together, or neither is.
+    `guard(conn)` runs first inside the write transaction; whatever it raises stores nothing."""
     if origin not in _ORIGINS:
         raise ValueError(f"unknown item origin {origin!r}")
     dest = None
@@ -286,6 +289,8 @@ def create_item(
     created = now_utc()
     expires = None if pin else to_iso(created + timedelta(days=settings.expiry_days))
     with events.tx():
+        if guard is not None:
+            guard(conn)
         # Inside the write transaction, so no blob can vanish between this check and the insert.
         _check_blobs(conn, blobs, entries)
         conn.execute(
@@ -569,13 +574,17 @@ def set_pinned(
     device_id: str | None = None,
     *,
     only_if_pinned_by: str | None = None,
+    guard: Callable[[sqlite3.Connection], None] | None = None,
 ) -> dict[str, Any]:
     """Pin (no expiry) or unpin (see `unpinned_expiry`). Pinning a pinned item changes nothing,
     so the device that pinned it first stays its pinner. `device_id` is the acting device,
     recorded in the event and, for a pin, as the pinner. With `only_if_pinned_by`, an unpin of
     an item that device did not pin (a pin made before migration 0005 included) is refused
-    with 409 `pinned_by_owner`."""
+    with 409 `pinned_by_owner`. `guard(conn)` runs first inside the write transaction; whatever
+    it raises changes nothing."""
     with events.tx():
+        if guard is not None:
+            guard(conn)
         row = _live_row(conn, item_id)
         if (row["pinned_at"] is not None) != pinned:
             if pinned:

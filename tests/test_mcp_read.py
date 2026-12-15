@@ -420,6 +420,9 @@ BASE_ARGUMENTS = {
     "drop_read": {"id": ULID},
     "drop_status": {"id": ULID},
     "drop_machines": {},
+    "drop_post": {"text": "x"},
+    "drop_deliver": {"id": ULID, "machine": "lark-dev"},
+    "drop_pin": {"id": ULID, "pinned": True},
 }
 CAP_ROWS = {
     # one past max, one below min, wrong type, a bool for an int, a bidi override
@@ -438,6 +441,14 @@ CAP_ROWS = {
     ("drop_read", "offset"): [1_048_577, -1, "0", False, BIDI, None],
     ("drop_read", "max_chars"): [45_001, 0, "1", True, BIDI, None],
     ("drop_status", "id"): [ULID + "0", "", 5, True, BIDI, "latest", None],
+    # Free text: its characters are items.create_item's (bad_text, bad_title; test_mcp_write).
+    ("drop_post", "text"): ["x" * 20_001, "", 5, True, ["x"], None],
+    ("drop_post", "title"): ["t" * 257, 5, True, ["t"], None],
+    ("drop_post", "to"): ["x" * 65, "", 5, True, BIDI, "a\nb", ["lark-dev"], None],
+    ("drop_deliver", "id"): [ULID + "0", "", 5, True, BIDI, "latest", ULID.lower(), None],
+    ("drop_deliver", "machine"): ["x" * 65, "", 5, True, BIDI, "a\nb", ["lark-dev"], None],
+    ("drop_pin", "id"): [ULID + "0", "", 5, True, BIDI, "latest", ULID.lower(), None],
+    ("drop_pin", "pinned"): ["true", 1, 0, None, BIDI],
 }
 
 

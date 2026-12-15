@@ -7,16 +7,34 @@ machine's agent reports nothing any more.
 
 import sqlite3
 
+# A live device `d` whose name, or one of whose aliases, is the bound name (given twice),
+# ignoring ASCII case.
+_LIVE_AND_NAMED = (
+    "d.revoked_at IS NULL AND (d.name = ? COLLATE NOCASE OR EXISTS (SELECT 1 FROM"
+    " json_each(d.aliases) j WHERE j.type = 'text' AND j.value = ? COLLATE NOCASE))"
+)
+
 
 def taken_by_another(conn: sqlite3.Connection, name: str, *, except_id: str | None) -> bool:
     """A live device other than `except_id` has `name` as its name or as one of its aliases,
     ignoring ASCII case."""
     return conn.execute(
-        "SELECT 1 FROM devices d WHERE d.id IS NOT ? AND d.revoked_at IS NULL AND"
-        " (d.name = ? COLLATE NOCASE OR EXISTS (SELECT 1 FROM json_each(d.aliases) j"
-        " WHERE j.type = 'text' AND j.value = ? COLLATE NOCASE))",
+        f"SELECT 1 FROM devices d WHERE d.id IS NOT ? AND {_LIVE_AND_NAMED}",
         (except_id, name, name),
     ).fetchone() is not None
+
+
+def live_machine(conn: sqlite3.Connection, name: str) -> str | None:
+    """The id of the live machine whose name or one of whose aliases is `name`, ignoring ASCII
+    case, as `taken_by_another` compares; None when there is none. Other kinds of device
+    (browsers, phones, the connector) are never one. Names and aliases are kept apart by that
+    same check; should two machines match all the same, the older one (the lower id) wins."""
+    row = conn.execute(
+        f"SELECT d.id FROM devices d WHERE d.kind = 'machine' AND {_LIVE_AND_NAMED}"
+        " ORDER BY d.id LIMIT 1",
+        (name, name),
+    ).fetchone()
+    return None if row is None else row["id"]
 
 
 def alias_holder(conn: sqlite3.Connection, name: str, *, except_id: str | None) -> str | None:

@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 
-from drop.common import deny
+from drop.common import connector_rules, deny
 from drop.common.destinations import MACHINE_NAME, is_root_alias
 from drop.common.fsops import with_real_paths, write_atomically
 from drop.common.paths import has_unsafe_chars
@@ -36,22 +36,9 @@ ROOT_REFUSALS = {
                   "cannot see where it leads; give the folder's long name instead",
 }
 
-# Shortcuts, executables, scripts and libraries: a connector-requested delivery never brings one.
-CONNECTOR_BLOCKED_SUFFIXES = frozenset({
-    ".lnk", ".url", ".desktop", ".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".psd1",
-    ".ps1xml", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".msi", ".msp", ".scr",
-    ".pif", ".cpl", ".reg", ".jar", ".sh", ".bash", ".zsh", ".fish", ".py", ".pyw", ".rb", ".pl",
-    ".appimage", ".run", ".command", ".scpt", ".dll", ".so",
-    # Windows types that run code or point at something that does when opened.
-    ".msc", ".application", ".appref-ms", ".ws", ".wsc", ".sct", ".chm", ".settingcontent-ms",
-    ".library-ms", ".search-ms", ".searchconnector-ms", ".inf", ".xll", ".msix", ".appx",
-    ".appinstaller", ".jnlp", ".diagcab", ".msixbundle", ".appxbundle", ".rdp", ".mst", ".iqy",
-    ".scf", ".pyz", ".pyzw", ".pyc", ".mjs", ".cjs",
-    # Disk images: what they hold loses its Mark of the Web once the image is mounted.
-    ".iso", ".img", ".vhd", ".vhdx"})
-# Windows (MZ), ELF, a script's `#!`, Mach-O (both byte orders, 32 and 64 bit) and fat binaries.
-CONNECTOR_BLOCKED_HEADS = (b"MZ", b"\x7fELF", b"#!", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf",
-                           b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
+# The connector's blocked types, bound here for the tests that walk them: one copy, in
+# `drop.common.connector_rules`.
+CONNECTOR_BLOCKED_SUFFIXES = connector_rules.BLOCKED_SUFFIXES
 _VARIABLE = re.compile(r"\$\{(\w+)\}|\$(\w+)|%(\w+)%")
 
 
@@ -365,19 +352,8 @@ def git_vet(target: Path, rels: list[str]) -> None:
     chooses.)"""
     if any(deny.is_git_name(s) or deny.is_hg_name(s) for rel in rels for s in rel.split("/")):
         raise WriteRefused("denied", "tool_name")
-    if _holds_git_layout(rels):
+    if deny.holds_git_layout(rels):
         raise WriteRefused("denied", "git_layout")
-
-
-def _holds_git_layout(rels: list[str]) -> bool:
-    """Whether a folder inside the item (not its top level: the target's own is `deny.check`'s,
-    with the names already there) holds `HEAD` with `objects` and `refs`, or with `commondir`."""
-    children: dict[tuple[str, ...], dict[str, None]] = {}
-    for rel in rels:
-        segments = rel.split("/")
-        for depth in range(1, len(segments)):  # every folder inside the item, and its children
-            children.setdefault(tuple(segments[:depth]), {})[segments[depth]] = None
-    return any(deny.completes_git_layout(list(names)) for names in children.values())
 
 
 def connector_vet(target: Path, rels: list[str]) -> None:
@@ -385,25 +361,13 @@ def connector_vet(target: Path, rels: list[str]) -> None:
     `.vscode`, `CLAUDE.md`, ...) at any depth, no folder inside the item laid out as a git
     repository, and no shortcut, script or executable type. (The target's own top level, with
     the names already there, is `deny.check`'s.)"""
-    for rel in rels:
-        segments = rel.split("/")
-        if any(deny.is_tool_name(s) for s in segments):
-            raise WriteRefused("denied", "tool_name")
-        if windows_extension(segments[-1]) in CONNECTOR_BLOCKED_SUFFIXES:
-            raise WriteRefused("blocked_type", rel)
-    if _holds_git_layout(rels):
-        raise WriteRefused("denied", "git_layout")
-
-
-def windows_extension(name: str) -> str:
-    """The extension Windows opens `name` by, casefolded: from the last dot, even a leading one
-    (`.bat` is a batch file), after the trailing dots and spaces Windows drops (`x.exe.`)."""
-    name = name.rstrip(". ")
-    dot = name.rfind(".")
-    return name[dot:].casefold() if dot >= 0 else ""
+    # One copy of the rules, which the server's `drop_deliver` checks first.
+    refused = connector_rules.refusal(rels)
+    if refused is not None:
+        raise WriteRefused(*refused)
 
 
 def connector_vet_head(rel: str, head: bytes) -> None:
     """A `vet_head` for connector-requested deliveries: no executable, whatever its name."""
-    if head.startswith(CONNECTOR_BLOCKED_HEADS):
+    if connector_rules.head_refused(head):
         raise WriteRefused("blocked_type", rel)

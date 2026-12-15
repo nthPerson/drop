@@ -357,6 +357,17 @@ def completes_git_layout(names: Collection[str], existing: Collection[str] = ())
                for layout in _GIT_LAYOUTS)
 
 
+def holds_git_layout(rels: list[str]) -> bool:
+    """Whether a folder inside the item (not its top level: the target's own is `deny.check`'s,
+    with the names already there) holds `HEAD` with `objects` and `refs`, or with `commondir`."""
+    children: dict[tuple[str, ...], dict[str, None]] = {}
+    for rel in rels:
+        segments = rel.split("/")
+        for depth in range(1, len(segments)):  # every folder inside the item, and its children
+            children.setdefault(tuple(segments[:depth]), {})[segments[depth]] = None
+    return any(completes_git_layout(list(names)) for names in children.values())
+
+
 def check_chain(segments: Sequence[str], listings: Sequence[Collection[str]]) -> None:
     """Refuse with `WriteRefused("denied", "git_layout")` a `sub` chain that would make or enter
     a git repository's own folder, as `completes_git_layout` defines one. `listings[i]` holds

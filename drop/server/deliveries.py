@@ -14,6 +14,7 @@ machine's agent can follow its own deliveries. Functions named `*_tx` run inside
 import json
 import logging
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -202,17 +203,69 @@ def create_delivery(
     """Send a live item to a machine (C2). The item's target becomes this machine if it had
     none. 404 for a missing or deleted item; 422 for a refused destination (nothing stored)."""
     with events.tx():
-        if not is_id(item_id) or conn.execute(
-            "SELECT 1 FROM items WHERE id = ? AND deleted_at IS NULL", (item_id,)
-        ).fetchone() is None:
-            raise not_found()
-        delivery_id = insert_tx(conn, events, item_id=item_id, dest=dest,
-                                requested_by=requested_by, requested_via=requested_via, now=now)
-        conn.execute(
-            "UPDATE items SET target_device_id = ? WHERE id = ? AND target_device_id IS NULL",
-            (dest.target_id, item_id),
-        )
+        delivery_id = _create_tx(conn, events, item_id=item_id, dest=dest,
+                                 requested_by=requested_by, requested_via=requested_via, now=now)
     return delivery_json(conn, delivery_id)
+
+
+def create_delivery_once(
+    conn: sqlite3.Connection,
+    events: EventLog,
+    *,
+    item_id: str,
+    dest: Destination,
+    requested_by: str | None,
+    requested_via: str,
+    now: datetime,
+    guard: Callable[[sqlite3.Connection], None] | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """`create_delivery`, unless the same device already asked for the same delivery and it is
+    still open: then that one is returned, and nothing is stored. Returns the delivery and
+    whether it is new. "The same" is the item, target, mode, root and sub-folder as given, and
+    `requested_by`; `pending` and `claimed` are open. `guard(conn)` runs first inside the write
+    transaction; whatever it raises stores nothing."""
+    with events.tx():
+        if guard is not None:
+            guard(conn)
+        row = conn.execute(
+            "SELECT d.id FROM deliveries d JOIN items i ON i.id = d.item_id"
+            " WHERE d.item_id = ? AND i.deleted_at IS NULL AND d.target_device_id = ?"
+            " AND d.mode = ? AND d.root IS ? AND d.sub = ? AND d.requested_by_device_id IS ?"
+            " AND d.status IN ('pending', 'claimed') ORDER BY d.id DESC LIMIT 1",
+            (item_id, dest.target_id, dest.mode, dest.root, dest.sub, requested_by),
+        ).fetchone()
+        if row is not None:
+            delivery_id, created = row["id"], False
+        else:
+            delivery_id = _create_tx(conn, events, item_id=item_id, dest=dest,
+                                     requested_by=requested_by, requested_via=requested_via,
+                                     now=now)
+            created = True
+    return delivery_json(conn, delivery_id), created
+
+
+def _create_tx(
+    conn: sqlite3.Connection,
+    events: EventLog,
+    *,
+    item_id: str,
+    dest: Destination,
+    requested_by: str | None,
+    requested_via: str,
+    now: datetime,
+) -> str:
+    """`create_delivery`'s body, inside the caller's `EventLog.tx()`; returns the new id."""
+    if not is_id(item_id) or conn.execute(
+        "SELECT 1 FROM items WHERE id = ? AND deleted_at IS NULL", (item_id,)
+    ).fetchone() is None:
+        raise not_found()
+    delivery_id = insert_tx(conn, events, item_id=item_id, dest=dest,
+                            requested_by=requested_by, requested_via=requested_via, now=now)
+    conn.execute(
+        "UPDATE items SET target_device_id = ? WHERE id = ? AND target_device_id IS NULL",
+        (dest.target_id, item_id),
+    )
+    return delivery_id
 
 
 def _device(id_: str | None, name: str | None, kind: str | None) -> dict[str, Any] | None:
