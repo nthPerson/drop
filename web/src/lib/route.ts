@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 /** The views that list items; an open preview draws over the last one. */
-export type ListRoute = { view: "feed" };
+export type ListRoute = { view: "feed" } | { view: "pinned" };
 export type Route = ListRoute | { view: "settings" } | { view: "item"; id: string };
 
 /** 26 Crockford base-32 characters, as the server writes them. */
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
-/** `#/`, `#/settings` or `#/item/<ULID>`; anything else is the feed. */
+/** `#/`, `#/pinned`, `#/settings` or `#/item/<ULID>`; anything else is the feed. */
 export function parseHash(hash: string): Route {
   const path = hash.replace(/^#/, "");
+  if (path === "/pinned") return { view: "pinned" };
   if (path === "/settings") return { view: "settings" };
   const item = /^\/item\/([^/]+)$/.exec(path);
   if (item && ULID.test(item[1])) return { view: "item", id: item[1] };
@@ -20,6 +21,8 @@ export function hrefFor(route: Route): string {
   switch (route.view) {
     case "feed":
       return "#/";
+    case "pinned":
+      return "#/pinned";
     case "settings":
       return "#/settings";
     case "item":
@@ -27,7 +30,7 @@ export function hrefFor(route: Route): string {
   }
 }
 
-const isList = (r: Route): r is ListRoute => r.view === "feed";
+const isList = (r: Route): r is ListRoute => r.view === "feed" || r.view === "pinned";
 
 /**
  * Each history entry this page has seen carries its position: 0 for the entry the app was loaded
@@ -93,8 +96,9 @@ export function useRoute(): {
 
   const back = useCallback(() => {
     if (current.current > 0) history.back();
-    else navigate(place.base, { replace: true });
-  }, [navigate, place.base]);
+    // Nothing of ours behind this entry: a preview closes onto its list; any other view goes to the feed.
+    else navigate(place.route.view === "item" ? place.base : { view: "feed" }, { replace: true });
+  }, [navigate, place]);
 
   return { route: place.route, base: place.base, navigate, back };
 }

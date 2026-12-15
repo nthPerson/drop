@@ -31,6 +31,7 @@ const ME: Me = {
     max_path_depth: 32,
     max_segment_bytes: 255,
   },
+  counts: { pinned: 2 },
 };
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
@@ -92,6 +93,7 @@ test("leaving the feed for Settings and coming back keeps uploads, the draft and
 
 test.each([
   ["Settings", "#/settings"],
+  ["Pinned", "#/pinned"],
   ["an item preview", `#/item/${ITEM_ID}`],
 ])("a file dropped on %s is sent, and the app shows the feed", async (_name, hash) => {
   history.replaceState(null, "", `/${hash}`);

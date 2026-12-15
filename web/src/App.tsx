@@ -13,6 +13,9 @@ import { PhoneBar } from "./shell/PhoneBar";
 import { Sidebar, VIEW_TITLES, type ShellView } from "./shell/Sidebar";
 import { Toast } from "./ui/Toast";
 
+const isPinned = (item: Item) => item.pinned;
+const PINNED_EMPTY = "Nothing is pinned. Pin an item to keep it past 30 days.";
+
 export function App() {
   const [signedOut, setSignedOut] = useState(false);
 
@@ -56,7 +59,7 @@ function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: bool
   const [sent, setSent] = useState<Item | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
-  const { devices, server } = useDevicesAndStorage(me, activity);
+  const { devices, server, pinned } = useDevicesAndFigures(me, activity);
 
   const onActivity = useCallback(() => setActivity((n) => n + 1), []);
   const onSent = useCallback(
@@ -93,7 +96,7 @@ function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: bool
       <div className={wide ? "shell shell-wide" : "shell"} inert={sheetOpen || previewId !== null || undefined}>
         {wide ? (
           <>
-            <Sidebar me={me} view={view} devices={devices} server={server} />
+            <Sidebar me={me} view={view} devices={devices} server={server} pinned={pinned} />
             <header className="topbar titlebar">
               <h1 className="view-title">{VIEW_TITLES[view]}</h1>
             </header>
@@ -110,6 +113,22 @@ function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: bool
             <Composer limits={me.server} signedOut={signedOut} onSent={onSent} onFiles={showFeed} />
           </footer>
         </div>
+        {view === "pinned" && (
+          <>
+            <Feed
+              query="pinned=true"
+              matches={isPinned}
+              empty={PINNED_EMPTY}
+              thisDeviceId={me.device.id}
+              wide={wide}
+              onOpen={openItem}
+            />
+            {/* No composer here; the phone's Copy feedback still needs its toast. */}
+            <div className="toast-anchor">
+              <Toast />
+            </div>
+          </>
+        )}
         {view === "settings" && <Settings me={current} onRenamed={onRenamed} />}
       </div>
       {previewId !== null && (
@@ -121,6 +140,7 @@ function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: bool
           view={view}
           devices={devices}
           server={server}
+          pinned={pinned}
           onClose={closeMenu}
           returnFocus={menuRef}
         />
@@ -129,10 +149,14 @@ function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: bool
   );
 }
 
-/** The device list and the storage figures, fetched again after any activity in the feed. */
-function useDevicesAndStorage(me: RegisteredMe, refreshKey: number) {
+/**
+ * The device list and `/me`'s figures (storage, the pinned count), fetched again after any
+ * activity in the feed: every live event, a pin or unpin elsewhere included.
+ */
+function useDevicesAndFigures(me: RegisteredMe, refreshKey: number) {
   const [devices, setDevices] = useState<Device[] | null>(null);
   const [server, setServer] = useState(me.server);
+  const [pinned, setPinned] = useState(me.counts.pinned);
 
   useEffect(() => {
     let live = true;
@@ -141,6 +165,7 @@ function useDevicesAndStorage(me: RegisteredMe, refreshKey: number) {
         if (!live) return;
         setDevices(list.devices);
         setServer(fresh.server);
+        setPinned(fresh.counts.pinned);
       })
       .catch(() => {
         // Keep the last figures; the feed and the banner report connection problems.
@@ -150,5 +175,5 @@ function useDevicesAndStorage(me: RegisteredMe, refreshKey: number) {
     };
   }, [refreshKey]);
 
-  return { devices, server };
+  return { devices, server, pinned };
 }

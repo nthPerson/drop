@@ -15,6 +15,7 @@ const ME: RegisteredMe = {
     max_path_depth: 32,
     max_segment_bytes: 255,
   },
+  counts: { pinned: 2 },
 };
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
@@ -74,4 +75,11 @@ test("Storage shows the meter, the figures and the expiry rule", () => {
   expect(screen.getByRole("meter")).toHaveAttribute("max", "21474836480");
   expect(screen.getByText("2.1 GB of 20 GB used")).toBeVisible();
   expect(screen.getByText("Items expire after 30 days unless pinned.")).toBeVisible();
+});
+
+test("Add a machine sits between This device and Storage", () => {
+  render(<Settings me={ME} onRenamed={vi.fn()} />);
+  const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+  expect(headings).toEqual(["This device", "Add a machine", "Storage"]);
+  expect(screen.getByRole("button", { name: "Create a code" })).toBeVisible();
 });

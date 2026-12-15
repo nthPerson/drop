@@ -340,6 +340,13 @@ a.text-btn:hover,
   background: var(--surface);
 }
 
+/* Where the toast sits in a view without a composer (Pinned): the bottom edge of the screen. */
+.toast-anchor {
+  position: relative;
+  grid-area: composer;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
 .view {
   grid-area: main;
   min-height: 0;
@@ -404,6 +411,15 @@ a.text-btn:hover,
   background: var(--selected);
   box-shadow: inset 3px 0 0 var(--primary);
   font-weight: 600;
+}
+
+/* The number on a row (Pinned): plain muted figures at the far end. */
+.nav-count {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .section-label {
@@ -584,6 +600,55 @@ a.text-btn:hover,
 
 .settings-note:empty {
   display: none;
+}
+
+/* Add a machine: the code in large monospace, then each command with its Copy button. */
+.enroll {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.enroll-code {
+  align-self: flex-start;
+  margin: 0;
+  padding: 2px 4px;
+  border-radius: var(--control-radius);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.command {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.command-label {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.command-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.command-text {
+  flex: 1 1 260px;
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: var(--control-radius);
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
 
 .field-row {
@@ -1340,7 +1405,8 @@ audio.preview-media {
 
   .bottom-sheet,
   .preview,
-  .toast {
+  .toast,
+  .command-text {
     border: 1px solid CanvasText;
   }
 

@@ -26,6 +26,19 @@ export interface Me {
   email: string;
   device: Device | null;
   server: ServerLimits;
+  /** Live pinned items. */
+  counts: { pinned: number };
+}
+
+/** `POST /api/v1/enroll-codes`: a one-time code for `drop enroll`, good for ten minutes. */
+export interface EnrollCode {
+  code: string;
+  expires_at: string;
+  /** The whole `drop enroll …` line, with `--server` when the server knows its tailnet address. */
+  command: string;
+  server_url: string | null;
+  /** The `uv tool install …` line, when the server has a tailnet address and a client wheel. */
+  install: string | null;
 }
 
 export type ItemKind = "text" | "link" | "file" | "files" | "dir";

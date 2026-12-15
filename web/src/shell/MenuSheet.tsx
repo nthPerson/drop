@@ -4,13 +4,15 @@ import type { RegisteredMe } from "../device/DeviceGate";
 import { hrefFor } from "../lib/route";
 import { CloseIcon, SettingsIcon } from "../ui/icons";
 import { StorageMeter } from "../ui/StorageMeter";
-import { DeviceList, type ShellView } from "./Sidebar";
+import { DeviceList, PinnedRow, type ShellView } from "./Sidebar";
 
 interface Props {
   me: RegisteredMe;
   view: ShellView;
   devices: Device[] | null;
   server: ServerLimits;
+  /** Live pinned items, from `/me`. */
+  pinned: number;
   onClose: () => void;
   /** Gets focus back when the sheet closes. */
   returnFocus: RefObject<HTMLElement | null>;
@@ -20,7 +22,7 @@ interface Props {
  * The phone layout's menu: a bottom sheet over a dimmed screen. It is not a history entry; the
  * close button, Escape and a tap on the dimmed area close it. The shell behind it is inert.
  */
-export function MenuSheet({ me, view, devices, server, onClose, returnFocus }: Props) {
+export function MenuSheet({ me, view, devices, server, pinned, onClose, returnFocus }: Props) {
   const closeRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -48,6 +50,7 @@ export function MenuSheet({ me, view, devices, server, onClose, returnFocus }: P
           </button>
         </div>
         <nav aria-label="Views">
+          <PinnedRow view={view} count={pinned} onClick={onClose} />
           <a
             className="nav-row"
             href={hrefFor({ view: "settings" })}

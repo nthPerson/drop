@@ -8,7 +8,7 @@ import { downloadUrl, safeHttpUrl, singleFile, zipUrl } from "./itemInfo";
 const COPIED_MS = 1500;
 
 /** Copy, with "Copied" beside it, or (on a phone card) in the toast above the composer. */
-function CopyButton({ text, className, toast }: { text: string; className: string; toast: boolean }) {
+export function CopyButton({ text, className, toast }: { text: string; className: string; toast: boolean }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;

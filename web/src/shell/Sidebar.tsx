@@ -1,23 +1,25 @@
 import type { Device, ServerLimits } from "../api/types";
 import type { RegisteredMe } from "../device/DeviceGate";
 import { hrefFor } from "../lib/route";
-import { ComputerIcon, FeedIcon, PhoneIcon, SettingsIcon } from "../ui/icons";
+import { ComputerIcon, FeedIcon, PhoneIcon, SettingsIcon, StarIcon } from "../ui/icons";
 import { StorageMeter } from "../ui/StorageMeter";
 
 /** The view the shell is showing (under an open preview, the list beneath it). */
-export type ShellView = "feed" | "settings";
+export type ShellView = "feed" | "pinned" | "settings";
 
-export const VIEW_TITLES: Record<ShellView, string> = { feed: "Feed", settings: "Settings" };
+export const VIEW_TITLES: Record<ShellView, string> = { feed: "Feed", pinned: "Pinned", settings: "Settings" };
 
 interface Props {
   me: RegisteredMe;
   view: ShellView;
   devices: Device[] | null;
   server: ServerLimits;
+  /** Live pinned items, from `/me`. */
+  pinned: number;
 }
 
 /** The desktop sidebar: who this is, the views, the devices, and storage at the bottom. */
-export function Sidebar({ me, view, devices, server }: Props) {
+export function Sidebar({ me, view, devices, server, pinned }: Props) {
   return (
     <aside className="sidebar" aria-label="Drop">
       <div className="sidebar-head">
@@ -31,6 +33,7 @@ export function Sidebar({ me, view, devices, server }: Props) {
           <FeedIcon />
           Feed
         </a>
+        <PinnedRow view={view} count={pinned} />
       </nav>
       <DeviceList me={me} devices={devices} id="sidebar-devices" />
       <div className="sidebar-foot">
@@ -50,6 +53,23 @@ export function Sidebar({ me, view, devices, server }: Props) {
         </section>
       </div>
     </aside>
+  );
+}
+
+/** The row that opens the Pinned view, with the number of pinned items when there are any. */
+export function PinnedRow({ view, count, onClick }: { view: ShellView; count: number; onClick?: () => void }) {
+  return (
+    <a
+      className="nav-row"
+      href={hrefFor({ view: "pinned" })}
+      aria-current={view === "pinned" ? "page" : undefined}
+      aria-label={count > 0 ? `Pinned, ${count} ${count === 1 ? "item" : "items"}` : undefined}
+      onClick={onClick}
+    >
+      <StarIcon filled={false} />
+      Pinned
+      {count > 0 && <span className="nav-count">{count}</span>}
+    </a>
   );
 }
 

@@ -3,6 +3,7 @@ import { api, SignedOutError } from "../api/client";
 import { ApiError, type Device } from "../api/types";
 import type { RegisteredMe } from "../device/DeviceGate";
 import { StorageMeter } from "../ui/StorageMeter";
+import { AddMachine } from "./AddMachine";
 
 interface Props {
   me: RegisteredMe;
@@ -10,12 +11,13 @@ interface Props {
   onRenamed: (device: Device) => void;
 }
 
-/** Settings: the sections whose milestones have landed (This device, Storage). */
+/** Settings: the sections whose milestones have landed (This device, Add a machine, Storage). */
 export function Settings({ me, onRenamed }: Props) {
   return (
     <main className="view settings">
       <div className="settings-inner">
         <DeviceName me={me} onRenamed={onRenamed} />
+        <AddMachine />
         <section className="settings-section" aria-labelledby="settings-storage">
           <h2 id="settings-storage" className="settings-heading">
             Storage
