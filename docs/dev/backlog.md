@@ -45,6 +45,16 @@ Windows desktop. Each milestone adds its own here as it lands.
       and on a desktop.
 - [ ] In Firefox or Safari, scroll down the feed, open Settings, come back: the feed
       should be where it was (checked in Chromium only).
+- [ ] On mf-pc and on thinkpad, look at the properties of a file an agent delivered: Explorer
+      should show the "This file came from another computer" block (the Mark of the Web).
+      Only Windows CI has checked it, with the API, never in Explorer.
+- [ ] Decide whether thinkpad-wsl and lark-dev should be kept awake. WSL stops a while after
+      its last window closes, and its agent with it, so deliveries to it queue until a
+      window is opened (the install checklist's WSL step measures how long). The options:
+      accept the queuing (the default), a `.wslconfig` idle setting, or a hidden long-running
+      `wsl.exe` started at sign-in. Each costs memory on that PC.
+- [ ] Re-upload `skills/drop` to claude.ai, so Claude Code on every machine learns `--to`,
+      the `denied` refusal and the `--replace` rule (`docs/SETUP.md`, step G5).
 
 ## Decisions made during M1 that the owner may want to revisit
 
@@ -54,38 +64,175 @@ Windows desktop. Each milestone adds its own here as it lands.
   says "with a count").
 - In Settings, "Add a machine" shows the install line before the enrol command.
 - A file dropped or pasted in any view is sent, and the app switches to the feed.
-- A revoked device keeps its name, so the name cannot be enrolled again; to be settled with
-  M2's revocation.
+- A revoked device keeps its name, so the name cannot be enrolled again. (Settled in M2: a
+  removed machine's name is free, and enrolling under it brings back the same entry.)
 - `drop get` never overwrites and never sets an executable bit, and on Windows it refuses a
   drive that cannot hold the Mark of the Web (FAT32, exFAT) rather than write files there
   unmarked.
 - Inside WSL, `drop enroll` without `--name` names the machine `<host>-wsl`, because WSL
   shares its Windows host's name and enrolling under a name another machine holds takes
-  that name over. M2 makes the take-over explicit (`drop enroll --replace`).
+  that name over. M2 made the take-over explicit (`drop enroll --replace`).
 - The token file of the file store has the server on its second line, and a token saved
   for a different server than the configuration names is treated as "not enrolled".
 - `drop get` has no deny list in M1: an item named `CLAUDE.md` or `.mcp.json` is written
-  into the chosen folder like any other (never over an existing file). M2 adds the list.
-- Engineering: `tests/test_events.py::test_stream_ends_at_cut_off_despite_a_steady_flow_of_events`
-  is timing-sensitive and should be made deterministic (planned with M2).
+  into the chosen folder like any other (never over an existing file). M2 added the list.
 
-## Known gaps, in the plan for M2
+## Decisions open for the owner after M2
 
-Found by M1's final review and left out of its fix wave on purpose.
+- **Blocked file types for Claude's deliveries.** A delivery the connector (M3) asks for refuses
+  shortcuts, scripts and programs by a deny list of extensions plus a check of the first bytes
+  (`CONNECTOR_BLOCKED_SUFFIXES` in `drop/agent/policy.py`), as the spec says. The alternative is
+  an allow list of inert types, which would also refuse ordinary files Claude is asked to
+  deliver. Types not on the list today: `.website`, `.hlp`, `.gadget`, `.vb`, `.ocx`, `.sys`,
+  `.cab`, `.xbap`, `.mht`/`.mhtml`, `.cer`/`.crt`, macro-enabled Office files (`.docm`,
+  `.xlsm`, `.pptm`, `.xlam`, `.ppam`), `.dylib`, `.deb`/`.rpm`.
+- **`tailscale serve` on lark-server** needs `sudo`, so only the owner can run it: the first
+  item under "For the owner to do".
+- **The Mark of the Web in Explorer:** the check under "For the owner to do".
+- **`--allow-tool-files` and the home folder.** With the flag, `drop get --out ~` can put a
+  top-level `CLAUDE.md` into the home folder, which Claude Code reads for every project below
+  it. Candidate rule: refuse tool names when the target is the home folder, whatever the flag.
+- **A browser on a machine adopts the machine's device** (Settings, "This browser is on"), so
+  items sent from that browser are attributed to the machine, and two browsers on one machine
+  share seen state.
+- **A notification writes nothing and shows nothing yet.** Its receipt reads "Shown on <machine>
+  with a notification" although no pop-up exists before M5; the item is marked "for this
+  device" in a browser set to that machine.
+- **Names shaped like a Windows short name** (`REPORT~1.TXT`) are refused on every agent off
+  Windows (WSL could otherwise reach another folder through one), with the sentence for a
+  protected folder; the owner renames such a file.
+- **Windows `drop agent service stop` ends the agent at once**: a delivery being written is
+  reported `interrupted` and needs Retry. The command's help says it finishes the delivery
+  first, which holds on Linux only.
 
-- Enrolling under a live machine's name replaces that machine without asking; machines
-  can be renamed through the API to names the enrol rules refuse; names are compared
-  with case on the server. (M2: `--replace`, fixed machine names, case-insensitive
-  uniqueness.)
-- Listener T answers an unknown path without the error envelope; no test of the event
-  stream over T.
-- The writer: Windows path length ignores the `:Zone.Identifier` stream; `CONIN$` and
-  `CONOUT$` are not reserved; a failed Mark of the Web shows as `write_failed`; a
-  partial placement is not listed; sub-folders are created before the containment
-  check (unused by `drop get`); a malformed mtime is not `bad_response`.
-- Web app: deleting from the preview leaves the card until the event arrives; no focus
-  move or announcement on a view change; the device list says "Loading…" for ever if
-  its request fails, and every event refetches it without a pause.
+## Deferred from M2
+
+Found by M2's reviews and left for later on purpose. "Final wave" marks those planned for the
+milestone's final fix wave; strike them when it lands.
+
+Agent and safe writer (`drop/agent/`, `drop/common/`):
+
+- Stop: no stop check at the top of a drain or between the start-up steps, so a hung server
+  can hold a stop up to 30 s per request; the signal handler calls `Event.set()` where a plain
+  flag would avoid a tiny deadlock window. (Final wave.)
+- No agent-side cap on an item's total declared size and entry count. (Final wave.)
+- The `claim_lost` sentence says "it will be tried again", although the requeued claim is
+  reported `interrupted`.
+- After a refusal whose `fail` call was lost, the requeued attempt is reported `interrupted`,
+  not the real code (needs a `refused` journal state).
+- A failed log rotation is retried on every record; the agent drains again on its own
+  `claimed` and `delivered` events (two extra requests per delivery).
+- The journal's compaction drops lines with an unknown state, so a downgrade loses records a
+  newer version wrote.
+- `perform` does not check that the delivery is an object (`agent_error` instead of
+  `bad_item`).
+- Windows: an install that ended the old agent but could not write the shortcut, or whose
+  lock did not free within 10 s, leaves no agent running; the second case reads as a refusal.
+- Windows: the Startup shortcut stores the resolved configuration path (a mapped drive
+  appears as a UNC path).
+- `drop doctor` names an unusable root under both `agent_config` and `agent`.
+- The short-name refusal off Windows reads as a protected folder: give it its own sentence in
+  the agent, `drop get` and the web app together. (Final wave.)
+- Refusal reasons are decided per path in manifest order, so a liftable `tool_name` (with the
+  flag hint) can be reported before an unliftable `protected` on a later path.
+- A target that already is a git repository layout accepts an item bringing `config` or
+  `hooks/`; a folder item named `commondir` into a target holding `HEAD` is over-refused.
+- `write_item`'s clean-up removes the `sub` folders it made by their lexical path; check the
+  parent chain before each `rmdir`. Anchoring placement to directory handles (`O_NOFOLLOW`
+  folder descriptors, Windows handles) would close the remaining race, at the cost of
+  changing the `fsops` API.
+- `partial` on a refusal can name a complete top-level file; its wording says "folder" and
+  `drop get` says "partly written".
+- `text_item_file` turns the title `.txt` into a bare dot-file name; fall back to the id.
+- `has_unsafe_chars` allows C1 controls (U+0080 to U+009F) and the marks U+200E, U+200F and
+  U+061C; every text check inherits that.
+- `deny` and `safewrite` import each other; move `WriteRefused` into a module both import.
+- `is_tool_name` does not strip trailing dots and spaces (unreachable through `write_item`).
+- `write_status` needs a `Path` while `read_status` wraps its argument; `DeliveryResult` is
+  frozen but holds lists; two log handlers closed out of order leave the `drop` logger at the
+  wrong level (tests only).
+
+Command line (`drop/cli/`):
+
+- The `name_taken` hint omits `--server URL`, which a machine with no saved server needs.
+  (Final wave.)
+- `drop doctor` could warn when the inbox is the home folder or holds another root.
+  (Final wave candidate.)
+- The skill's rule against sending again names only `drop send` and `drop text`: re-running
+  `drop deliver` after exit 4, 6 or 130 places a second, renamed copy. (Final wave candidate.)
+- The `unknown_root` hint reads `/devices` while handling the refusal; if that read fails, its
+  error (exit 3 or 4) replaces `unknown_root` (exit 5). (Final wave candidate.)
+- `drop agent`: `agent.toml` is read twice; `init` says `created: true` after failing to make a
+  folder; `deny add` does not warn when it makes a root unusable; `default_config`'s `environ`
+  is unused.
+- A bad hand-written `[deny]` entry blocks every `drop agent` command but `init` (edit the file
+  by hand); `deny remove` matches case-sensitively and refuses entries that would not read
+  back unchanged, so some hand-written entries cannot be removed from the command line.
+- A quoted `~someone/x` is stored as `<cwd>/~someone/x`.
+- The `drop agent` commands say "Restart the agent"; under systemd, an entry naming a new
+  variable needs `drop agent service install` (the docs say so).
+- A token path that exists but cannot be read or replaced is found only after the code is
+  used.
+- `drop status` against a server older than 0.3.0 is refused outright; no version-table rows
+  for pre-release strings.
+
+Server (`drop/server/`):
+
+- A delivery can be created for an item past its expiry that the sweep has not reached (it
+  expires at the next sweep).
+- `deliver` is parsed before `device_required` (422 before 428).
+- The enrolment's alias refusal does not name the holder or suggest `--replace`.
+- A new enrolment emits no event, so an older tab's device list can lack a just-enrolled
+  machine and undo another tab's choice of it. (Final wave candidate.)
+- Browser and phone names are not checked against machines' aliases.
+- Presence: the writer's `shutdown(wait=True)` blocks the event loop in the lifespan; a second
+  lifespan drops presence writes (a test-only trap); `record_presence` catches only
+  `sqlite3.Error` and `OSError`.
+- `_AgentStream.__call__` repeats `_EventStream`'s teardown and imports the private
+  `routes_items._open_log`.
+- A kicked `/events` stream can still send the batch it had read (at most 500 events, ids and
+  types only).
+- The `bad_result` message names the 4,096-character limit but not the entry counts or the
+  16 MiB cap; list pages cut renames to 100 with no `renames_truncated` marker.
+- `blobs.py` keeps a private `_fsync_dir`, a second copy of `fsops.fsync_dir`.
+
+Web app (`web/`):
+
+- Notices are fetched twice on load; repeated test helpers and copy logic; deleting from a
+  card drops focus to `<body>`; 101 renames are not tested directly (250 cover the branch).
+- `Shell.test.tsx` waits a real 700 ms to prove nothing happens; the back-forward cache
+  catch-up on `pageshow` is unchecked.
+- End-to-end: about 570 access-log lines per run; the readiness check covers W only; a
+  possible keep-alive race in `e2e/agent.ts`'s `call()`; the presence test waits out the
+  15 s grace.
+
+Tests (`tests/`):
+
+- No test of a damaged token file, then an enrolment whose configuration save fails.
+- `test_a_kept_claim_that_lapsed_is_dropped_quietly` never reaches `_settle_kept`'s
+  `except CliError` branch.
+- No test that a notify delivery with an unknown origin is refused; the origin rows prove
+  nothing was written, not that nothing was fetched.
+- `drop agent roots add` with a short-name folder has no test of its own.
+- The process guard in `tests/agent/test_agent_service.py` checks only the first word of the
+  command; the module docstring does not mention the guard test's real
+  `sys.executable -c pass`.
+- The SIGTERM test's own stop is not recorded, so a later restart's wait could count an old
+  agent's presence after 15 s; the command-level agent test stops the loop through the
+  private `Agent._stop_event`.
+- `tests/test_skill.py`'s `_paragraphs` treats a table as one paragraph.
+- `_send` and the W/T client set-up are repeated in `test_agent_api.py` and
+  `test_revoke.py`.
+- `tests/test_smoke_script.py::test_refused_cookie_that_expired_says_so` failed once in a
+  full run and passed alone (timing).
+- Docstring lines over 100 characters in `drop/agent/service.py` and `drop/cli/dest.py`.
+
+For later milestones' plans:
+
+- M3: connector deliveries to a machine are not forced to `notify` by the server; M3's route
+  must enforce it.
+- M4: the `not_connector_safe` sentence says "Requests from Claude…" and is shown for the
+  phone's Shortcut deliveries too, which get the connector's rules until M4 decides.
 
 ## Small things, no plan yet
 
@@ -108,7 +255,6 @@ Found by M1's final review and left out of its fix wave on purpose.
 
 ## Not started
 
-- M2 Agents and deliveries
 - M3 Claude connector
 - M4 Phone app
 - M5 Windows desktop
