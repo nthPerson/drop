@@ -1,6 +1,8 @@
 """The agent's status file, `<config_dir>/agent/status.json`: what `drop doctor` and `drop agent
 service status` read about the running agent. Written whole each time (atomically), never
-appended. `last_error` is a code, never text from the server; times are ISO-8601 UTC."""
+appended. `last_error` is a code, never text from the server; times are ISO-8601 UTC.
+`problems` holds `Policy.problems`, the agent's own sentences about roots it cannot use: they
+name paths, so they are kept here and never logged."""
 import json
 import re
 from datetime import datetime
@@ -11,7 +13,8 @@ from drop.common.fsops import write_atomically
 from drop.common.timeutil import to_iso
 
 FIELDS = frozenset({"pid", "version", "runs_as", "started_at", "heartbeat_at", "connected",
-                    "connected_since", "last_error", "stopped_at", "previous_unclean_stop"})
+                    "connected_since", "last_error", "stopped_at", "previous_unclean_stop",
+                    "problems"})
 # An error code, as the server's and the CLI's are: never a sentence that could hold its text.
 ERROR_CODE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 

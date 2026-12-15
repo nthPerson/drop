@@ -1,19 +1,41 @@
 """`drop agent init|roots|deny|alias`: the folders this machine accepts deliveries into
-(`agent.toml`, `drop.agent.policy`). Nothing here talks to the server."""
+(`agent.toml`, `drop.agent.policy`); nothing there talks to the server. `drop agent run`: the
+agent itself, which receives deliveries into those folders until it is stopped."""
 
 import argparse
 import os
+import signal
 import sys
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from drop.agent import policy as agent_policy
-from drop.cli.errors import EXIT_AUTH, EXIT_NOT_FOUND, EXIT_REFUSED, EXIT_USAGE, CliError
+from drop.agent.api import AgentApi
+from drop.agent.files import agent_files
+from drop.agent.journal import Journal
+from drop.agent.lock import AgentLock
+from drop.agent.log import open_log
+from drop.agent.model import Claimed, DeliveryResult
+from drop.agent.runner import Agent
+from drop.agent.status import write_status
+from drop.cli.errors import (
+    ENROLL_HINT,
+    EXIT_AUTH,
+    EXIT_NOT_FOUND,
+    EXIT_REFUSED,
+    EXIT_USAGE,
+    CliError,
+)
 from drop.cli.output import Context, Result
 from drop.common.destinations import MACHINE_NAME, is_root_alias
 from drop.common.paths import has_unsafe_chars
+from drop.common.timeutil import now_utc
 
 _RESTART = "Restart the agent for this to take effect."
+RUNS_AS = ("systemd", "startup", "foreground")
 
 
 def register(subparsers: Any) -> None:
@@ -42,6 +64,12 @@ def register(subparsers: Any) -> None:
         p = _leaf(deny_actions, name, text)
         p.add_argument("path", metavar="PATH")
         p.set_defaults(func=func)
+
+    p = _leaf(actions, "run", "receive deliveries into this machine's folders until stopped")
+    p.add_argument("--runs-as", choices=RUNS_AS, default="foreground",
+                   help="what started it: the systemd user unit, the Windows Startup folder, or "
+                        "a person (the default)")
+    p.set_defaults(func=run)
 
     alias = _leaf(actions, "alias", "other names this machine answers to")
     alias_actions = alias.add_subparsers(dest="alias_action", metavar="ACTION", required=True)
@@ -289,3 +317,68 @@ def alias_remove(args: argparse.Namespace, ctx: Context) -> Result:
     _save(ctx, agent_policy.AgentConfig(cfg.roots, cfg.deny, aliases))
     line = f"This machine no longer answers to {args.name}. {_RESTART}"
     return Result({"aliases": aliases}, [line])
+
+
+# --- run -------------------------------------------------------------------------------------
+
+
+def run(args: argparse.Namespace, ctx: Context) -> Result:
+    config_dir = _config_dir(ctx)
+    _, policy = _load(ctx)
+    api = ctx.api()
+    files = agent_files(config_dir)
+    lock = AgentLock(files.lock)
+    if not lock.acquire():
+        raise CliError("already_running", "An agent is already running for this user on this "
+                       "machine.", exit_code=EXIT_REFUSED, hint="See it: drop agent service status")
+    stop = threading.Event()
+    log_handler = open_log(config_dir)
+    try:
+        agent = Agent(AgentApi(api), Journal(files.journal), _perform, policy=policy,
+                      runs_as=args.runs_as, status_path=files.status, sleep=stop.wait)
+        with _stop_on_signals(stop):
+            code = agent.run(stop)
+        try:
+            write_status(files.status, stopped_at=now_utc())
+        except OSError:
+            pass  # the next run reads this one as an unclean stop
+    finally:
+        log_handler.close()
+        lock.release()
+    if code == EXIT_AUTH:
+        raise CliError(agent.stopped_by or "bad_token", "The server no longer accepts this "
+                       "machine's token: it was revoked, or the machine was enrolled again.",
+                       exit_code=EXIT_AUTH, hint=ENROLL_HINT)
+    if agent.stopped_by == "client_too_old":
+        raise api.too_old(None)
+    if agent.stopped_by == "server_too_old":
+        raise CliError("server_too_old", "The Drop server is older than this agent needs (0.3.0 "
+                       "or newer).", exit_code=EXIT_REFUSED, hint="Update the server first.")
+    return Result({"stopped": True}, ["The agent stopped."])
+
+
+def _perform(c: Claimed) -> DeliveryResult | None:
+    """Writing a delivery to disk is not built yet: each one fails as `agent_error`."""
+    raise NotImplementedError
+
+
+@contextmanager
+def _stop_on_signals(stop: threading.Event) -> Iterator[None]:
+    """SIGINT and SIGTERM set `stop`, and the agent stops at its next chance (within the
+    server's 20-second ping); a second signal stops it at once, as Ctrl-C does."""
+    def handler(signum: int, frame: Any) -> None:
+        if stop.is_set():
+            raise KeyboardInterrupt
+        stop.set()
+
+    previous = {}
+    for sig in (signal.SIGINT, signal.SIGTERM):  # both exist on Windows too
+        try:
+            previous[sig] = signal.signal(sig, handler)
+        except ValueError:  # not the main thread (a test): nothing to stop the agent by signal
+            pass
+    try:
+        yield
+    finally:
+        for sig, old in previous.items():
+            signal.signal(sig, signal.SIG_DFL if old is None else old)

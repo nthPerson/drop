@@ -147,11 +147,14 @@ class ApiClient:
         self._checked(self.request("DELETE", path))
 
     @contextmanager
-    def stream(self, path: str) -> Iterator[httpx.Response]:
-        """A streamed GET; the response is checked before the body is read."""
+    def stream(self, path: str, *,
+               timeout: httpx.Timeout | None = None) -> Iterator[httpx.Response]:
+        """A streamed GET; the response is checked before the body is read. `timeout` replaces
+        the client's own for this request (the agent's event stream waits longer for a read)."""
+        extra = {} if timeout is None else {"timeout": timeout}
         try:
-            with self._http.stream("GET", self.base_url + path,
-                                   headers=self._headers(True)) as response:
+            with self._http.stream("GET", self.base_url + path, headers=self._headers(True),
+                                   **extra) as response:
                 if response.status_code >= 400:
                     response.read()
                     self._checked(response)

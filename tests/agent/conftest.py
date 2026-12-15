@@ -59,3 +59,112 @@ def policy_files(agent_environ, agent_home):
     downloads.mkdir()
     save_config(config, {"inbox": "~/Drop", "downloads": "~/Downloads"}, [], [])
     return SimpleNamespace(inbox=inbox, downloads=downloads, config=config)
+
+
+AGENT_URL = "http://127.0.0.1:8761"
+
+
+def _lark_dev_id(conn) -> str:
+    return conn.execute(
+        "SELECT id FROM devices WHERE name = 'lark-dev' AND revoked_at IS NULL").fetchone()["id"]
+
+
+def _build_agent(api, config_dir: Path, policy, inbox: Path):
+    """An `Agent` with a recording `perform` stub and a `sleep` that records instead of waiting
+    (and fails a test whose agent would back off for ever)."""
+    from drop.agent.files import agent_files
+    from drop.agent.journal import Journal
+    from drop.agent.model import DeliveryResult
+    from drop.agent.runner import Agent
+
+    files = agent_files(config_dir)
+
+    def perform(c):
+        agent.performed.append(c)
+        if agent.perform_raises is not None:
+            raise agent.perform_raises
+        entries = c.item.get("entries") or [{"path": "item.txt"}]
+        name = entries[0]["path"].split("/")[0]
+        return DeliveryResult(str(inbox / name), [name], [])
+
+    def sleep(seconds):
+        agent.sleeps.append(seconds)
+        if len(agent.sleeps) > 50:
+            raise AssertionError("the agent kept backing off")
+
+    agent = Agent(api, Journal(files.journal), perform, policy=policy, runs_as="foreground",
+                  status_path=files.status, sleep=sleep)
+    agent.performed, agent.perform_raises, agent.sleeps = [], None, []
+    return agent
+
+
+@pytest.fixture
+def agent(enrolled_cli, tailnet_app, policy_files, tmp_path, agent_environ, monkeypatch):
+    """An `Agent` for `lark-dev` on listener T, in-process, with a recording `perform` stub
+    (`agent.performed`, `agent.perform_raises`) and a recording `sleep` (`agent.sleeps`)."""
+    from drop.agent.api import AgentApi
+    from drop.agent.policy import load_policy
+    from drop.cli.api import ApiClient
+    from drop.cli.config import FileTokenStore
+    from drop.server import events
+
+    monkeypatch.setattr(events, "MAX_STREAM_S", 2.0)  # a stream a failing test leaves open ends
+    config_dir = Path(agent_environ["DROP_CONFIG_DIR"])
+    token = FileTokenStore(config_dir, AGENT_URL).get()
+    policy = load_policy(policy_files.config, environ=agent_environ)
+    with TestClient(tailnet_app, base_url=AGENT_URL) as http:
+        api = AgentApi(ApiClient(AGENT_URL, token, http=http))
+        yield _build_agent(api, config_dir, policy, policy_files.inbox)
+
+
+@pytest.fixture
+def deliver_to_machine(dclient, upload_bytes, conn):
+    """`deliver(name, data, **dest)`: a file item delivered to lark-dev (its inbox unless `dest`
+    says otherwise), posted on W; returns the delivery."""
+    def deliver(name: str, data: bytes, **dest):
+        sha = upload_bytes(dclient, data)
+        target = {"to": _lark_dev_id(conn), "mode": "folder", "root": "inbox", "sub": "", **dest}
+        r = dclient.post("/api/v1/items", json={
+            "kind": "file", "entries": [{"path": name, "sha256": sha, "size": len(data)}],
+            "deliver": target})
+        assert r.status_code == 201, r.text
+        return r.json()["deliveries"][0]
+
+    return deliver
+
+
+@pytest.fixture
+def stop_after_first_drain(agent):
+    """An event set once the agent's first `drain` has returned (or raised)."""
+    import threading
+
+    stop = threading.Event()
+    drain = agent.drain
+
+    def first_drain():
+        try:
+            return drain()
+        finally:
+            stop.set()
+
+    agent.drain = first_drain
+    return stop
+
+
+@pytest.fixture
+def agent_with_dead_transport(policy_files, agent_environ):
+    """An `Agent` whose every request fails to connect (M1's `unreachable`, exit 4)."""
+    import httpx
+
+    from drop.agent.api import AgentApi
+    from drop.agent.policy import load_policy
+    from drop.cli.api import ApiClient
+
+    def refuse(request):
+        raise httpx.ConnectError("connection refused", request=request)
+
+    policy = load_policy(policy_files.config, environ=agent_environ)
+    with httpx.Client(transport=httpx.MockTransport(refuse)) as http:
+        api = AgentApi(ApiClient(AGENT_URL, "token", http=http))
+        yield _build_agent(api, Path(agent_environ["DROP_CONFIG_DIR"]), policy,
+                           policy_files.inbox)
