@@ -72,6 +72,8 @@ def register(subparsers: Any) -> None:
                         "a person (the default)")
     p.add_argument("--token-store", choices=("file",),
                    help="read the token from the file store, as DROP_TOKEN_STORE=file does")
+    p.add_argument("--config-dir", metavar="DIR",
+                   help="use this configuration folder, as DROP_CONFIG_DIR=DIR does")
     p.set_defaults(func=run)
 
     alias = _leaf(actions, "alias", "other names this machine answers to")
@@ -363,8 +365,11 @@ def service_command(args: argparse.Namespace, ctx: Context) -> Result:
 
 
 def run(args: argparse.Namespace, ctx: Context) -> Result:
-    if args.token_store == "file":  # a Startup shortcut cannot set the variable itself
+    # A Startup shortcut cannot set these variables itself.
+    if args.token_store == "file":
         ctx.environ = {**ctx.environ, "DROP_TOKEN_STORE": "file"}
+    if args.config_dir:
+        ctx.environ = {**ctx.environ, "DROP_CONFIG_DIR": args.config_dir}
     config_dir = _config_dir(ctx)
     _, policy = _load(ctx)
     api = ctx.api()

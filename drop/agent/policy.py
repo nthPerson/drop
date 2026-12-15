@@ -241,6 +241,13 @@ def expand_text(configured: str, *, home: Path, environ: Mapping[str, str], plat
     return _VARIABLE.sub(value, text)
 
 
+def named_variables(configured: str, platform: str) -> list[str]:
+    """The variables `expand_text` reads to expand `configured` on `platform`."""
+    windows = platform == "win32"
+    return [next(g for g in m.groups() if g is not None) for m in _VARIABLE.finditer(configured)
+            if windows or m.group(3) is None]
+
+
 def reads_as_written(stored: str, *, home: Path, environ: Mapping[str, str]) -> bool:
     """Whether `stored` comes back unchanged when the file is read, under Linux's rules and
     Windows' alike: no `~` at its start and nothing `$VAR`, `${VAR}` or `%VAR%` would replace."""

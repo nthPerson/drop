@@ -29,6 +29,7 @@ from drop.common.timeutil import now_utc
 
 REAL_RUN = subprocess.run
 PYTHON = Path("/home/o/.local/share/uv/tools/nth-drop/bin/python")
+SYSTEM32 = r"C:\Windows\System32"
 
 
 def ok(stdout: str = "") -> subprocess.CompletedProcess:
@@ -46,7 +47,7 @@ def no_real_processes(monkeypatch):
 
 def test_systemd_unit_text():
     unit = systemd_unit(Path("/home/o/.local/share/uv/tools/nth-drop/bin/python"), {})
-    assert ("ExecStart=/home/o/.local/share/uv/tools/nth-drop/bin/python -m drop.cli agent run "
+    assert ("ExecStart=/home/o/.local/share/uv/tools/nth-drop/bin/python -P -m drop.cli agent run "
             "--runs-as systemd") in unit
     assert "RestartPreventExitStatus=3 5" in unit and "WantedBy=default.target" in unit
     assert "Environment=DROP_CONFIG_DIR" not in unit
@@ -89,20 +90,23 @@ def _status_at(path, **fields):
                           "heartbeat_at": now_utc(), **fields})
 
 
-def _startup(tmp_path, *, environ=None, run=None, popen=None, kill=None):
+def _startup(tmp_path, *, environ=None, run=None, popen=None, kill=None, config_dir=None):
     environ = {"DROP_STARTUP_DIR": str(tmp_path / "Startup"), "USERPROFILE": str(tmp_path),
                **(environ or {})}
     return StartupService(run=run or (lambda argv, **kw: ok()),
                           popen=popen or (lambda argv, **kw: None),
                           kill=kill or (lambda pid, sig: None), environ=environ,
-                          config_dir=tmp_path / "cfg", lock_wait_s=0.5)
+                          config_dir=config_dir or tmp_path / "cfg", lock_wait_s=0.5,
+                          system_dir=SYSTEM32)
 
 
 def test_the_shortcut_carries_the_file_token_store(tmp_path):
+    config = str((tmp_path / "cfg").resolve())
     with_file = _startup(tmp_path, environ={"DROP_TOKEN_STORE": "file"})
-    assert with_file.args == "-m drop.cli agent run --runs-as startup --token-store file"
+    assert with_file.args == (f"-P -m drop.cli agent run --runs-as startup --config-dir {config} "
+                              "--token-store file")
     without = _startup(tmp_path)
-    assert without.args == "-m drop.cli agent run --runs-as startup"
+    assert without.args == f"-P -m drop.cli agent run --runs-as startup --config-dir {config}"
     assert not _startup(tmp_path, environ={"DROP_TOKEN_STORE": "keyring"}).args.endswith(
         "--token-store file")
 
@@ -114,10 +118,12 @@ def test_startup_install_creates_the_shortcut(tmp_path, monkeypatch):
     started = []
     svc = StartupService(run=REAL_RUN, popen=lambda argv, **kw: started.append((argv, kw)),
                          environ=dict(os.environ), config_dir=tmp_path / "cfg")
+    assert PureWindowsPath(svc.powershell).is_absolute()
     report = svc.install()
     assert (tmp_path / "Drop agent.lnk").exists()
-    assert len(started) == 1 and started[0][0][1:] == ["-m", "drop.cli", "agent", "run",
-                                                       "--runs-as", "startup"]
+    assert len(started) == 1 and started[0][0][1:] == [
+        "-P", "-m", "drop.cli", "agent", "run", "--runs-as", "startup",
+        "--config-dir", str((tmp_path / "cfg").resolve())]
     assert report["service"] == "startup" and report["enabled"] is True
 
 
@@ -126,17 +132,17 @@ def test_startup_install_creates_the_shortcut(tmp_path, monkeypatch):
 
 def test_the_unit_carries_the_config_dir_and_token_store_quoted():
     unit = systemd_unit(PYTHON, {"DROP_CONFIG_DIR": "/home/o/my cfg/100%",
-                                 "DROP_TOKEN_STORE": "file", "HOME": "/home/o"})
+                                 "DROP_TOKEN_STORE": "file", "PATH": "/usr/bin"})
     assert 'Environment="DROP_CONFIG_DIR=/home/o/my cfg/100%%"' in unit
     assert "Environment=DROP_TOKEN_STORE=file" in unit
-    assert "HOME" not in unit
+    assert "PATH" not in unit
     service_part = unit.split("[Service]")[1].split("[Install]")[0]
     assert "DROP_CONFIG_DIR" in service_part and "Environment=PYTHONUNBUFFERED=1" in service_part
 
 
 def test_the_unit_quotes_an_interpreter_path_with_a_space():
     unit = systemd_unit(Path("/home/o/py env/bin/python"), {})
-    assert 'ExecStart="/home/o/py env/bin/python" -m drop.cli agent run --runs-as systemd' in unit
+    assert 'ExecStart="/home/o/py env/bin/python" -P -m drop.cli agent run --runs-as systemd' in unit
 
 
 @pytest.mark.parametrize("value", ["/home/o/a\nExecStartPre=/bin/evil", "/home/o/\x1b[2J"])
@@ -203,13 +209,12 @@ def test_startup_install_writes_the_shortcut_then_starts_the_agent_detached(tmp_
                    run=lambda argv, **kw: ran.append(argv) or ok(),
                    popen=lambda argv, **kw: started.append((argv, kw)))
     report = svc.install()
-    assert len(ran) == 1 and ran[0][:4] == ["powershell.exe", "-NoProfile", "-NonInteractive",
-                                            "-Command"]
+    assert len(ran) == 1 and ran[0][1:4] == ["-NoProfile", "-NonInteractive", "-Command"]
     assert "Drop agent.lnk" in ran[0][4] and "pythonw.exe" in ran[0][4]
     argv, kw = started[0]
     assert Path(argv[0]).name == "pythonw.exe"
-    assert argv[1:] == ["-m", "drop.cli", "agent", "run", "--runs-as", "startup",
-                        "--token-store", "file"]
+    assert argv[1:] == ["-P", "-m", "drop.cli", "agent", "run", "--runs-as", "startup",
+                        "--config-dir", str((tmp_path / "cfg").resolve()), "--token-store", "file"]
     assert kw["creationflags"] == 0x00000008 | 0x00000200 | 0x08000000
     assert kw["cwd"] == str(tmp_path)
     assert report == {"service": "startup", "active": True, "enabled": True,
@@ -336,7 +341,7 @@ def test_service_install_and_status_through_the_cli(agent_cli, enrolled_cli, pol
     config_dir = os.path.abspath(agent_environ["DROP_CONFIG_DIR"])
     assert f"Environment=DROP_CONFIG_DIR={config_dir}" in unit
     assert "Environment=DROP_TOKEN_STORE=file" in unit
-    assert f"ExecStart={Path(sys.executable).as_posix()} -m drop.cli agent run" in unit
+    assert f"ExecStart={Path(sys.executable).as_posix()} -P -m drop.cli agent run" in unit
     s = agent_cli("agent", "service", "status", "--json")
     assert (s.code, s.out["active"], s.out["enabled"]) == (0, True, True)
     human = agent_cli("agent", "service", "status")
@@ -457,3 +462,125 @@ def test_wsl_boot_reads_btime(tmp_path):
     assert _wsl_boot(stat).timestamp() == 1765800000
     stat.write_text("cpu  1 2 3\n")
     assert _wsl_boot(stat) is None and _wsl_boot(tmp_path / "missing") is None
+
+
+
+# --- fix round 1 (security): -P, absolute system programs, the policy's variables, --config-dir
+
+
+def test_every_start_runs_python_with_safe_path(tmp_path):
+    """S1: `-P` keeps the working folder (home, where deliveries land) off `sys.path`."""
+    assert f"ExecStart={PYTHON.as_posix()} -P -m drop.cli agent run --runs-as systemd" in \
+        systemd_unit(PYTHON, {})
+    started = []
+    svc = _startup(tmp_path, popen=lambda argv, **kw: started.append(argv))
+    assert svc.args.startswith("-P -m drop.cli agent run ")
+    svc.install()
+    assert started[0][1:4] == ["-P", "-m", "drop.cli"]
+    script = []
+    _startup(tmp_path, run=lambda argv, **kw: script.append(argv[-1]) or ok()).install()
+    assert "$s.Arguments = '-P -m drop.cli agent run" in script[0]
+
+
+def test_powershell_is_called_by_absolute_path_from_the_system_folder(tmp_path):
+    """S2: never a bare `powershell.exe` found through the working folder or PATH."""
+    ran = []
+    _startup(tmp_path, run=lambda argv, **kw: ran.append((argv, kw)) or ok()).install()
+    argv, kw = ran[0]
+    assert argv[0] == r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+    assert kw["cwd"] == SYSTEM32
+    assert all(PureWindowsPath(a[0]).is_absolute() for a, _ in ran)
+
+
+def test_the_system_folder_falls_back_to_systemroot_and_is_never_guessed(tmp_path):
+    if sys.platform == "win32":
+        pytest.skip("Windows asks GetSystemDirectoryW first")
+    svc = StartupService(environ={"SystemRoot": r"D:\Win"}, config_dir=tmp_path)
+    assert svc.powershell == r"D:\Win\System32\WindowsPowerShell\v1.0\powershell.exe"
+    assert StartupService(environ={"SYSTEMROOT": r"D:\Win"}, config_dir=tmp_path).powershell \
+        .startswith("D:\\Win\\System32\\")
+    with pytest.raises(CliError) as e:
+        assert not StartupService(environ={}, config_dir=tmp_path).powershell
+    assert e.value.exit_code == 5
+    with pytest.raises(CliError):
+        assert not StartupService(environ={"SystemRoot": "Windows"}, config_dir=tmp_path).powershell
+
+
+def test_the_unit_carries_the_variables_the_policy_reads_and_nothing_else(tmp_path):
+    """S3: the agent under systemd builds the same deny list and roots as a terminal does."""
+    from drop.agent.policy import save_config
+    from drop.common import deny
+
+    config = tmp_path / "cfg"
+    save_config(config, {"inbox": "$MYROOT/Drop", "other": "${UNSET_ONE}/x", "win": "%WINVAR%/y"},
+                ["$MYDENY/secret"], [])
+    environ = {"HOME": "/home/o", "XDG_CONFIG_HOME": "/home/o/.cfg", "XDG_DATA_HOME": "/d",
+               "ZDOTDIR": "/home/o/zsh", "DROP_CONFIG_DIR": str(config),
+               "DROP_TOKEN_STORE": "file", "MYROOT": "/srv/root", "MYDENY": "/srv/deny",
+               "WINVAR": "/w", "PATH": "/usr/bin", "DROP_TOKEN": "drop_secret", "LANG": "C"}
+    svc = SystemdUserService(run=lambda argv, **kw: ok(), unit_dir=tmp_path / "units",
+                             environ=environ, config_dir=config)
+    svc.install()
+    unit = (tmp_path / "units" / "drop-agent.service").read_text()
+    carried = {line.split("=", 2)[1].lstrip('"') for line in unit.splitlines()
+               if line.startswith("Environment=") and "PYTHONUNBUFFERED" not in line}
+    assert carried == {"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "ZDOTDIR", "DROP_CONFIG_DIR",
+                       "DROP_TOKEN_STORE", "MYROOT", "MYDENY"}
+    assert {name for name, _ in deny.POSIX_VARIABLES} <= set(service.unit_variables(None))
+    assert "drop_secret" not in unit and "/usr/bin" not in unit
+
+
+def test_the_unit_variables_survive_a_damaged_agent_toml(tmp_path):
+    (tmp_path / "agent.toml").write_text("not toml [")
+    assert "DROP_CONFIG_DIR" in service.unit_variables(tmp_path)
+
+
+def test_the_shortcut_passes_the_config_folder_quoted_for_the_command_line(tmp_path):
+    """S4: a shortcut cannot set DROP_CONFIG_DIR, so it names the folder itself."""
+    spaced = tmp_path / "my cfg"
+    started = []
+    svc = _startup(tmp_path, config_dir=spaced, popen=lambda argv, **kw: started.append(argv))
+    assert f'--config-dir "{spaced.resolve()}"' in svc.args
+    svc.install()
+    assert started[0][started[0].index("--config-dir") + 1] == str(spaced.resolve())
+    quoted = _startup(tmp_path, config_dir=tmp_path / 'a"b c')
+    assert '--config-dir "' + str((tmp_path / 'a"b c').resolve()).replace('"', '\\"') + '"' \
+        in quoted.args
+
+
+def test_the_cli_gives_the_service_the_config_folder_in_effect(agent_cli, agent_environ,
+                                                               monkeypatch):
+    from drop.cli.config import config_dir as default_config_dir
+
+    seen = []
+
+    def fake_service_for(platform=sys.platform, *, environ, config_dir):
+        seen.append(config_dir)
+        raise CliError("stop_here", "stop", exit_code=5)
+
+    monkeypatch.setattr(service, "service_for", fake_service_for)
+    agent_cli("agent", "service", "status", "--json")
+    del agent_environ["DROP_CONFIG_DIR"]
+    agent_cli("agent", "service", "status", "--json")
+    expected = Path(os.path.abspath(default_config_dir(agent_environ)))
+    assert seen[1] == expected and seen[1].is_absolute() and seen[0] != seen[1]
+
+
+def test_agent_run_config_dir_reads_that_folder(agent_cli, enrolled_cli, policy_files,
+                                                agent_environ, conn, tmp_path):
+    from drop.agent.status import read_status
+    from drop.server import db
+
+    with db.tx(conn):
+        conn.execute("UPDATE devices SET revoked_at = '2026-12-15T00:00:00Z' "
+                     "WHERE name = 'lark-dev'")
+    real = agent_environ["DROP_CONFIG_DIR"]
+    agent_environ["DROP_CONFIG_DIR"] = str(tmp_path / "empty")
+    r = agent_cli("agent", "run", "--json")
+    assert (r.code, r.out["error"]["code"]) == (3, "agent_not_configured")
+    r = agent_cli("agent", "run", "--config-dir", real, "--json")
+    # It read agent.toml, config.json and the token from `real`, reached the server, and was
+    # told the token is revoked; its status file is in `real` too.
+    assert (r.code, r.out["error"]["code"]) == (3, "bad_token")
+    assert read_status(agent_files(Path(real)).status)["last_error"] == "bad_token"
+    assert not (tmp_path / "empty" / "agent").exists()
