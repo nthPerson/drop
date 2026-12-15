@@ -128,6 +128,11 @@ class ApiClient:
     def post_json(self, path: str, body: object) -> dict[str, Any]:
         return self._json(self.request("POST", path, json=body))
 
+    def post_any(self, path: str, body: object) -> object:
+        """The checked answer's JSON whatever its type (None when it has none), for callers
+        that must treat a malformed 2xx answer themselves."""
+        return response_json(self._checked(self.request("POST", path, json=body)))
+
     def put_json(self, path: str, body: object) -> dict[str, Any]:
         return self._json(self.request("PUT", path, json=body))
 
