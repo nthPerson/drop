@@ -78,9 +78,15 @@ interface Props {
    * `item.created` event arrives; the event's copy then replaces it by id.
    */
   sent?: Item | null;
+  /** This browser's device: its cards are tinted as sent. */
+  thisDeviceId: string;
+  /** The desktop layout (900 px and wider). */
+  wide: boolean;
+  /** Opens an item's preview. */
+  onOpen: (id: string) => void;
 }
 
-export function Feed({ onActivity, sent }: Props) {
+export function Feed({ onActivity, sent, thisDeviceId, wide, onOpen }: Props) {
   const [state, setState] = useState<FeedState>({ items: [], nextBefore: null, loaded: false });
   const [loadError, setLoadError] = useState<string | null>(null);
   const [olderStatus, setOlderStatus] = useState<"idle" | "loading" | "error">("idle");
@@ -260,7 +266,14 @@ export function Feed({ onActivity, sent }: Props) {
                   <span>{dayLabel(item.created_at, now)}</span>
                 </div>
               )}
-              <ItemCard item={item} onChanged={onChanged} onRemoved={onRemoved} />
+              <ItemCard
+                item={item}
+                thisDeviceId={thisDeviceId}
+                wide={wide}
+                onChanged={onChanged}
+                onRemoved={onRemoved}
+                onOpen={onOpen}
+              />
             </Fragment>
           );
         })}

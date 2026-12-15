@@ -133,10 +133,12 @@ h2 {
   background: var(--primary);
   color: var(--on-primary);
   font-weight: 600;
+  text-decoration: none;
   cursor: pointer;
 }
 
-.primary-btn:hover:enabled {
+.primary-btn:hover:enabled,
+a.primary-btn:hover {
   background: var(--primary-hover);
 }
 
@@ -321,6 +323,7 @@ a.text-btn:hover,
 }
 
 .composer-slot {
+  position: relative;
   grid-area: composer;
   padding-bottom: env(safe-area-inset-bottom);
   border-top: 1px solid var(--border);
@@ -630,16 +633,73 @@ a.text-btn:hover,
   background: var(--border);
 }
 
-/* ---- Cards ---- */
+/* ---- Cards (UI §5.2) ---- */
 
+/* Every card has a 1 px border edge; one sent from this device is tinted sent, any other received. */
 .card {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 14px;
+  padding: 10px 14px 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--received);
+}
+
+.card-sent {
+  background: var(--sent);
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.card-from {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.card-sender {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-head .pin {
+  margin-right: -8px;
+}
+
+/* "expires in N d" in muted words; in the last three days text-coloured and semibold behind a
+   small connecting-coloured clock. */
+.expiry {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.expiry-soon {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.expiry .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--connecting);
 }
 
 .card-body {
@@ -649,65 +709,50 @@ a.text-btn:hover,
   min-width: 0;
 }
 
-.card-text,
-.card-link {
+.card-text {
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.card-link {
-  font-weight: 500;
-}
-
-.copy {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.copy-status {
-  color: var(--muted);
-  font-size: 13px;
-}
-
 .file-row {
   display: flex;
   flex-direction: row;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 10px 12px;
+  gap: 12px;
 }
 
-.card-bundle {
-  gap: 4px;
-}
-
-.thumb {
-  display: block;
-  flex-basis: 100%;
-  max-width: 100%;
-  max-height: 320px;
-  border-radius: 10px;
+/* The 40 px canvas tile holding a primary icon (link, file, folder). */
+.tile {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--control-radius);
   background: var(--canvas);
-  object-fit: contain;
-}
-
-.file-icon {
-  font-size: 28px;
-  line-height: 1;
+  color: var(--primary);
 }
 
 .file-info {
   display: flex;
   flex: 1;
   flex-direction: column;
+  align-items: flex-start;
   min-width: 0;
 }
 
 .file-name {
+  max-width: 100%;
+  color: var(--text);
   font-weight: 600;
   overflow-wrap: anywhere;
+}
+
+.card-link {
+  color: var(--primary);
+  font-weight: 500;
 }
 
 .file-size {
@@ -715,10 +760,58 @@ a.text-btn:hover,
   font-size: 14px;
 }
 
-.bundle-tree > summary {
-  color: var(--muted);
-  font-size: 14px;
+/* The name opens the preview. A long name is cut in its stem; the extension stays. */
+.name-btn {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-height);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
   cursor: pointer;
+}
+
+.name-btn:hover {
+  text-decoration: underline;
+}
+
+.name-stem {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.name-ext {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* A picture: its thumbnail across the card on the phone, 132 x 96 beside the name on desktop. */
+.card-image {
+  gap: 4px;
+}
+
+.thumb-btn {
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: var(--canvas);
+  cursor: pointer;
+}
+
+.thumb {
+  display: block;
+  width: 100%;
+  max-height: 320px;
+  border-radius: 10px;
+  object-fit: contain;
+}
+
+.card-files {
+  padding: 0 0 4px;
 }
 
 .tree {
@@ -727,6 +820,11 @@ a.text-btn:hover,
   list-style: none;
   font-family: var(--mono);
   font-size: 13px;
+}
+
+.card-files > .tree,
+.preview-body > .tree {
+  padding-left: 0;
 }
 
 .tree li {
@@ -749,34 +847,230 @@ a.text-btn:hover,
   cursor: pointer;
 }
 
-.card-meta {
+/* Actions: secondary buttons in a row; Delete (desktop) or the expiry (phone) at the far end. */
+.action-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px 12px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
-  color: var(--muted);
-  font-size: 13px;
+  gap: 4px 6px;
+  margin-left: -10px;
 }
 
-.card-actions {
-  display: flex;
+.action-end,
+.action-row > .expiry {
+  margin-left: auto;
+}
+
+.action-row > .expiry {
+  padding-right: 2px;
+}
+
+.preview-body .action-row {
+  margin-left: 0;
+}
+
+/* Delete: a failed-coloured icon beside text-coloured words. */
+.text-btn.danger .icon {
+  width: 18px;
+  height: 18px;
+  color: var(--failed);
+}
+
+.copy-status {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-}
-
-.badge {
+  gap: 4px;
   color: var(--muted);
   font-size: 13px;
+}
+
+.copy-status .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--completed);
+}
+
+/* "Delete this item for every device?" with Cancel and Delete, in place of the actions. */
+.confirm-row {
+  margin-left: 0;
+}
+
+.confirm-question {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.confirm-buttons {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+/* ---- Toast: short feedback above the composer (phone) ---- */
+
+.toast {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 50%;
+  z-index: 5;
+  padding: 8px 16px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.16);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 6px);
+  transition: opacity 150ms ease-out, transform 150ms ease-out;
+}
+
+.toast-shown {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* ---- Item preview: a 480 px panel over a dimmed page on desktop, the whole screen on a phone ---- */
+
+.preview-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.preview {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--surface);
+}
+
+.preview-wide {
+  width: 480px;
+  max-width: 100%;
+  border-left: 1px solid var(--border);
+  box-shadow: -8px 0 32px rgb(0 0 0 / 0.18);
+  animation: panel-in 160ms ease-out;
+}
+
+@keyframes panel-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+}
+
+.preview-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 56px;
+  padding: 6px 8px 6px 16px;
+  padding-top: max(6px, env(safe-area-inset-top));
+  border-bottom: 1px solid var(--border);
+}
+
+.preview:not(.preview-wide) .preview-head {
+  padding-left: 6px;
+}
+
+.preview-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 18px;
+  font-weight: 700;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* The last three days: the words turn text-coloured and semibold. */
-.badge-urgent {
-  color: var(--text);
-  font-weight: 600;
+.preview-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 20px;
+  min-height: 0;
+  padding: 16px 16px max(24px, env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.preview-body > p {
+  margin: 0;
+}
+
+.preview-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.preview-link {
+  font-weight: 500;
+}
+
+.preview-media {
+  display: block;
+  width: 100%;
+  border-radius: 10px;
+  background: var(--canvas);
+}
+
+audio.preview-media {
+  background: transparent;
+}
+
+.preview-other {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.preview-other p {
+  margin: 0;
+}
+
+.preview-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.preview-section .section-label {
+  padding: 0;
+}
+
+.preview-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 0;
+  font-size: 14px;
+}
+
+.details dt {
+  color: var(--muted);
+}
+
+.details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 /* ---- Composer ---- */
@@ -977,6 +1271,22 @@ a.text-btn:hover,
 /* ---- Wide screens ---- */
 
 @media (min-width: 900px) {
+  .card-image {
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .thumb-btn {
+    flex: none;
+  }
+
+  .thumb {
+    width: 132px;
+    height: 96px;
+    object-fit: cover;
+  }
+
   .feed-inner {
     padding: 16px 24px 20px;
   }
@@ -1023,7 +1333,9 @@ a.text-btn:hover,
     outline-offset: -2px;
   }
 
-  .bottom-sheet {
+  .bottom-sheet,
+  .preview,
+  .toast {
     border: 1px solid CanvasText;
   }
 

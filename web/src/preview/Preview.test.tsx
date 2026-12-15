@@ -1,0 +1,164 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { controls } from "../test/controls";
+import type { Entry, Item } from "../api/types";
+import { Preview } from "./Preview";
+
+const ID = "01JFAKEITEM0000000000000000";
+const me = "01JF0000000000000000000ME0";
+
+function item(over: Partial<Item>): Item {
+  return {
+    id: ID,
+    kind: "file",
+    title: "",
+    text: null,
+    sender: { id: me, name: "mf-pc", kind: "browser" },
+    target_device: null,
+    origin: "web",
+    total_bytes: 0,
+    file_count: 0,
+    created_at: "2026-12-14T10:42:00Z",
+    expires_at: new Date(Date.now() + 30 * 86_400_000 + 3_600_000).toISOString(),
+    pinned: false,
+    entries: [],
+    deliveries: [],
+    ...over,
+  };
+}
+const file = (name: string, mime: string, size = 2048): Item =>
+  item({ kind: "file", total_bytes: size, file_count: 1, entries: [{ idx: 0, path: name, type: "file", size, mime, has_thumb: false }] });
+
+let fetchMock: ReturnType<typeof vi.fn>;
+function serve(body: Item | null) {
+  fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === `/api/v1/items/${ID}` && (init?.method ?? "GET") === "GET") {
+      return body
+        ? new Response(JSON.stringify(body), { status: 200 })
+        : new Response(JSON.stringify({ error: { code: "not_found", message: "Not found." } }), { status: 404 });
+    }
+    if (url === `/api/v1/items/${ID}` && init?.method === "DELETE") return new Response(null, { status: 204 });
+    return new Response(null, { status: 404 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+}
+
+const open = (over: Partial<Parameters<typeof Preview>[0]> = {}) =>
+  render(<Preview id={ID} thisDeviceId={me} wide onClose={vi.fn()} onRemoved={vi.fn()} {...over} />);
+
+afterEach(() => vi.unstubAllGlobals());
+
+test.each([
+  ["image/png", "img"], ["video/mp4", "video"], ["audio/mpeg", "audio"],
+])("%s is shown in place as <%s>", async (mime, tag) => {
+  serve(file("media.bin", mime));
+  open();
+  const dialog = await screen.findByRole("dialog", { name: "media.bin" });
+  const el = await within(dialog).findByTestId("preview-media");
+  expect(el.tagName.toLowerCase()).toBe(tag);
+  expect(el.getAttribute("src")).toBe(`/api/v1/items/${ID}/files/0`);
+  if (tag !== "img") expect(el).toHaveAttribute("controls");
+  expect(fetchMock).toHaveBeenCalledWith(`/api/v1/items/${ID}`, expect.anything());
+});
+
+test("a PDF is download-only", async () => {
+  serve(file("report.pdf", "application/pdf"));
+  open();
+  expect(await screen.findByText("Pictures, audio and video are shown here. Other types are download-only.")).toBeVisible();
+  expect(screen.queryByTestId("preview-media")).toBeNull();
+  // The first action is the main one.
+  const actions = controls(screen.getByTestId("preview-actions"));
+  expect(actions.map((a) => a.textContent)).toEqual(["Download", "Delete"]);
+  expect(actions[0]).toHaveClass("primary-btn");
+  expect(actions[0]).toHaveAttribute("href", `/api/v1/items/${ID}/files/0?download=1`);
+});
+
+test("text and links are shown in full with their actions", async () => {
+  serve(item({ kind: "text", text: "line one\nline two" }));
+  const { unmount } = open();
+  expect(await screen.findByText(/line one\s+line two/)).toBeVisible();
+  let actions = controls(screen.getByTestId("preview-actions"));
+  expect(actions.map((a) => a.textContent)).toEqual(["Copy", "Delete"]);
+  unmount();
+
+  serve(item({ kind: "link", text: "https://example.com/x" }));
+  open();
+  expect(await screen.findByRole("link", { name: "https://example.com/x" })).toHaveAttribute("href", "https://example.com/x");
+  actions = controls(screen.getByTestId("preview-actions"));
+  expect(actions.map((a) => a.textContent)).toEqual(["Copy", "Open link", "Delete"]);
+});
+
+test("a folder of 60 files lists all 60 with sizes", async () => {
+  const entries: Entry[] = Array.from({ length: 60 }, (_, i) => ({
+    idx: i,
+    path: `big/f${String(i).padStart(2, "0")}.txt`,
+    type: "file",
+    size: 1024 * (i + 1),
+    mime: "text/plain",
+    has_thumb: false,
+  }));
+  serve(item({ kind: "dir", title: "big", file_count: 60, total_bytes: 1024 * 1830, entries }));
+  open();
+  const files = await screen.findAllByRole("link", { name: /^f\d\d\.txt$/ });
+  expect(files).toHaveLength(60);
+  expect(screen.getByText("60 KB")).toBeVisible();
+  expect(screen.getByText("1 KB")).toBeVisible();
+  const actions = controls(screen.getByTestId("preview-actions"));
+  expect(actions.map((a) => a.textContent)).toEqual(["Download .zip", "Delete"]);
+});
+
+test("details and deliveries", async () => {
+  serve(file("report.pdf", "application/pdf", 4096));
+  open();
+  expect(await screen.findByText("In the feed for every device. Not sent to a folder.")).toBeVisible();
+  const details = screen.getByRole("region", { name: "Details" });
+  expect(within(details).getByText("report.pdf")).toBeVisible();
+  expect(within(details).getByText("PDF · 4 KB")).toBeVisible();
+  expect(within(details).getByText("expires in 30 d")).toBeVisible();
+});
+
+test("a missing item says so", async () => {
+  serve(null);
+  open();
+  expect(await screen.findByText("This item is no longer in the feed.")).toBeVisible();
+});
+
+test("Escape closes", async () => {
+  serve(file("report.pdf", "application/pdf"));
+  const onClose = vi.fn();
+  open({ onClose });
+  await screen.findByRole("dialog", { name: "report.pdf" });
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("desktop has a Close button over a dimmed page; the phone a back arrow", async () => {
+  serve(file("report.pdf", "application/pdf"));
+  const onClose = vi.fn();
+  const { unmount } = open({ onClose });
+  fireEvent.click(await screen.findByRole("button", { name: "Close" }));
+  expect(screen.getByTestId("preview-backdrop")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+  unmount();
+
+  open({ onClose, wide: false });
+  fireEvent.click(await screen.findByRole("button", { name: "Back" }));
+  expect(screen.queryByTestId("preview-backdrop")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+  expect(await screen.findByText("Save")).toBeVisible();
+  expect(onClose).toHaveBeenCalledTimes(2);
+});
+
+test("Delete in the preview asks in place, then removes the item", async () => {
+  serve(file("report.pdf", "application/pdf"));
+  const onRemoved = vi.fn();
+  const confirm = vi.spyOn(window, "confirm");
+  open({ onRemoved });
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+  expect(screen.getByText("Delete this item for every device?")).toBeVisible();
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+  });
+  expect(fetchMock).toHaveBeenCalledWith(`/api/v1/items/${ID}`, expect.objectContaining({ method: "DELETE" }));
+  expect(onRemoved).toHaveBeenCalledWith(ID);
+  expect(confirm).not.toHaveBeenCalled();
+});

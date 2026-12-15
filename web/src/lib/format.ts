@@ -53,3 +53,30 @@ export function timeLabel(iso: string): string {
 export function dayKey(iso: string): number {
   return localDayStart(new Date(iso));
 }
+
+/** The longest ending after the last dot that still counts as an extension. */
+const MAX_EXT_CHARS = 10;
+
+/**
+ * `[stem, extension]`, so a name cut short can keep its extension visible: `report.final.pdf` is
+ * `["report.final", ".pdf"]`. A leading dot (`.bashrc`) or a long ending is not an extension.
+ */
+export function splitName(name: string): [string, string] {
+  const dot = name.lastIndexOf(".");
+  const ext = name.length - dot - 1;
+  if (dot <= 0 || ext < 1 || ext > MAX_EXT_CHARS) return [name, ""];
+  return [name.slice(0, dot), name.slice(dot)];
+}
+
+/** A file's type in words, from its media type or else its extension: `PDF`, `Image`, `ZIP file`. */
+export function typeLabel(mime: string | null, name: string): string {
+  if (mime === "application/pdf") return "PDF";
+  if (mime === "application/zip") return "Zip archive";
+  const top = mime?.split("/")[0];
+  if (top === "image") return "Image";
+  if (top === "audio") return "Audio";
+  if (top === "video") return "Video";
+  if (top === "text") return "Text file";
+  const ext = splitName(name)[1].slice(1);
+  return ext ? `${ext.toUpperCase()} file` : "File";
+}

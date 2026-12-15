@@ -6,10 +6,12 @@ import { Composer } from "./feed/Composer";
 import { Feed } from "./feed/Feed";
 import { useRoute } from "./lib/route";
 import { useWide } from "./lib/useWide";
+import { Preview } from "./preview/Preview";
 import { Settings } from "./settings/Settings";
 import { MenuSheet } from "./shell/MenuSheet";
 import { PhoneBar } from "./shell/PhoneBar";
 import { Sidebar, VIEW_TITLES, type ShellView } from "./shell/Sidebar";
+import { Toast } from "./ui/Toast";
 
 export function App() {
   const [signedOut, setSignedOut] = useState(false);
@@ -49,7 +51,7 @@ function SignedOutBanner() {
 
 function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: boolean; setDevice: (d: Device) => void }) {
   const wide = useWide();
-  const { route, base, back } = useRoute();
+  const { route, base, back, navigate } = useRoute();
   const [activity, setActivity] = useState(0);
   const [sent, setSent] = useState<Item | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -72,8 +74,10 @@ function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: bool
     [setDevice, onActivity],
   );
   const closeMenu = useCallback(() => setMenuOpen(false), []);
+  const openItem = useCallback((id: string) => navigate({ view: "item", id }), [navigate]);
 
-  // An item address shows the list it was opened from (the preview over it comes with the item card).
+  // An item address keeps the list it was opened from mounted (and scrolled) under the preview.
+  const previewId = route.view === "item" ? route.id : null;
   const view: ShellView = route.view === "item" ? base.view : route.view;
   const current = { ...me, server };
   // The sheet belongs to the phone layout; widening the window takes it (and the inert shell) away.
@@ -81,7 +85,7 @@ function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: bool
 
   return (
     <>
-      <div className={wide ? "shell shell-wide" : "shell"} inert={sheetOpen || undefined}>
+      <div className={wide ? "shell shell-wide" : "shell"} inert={sheetOpen || previewId !== null || undefined}>
         {wide ? (
           <>
             <Sidebar me={me} view={view} devices={devices} server={server} />
@@ -94,8 +98,9 @@ function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: bool
         )}
         {view === "feed" ? (
           <>
-            <Feed onActivity={onActivity} sent={sent} />
+            <Feed onActivity={onActivity} sent={sent} thisDeviceId={me.device.id} wide={wide} onOpen={openItem} />
             <footer className="composer-slot">
+              <Toast />
               <Composer limits={me.server} signedOut={signedOut} onSent={onSent} />
             </footer>
           </>
@@ -103,6 +108,9 @@ function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: bool
           <Settings me={current} onRenamed={onRenamed} />
         )}
       </div>
+      {previewId !== null && (
+        <Preview key={previewId} id={previewId} thisDeviceId={me.device.id} wide={wide} onClose={back} onRemoved={back} />
+      )}
       {sheetOpen && (
         <MenuSheet
           me={me}
