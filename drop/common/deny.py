@@ -15,6 +15,7 @@ refused as well.
 Every refusal is `WriteRefused("denied", <reason>)`, the reason one of `REASONS`.
 """
 import os
+import re
 import sys
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import PurePath, PureWindowsPath
@@ -63,6 +64,14 @@ _WINDOWS_VARIABLES = (
 WINDOWS_RUNS = tuple(dict.fromkeys(
     [*_WINDOWS_PROFILES, *(rel for _, rels in _WINDOWS_VARIABLES for rel in rels)]))
 _WINDOWS_RUN_KEYS = [[name_keys(name) for name in run.split("/")] for run in WINDOWS_RUNS]
+# The shape of a Windows 8.3 short name (`MICROS~1`, `STARTM~1`, the hashed `STA1B2~1`). A Windows
+# drive mounted in WSL resolves them and `os.path.realpath` leaves them as they are, so off
+# Windows a name the sender chose with this shape is `protected`. Compared ignoring case.
+SHORT_NAME = re.compile(r"[^~]{1,6}~[0-9]+(\.[^.]{0,3})?", re.IGNORECASE)
+# WSL mounts each Windows drive at `<WSL_MOUNT_ROOT>/<letter>`; a folder `<letter>/Users/<name>`
+# there is a Windows profile, which off Windows is a home folder too (tests point this elsewhere).
+WSL_MOUNT_ROOT: PurePath = PurePath("/mnt")
+_USERS_KEYS = name_keys("users")
 
 
 def builtin_paths(*, platform: str, home: PurePath, environ: Mapping[str, str],
@@ -75,11 +84,8 @@ def builtin_paths(*, platform: str, home: PurePath, environ: Mapping[str, str],
     home_abs = _absolute(home)
     entries: list[PurePath | None] = [_absolute(config_dir)]
     if home_abs is not None:
-        entries += [_below(home_abs, rel) for rel in _EVERY_PLATFORM]
-        entries += [_below(home_abs, ".config/" + rel) for rel in _CONFIG]
+        entries += [_below(home_abs, rel) for rel in _home_entries(platform)]
     if platform == "win32":
-        if home_abs is not None:
-            entries += [_below(home_abs, rel) for rel in _WINDOWS_PROFILES]
         upper = {key.upper(): value for key, value in environ.items()}  # Windows ignores case
         for variable, rels in _WINDOWS_VARIABLES:
             base = _variable(upper, variable, PureWindowsPath)
@@ -87,14 +93,27 @@ def builtin_paths(*, platform: str, home: PurePath, environ: Mapping[str, str],
                 entries += [_below(base, rel) for rel in rels]
         return _unique(entries)
     flavour = type(home)
-    if home_abs is not None:
-        entries += [_below(home_abs, ".local/share/" + rel) for rel in _DATA]
-        entries += [_below(home_abs, rel) for rel in _POSIX_HOME]
     for variable, rels in POSIX_VARIABLES:
         base = _variable(environ, variable, flavour)
         if base is not None:
             entries += [_below(base, rel) for rel in rels]
     return _unique(entries)
+
+
+def _home_entries(platform: str) -> tuple[str, ...]:
+    """The entries of `builtin_paths` that lie below the home folder, relative to it."""
+    entries = [*_EVERY_PLATFORM, *(".config/" + rel for rel in _CONFIG)]
+    if platform == "win32":
+        entries += _WINDOWS_PROFILES
+    else:
+        entries += [*(".local/share/" + rel for rel in _DATA), *_POSIX_HOME]
+    return tuple(entries)
+
+
+# Below a Windows profile reached off Windows: what either platform protects below a home.
+PROFILE_ENTRIES = tuple(dict.fromkeys([*_home_entries("linux"), *_home_entries("win32")]))
+_PROFILE_ENTRY_KEYS = [[name_keys(name) for name in rel.split("/")] for rel in PROFILE_ENTRIES]
+_LONGEST_ENTRY = max(len(entry) for entry in _PROFILE_ENTRY_KEYS)
 
 
 def _absolute(path: PurePath) -> PurePath | None:
@@ -155,12 +174,15 @@ def check(target: PurePath, rels: list[str], denied_paths: Sequence[PurePath], *
     `root` or a folder below it; without it, `target` is taken as the root.
 
     - `protected`: either target, or either target joined with a rel, at or inside a denied path;
-      off Windows (`platform`), also any such path holding one of `WINDOWS_RUNS`;
+      off Windows (`platform`), also any such path holding one of `WINDOWS_RUNS`, any name the
+      sender chose (below the root: the sub-path's and the item's) shaped like an 8.3 short
+      name (`SHORT_NAME`), and any such path at or inside one of `PROFILE_ENTRIES` below a
+      Windows profile on a WSL mount (`<WSL_MOUNT_ROOT>/<letter>/Users/<name>`);
     - `tool_folder`: a component of either target in `TOOL_NAMES`, except the
       `.claude/worktrees/<name>` runs within `worktree` (a prefix of the target);
-    - `home_dotfile`: either target joined with a rel lies below one of `homes`, the first name
-      below that home starts with `.`, and that name is not the root's own (the root is home
-      itself, or above it);
+    - `home_dotfile`: either target joined with a rel lies below one of `homes` (or, off Windows,
+      below a Windows profile on a WSL mount), the first name below that home starts with `.`,
+      and that name is not the root's own (the root is home itself, or above it);
     - `tool_name`, unless `allow_tool_files`: a rel's first segment in `TOOL_NAMES`;
     - `git_layout`, unless `allow_tool_files`: the first segments, with the names `existing` in
       the target, would hold `HEAD` with `objects` and `refs`, or `HEAD` with `commondir`, and
@@ -170,11 +192,14 @@ def check(target: PurePath, rels: list[str], denied_paths: Sequence[PurePath], *
     """
     targets = [target] if real_target is None else [target, real_target]
     forms = [_Form(t, target if root is None else root) for t in targets]
-    windows_runs = platform != "win32"
+    off_windows = platform != "win32"
+    mount = _keys_of(_parts(WSL_MOUNT_ROOT)) if off_windows else None
     denied = [_path_keys(str(p)) for p in denied_paths]
     if any(_inside(_path_keys(str(t)), denied) for t in targets):
         _refuse("protected")
-    if windows_runs and any(_holds_windows_run(f.keys, 0) for f in forms):
+    if off_windows and (any(_holds_windows_run(f.keys, 0) for f in forms)
+                        or _short_name(forms[0].parts[forms[0].root_len:])
+                        or any(f.in_profile_entry([], mount) for f in forms)):
         _refuse("protected")
     if any(_in_tool_folder(t, worktree) for t in targets):
         _refuse("tool_folder")
@@ -185,9 +210,12 @@ def check(target: PurePath, rels: list[str], denied_paths: Sequence[PurePath], *
         tops[segments[0]] = None
         if any(_inside(_path_keys(os.path.join(t, *segments)), denied) for t in targets):
             _refuse("protected")
-        if windows_runs and any(f.holds_windows_run(segments) for f in forms):
+        if off_windows and (any(f.holds_windows_run(segments) for f in forms)
+                            or _short_name(segments)
+                            or any(f.in_profile_entry(segments, mount) for f in forms)):
             _refuse("protected")
-        if any(f.dot_name_below_home(segments, home_keys) for f in forms):
+        if any(f.dot_name_below_home(segments, home_keys + f.profiles(segments, mount))
+               for f in forms):
             _refuse("home_dotfile")
         if not allow_tool_files and is_tool_name(segments[0]):
             _refuse("tool_name")
@@ -208,6 +236,37 @@ class _Form:
     def holds_windows_run(self, segments: list[str]) -> bool:
         """Whether the target joined with `segments` holds a run that ends in `segments`."""
         return _holds_windows_run(self.keys + _keys_of(segments), len(self.keys))
+
+    def _keys_to(self, segments: list[str], count: int) -> list[tuple[str, str]]:
+        """The keys of the first `count` names of the target joined with `segments` (fewer when
+        the path is shorter)."""
+        return (self.keys + _keys_of(segments[: max(0, count - len(self.keys))]))[:count]
+
+    def profiles(self, segments: list[str], mount: list[tuple[str, str]] | None
+                 ) -> list[list[tuple[str, str]]]:
+        """The Windows profile on a WSL mount that the target joined with `segments` lies at or
+        below, as a one-item list of its keys; else an empty list (always on Windows)."""
+        if mount is None:
+            return []
+        size = len(mount) + 3  # <mount>/<letter>/Users/<name>
+        names = (self.parts + segments)[:size]
+        keys = self._keys_to(segments, size)
+        if len(names) < size or not _starts_with(keys, mount):
+            return []
+        letter, users = names[len(mount)], keys[len(mount) + 1]
+        if not (len(letter) == 1 and letter.isascii() and letter.isalpha()
+                and _matches(users, _USERS_KEYS)):
+            return []
+        return [keys]
+
+    def in_profile_entry(self, segments: list[str], mount: list[tuple[str, str]] | None) -> bool:
+        """Whether the target joined with `segments` is at or inside one of `PROFILE_ENTRIES`
+        below a Windows profile on a WSL mount."""
+        for profile in self.profiles(segments, mount):
+            below = self._keys_to(segments, len(profile) + _LONGEST_ENTRY)[len(profile):]
+            if any(_starts_with(below, entry) for entry in _PROFILE_ENTRY_KEYS):
+                return True
+        return False
 
     def dot_name_below_home(self, segments: list[str], homes: list[list[tuple[str, str]]]
                             ) -> bool:
@@ -239,6 +298,10 @@ def _matches(a: tuple[str, str], b: tuple[str, str]) -> bool:
 def _starts_with(keys: list[tuple[str, str]], prefix: list[tuple[str, str]]) -> bool:
     return len(prefix) <= len(keys) and all(_matches(a, b) for a, b in zip(keys, prefix,
                                                                          strict=False))
+
+
+def _short_name(names: Sequence[str]) -> bool:
+    return any(SHORT_NAME.fullmatch(name) for name in names)
 
 
 def _holds_windows_run(keys: list[tuple[str, str]], end_from: int) -> bool:

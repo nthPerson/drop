@@ -439,3 +439,82 @@ def test_every_windows_only_entry_is_a_run_off_windows(tmp_path):
     for entry in only_windows:
         mounted = tmp_path.joinpath("mnt", "c", *entry.parts[1:])
         assert refused(mounted, ["x"], platform="linux").detail == "protected", entry
+
+
+# --- security fix after push, round 2: F3, 8.3 short names; F4, a Windows profile on a mount ----
+
+
+@pytest.mark.parametrize("sub,rels", [
+    ("Roaming/MICROS~1/Windows", ["STARTM~1/Programs/Startup/x.lnk"]),
+    ("Roaming/micros~1/windows/startm~1", ["Programs/Startup/x.lnk"]),
+    ("Roaming", ["Microsoft/Windows/StA1B2~1/Programs/Startup/x.lnk"]),
+    ("", ["Roaming/MICROS~1/WINDOWS/STARTM~1/PROGRA~1/STARTUP/x.lnk"]),
+    ("", ["report~1.txt"]),  # the price of the rule: a name shaped like one is refused
+])
+def test_short_name_spellings_from_the_sender_are_protected_off_windows(tmp_path, sub, rels):
+    root = tmp_path / "Users" / "o" / "AppData"
+    target = root.joinpath(*sub.split("/")) if sub else root
+    assert refused(target, rels, root=root, platform="linux").detail == "protected"
+    deny.check(target, rels, (), root=root, platform="win32")  # Windows resolves real paths
+
+
+@pytest.mark.parametrize("rels", [["notes~draft.txt"], ["a~b"], ["~1"], ["abcdefg~1"],
+                                  ["a~1.text"], ["dir~x/b.txt"]])
+def test_names_not_shaped_like_short_names_pass(tmp_path, rels):
+    deny.check(tmp_path, rels, (), root=tmp_path, platform="linux")
+
+
+def test_a_short_name_in_the_owners_root_is_the_owners_choice(tmp_path):
+    root = tmp_path / "PROGRA~1" / "inbox"
+    deny.check(root, ["a.txt"], (), root=root, platform="linux")
+    deny.check(root / "sub", ["a.txt"], (), root=root, platform="linux")
+    deny.check(root, ["a.txt"], (), platform="linux")  # no root given: the target is the root
+
+
+@pytest.fixture
+def mnt(tmp_path, monkeypatch):
+    """A stand-in for WSL's `/mnt`."""
+    monkeypatch.setattr(deny, "WSL_MOUNT_ROOT", tmp_path / "mnt")
+    return tmp_path / "mnt"
+
+
+@pytest.mark.parametrize("root,sub,rels,reason", [
+    ("c/Users/o", ".ssh", ["authorized_keys"], "protected"),
+    ("c/Users/o", "", [".ssh/authorized_keys"], "protected"),
+    ("c/Users/o", "", [".gitconfig"], "protected"),
+    ("c/Users/o", "", [".bashrc"], "protected"),
+    ("c/Users/o", "Documents/PowerShell", ["profile.ps1"], "protected"),
+    ("c/Users/o", ".x", ["a.txt"], "home_dotfile"),
+    ("c/Users/o", "", [".vim/plugin/evil.vim"], "home_dotfile"),
+    ("C/users/o", ".vim", ["a"], "home_dotfile"),
+    ("c/Users", "o/.ssh", ["authorized_keys"], "protected"),
+    ("c/Users", "o/.vim", ["a"], "home_dotfile"),
+    ("c", "", ["Users/o/.ssh/authorized_keys"], "protected"),
+    ("c/Users/o", "Documents/notes", ["a.txt"], None),
+    ("c/Users/o/Downloads", "", ["a.txt"], None),
+    ("c/Users/o/Downloads", "", [".x/a.txt"], None),  # not the first name below the profile
+    ("c/Users/o/.drop-inbox", "", ["a.txt"], None),   # the owner chose a root in a dot folder
+    ("data/Users/o", ".ssh", ["authorized_keys"], None),  # not a single-letter drive
+    ("cd/Users/o", ".ssh", ["authorized_keys"], None),
+])
+def test_a_windows_profile_on_a_mount_is_a_home(mnt, root, sub, rels, reason):
+    base = mnt.joinpath(*root.split("/"))
+    target = base.joinpath(*sub.split("/")) if sub else base
+    if reason is None:
+        deny.check(target, rels, (), root=base, platform="linux")
+    else:
+        assert refused(target, rels, root=base, platform="linux").detail == reason
+        deny.check(target, rels, (), root=base, platform="win32")
+
+
+def test_a_root_inside_a_profiles_protected_folder_is_refused(mnt):
+    assert refused(mnt / "c" / "Users" / "o" / ".ssh", [], platform="linux").detail == "protected"
+
+
+def test_the_profile_entries_are_the_home_entries():
+    # Derived, not retyped: every home-relative entry of both platforms' lists is one.
+    for platform, home in (("linux", LINUX_HOME), ("win32", WIN_HOME)):
+        for entry in deny.builtin_paths(platform=platform, home=home, environ={},
+                                        config_dir=home / "cfg"):
+            if entry.is_relative_to(home) and entry != home / "cfg":
+                assert entry.relative_to(home).as_posix() in deny.PROFILE_ENTRIES, entry

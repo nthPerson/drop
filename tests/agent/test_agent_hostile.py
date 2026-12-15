@@ -33,6 +33,11 @@ def _files_under(folder):
                   "paths": ["Start Menu/Programs/Startup/x.lnk"]}, "denied", [],
                  marks=pytest.mark.skipif(sys.platform == "win32",
                                           reason="Windows protects its own folders by path")),
+    # (F3): the same folder spelled with 8.3 short names, in another case.
+    pytest.param({"root": "home", "sub": "AppData/Roaming/micros~1/WINDOWS",
+                  "paths": ["STARTM~1/Programs/Startup/x.lnk"]}, "denied", [],
+                 marks=pytest.mark.skipif(sys.platform == "win32",
+                                          reason="Windows resolves short names itself")),
     ({"paths": ["proj/CON.txt", "proj/Readme.md", "proj/README.md"]}, None,
          ["proj/_CON.txt", "proj/Readme.md", "proj/README (1).md"]),
     ({"via": "connector", "root": "downloads"}, "not_connector_safe", []),

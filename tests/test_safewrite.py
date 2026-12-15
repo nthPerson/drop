@@ -823,24 +823,27 @@ def test_a_repository_layout_completed_across_items_is_refused(root):
     assert (root / "refs" / "heads" / "main").exists()
 
 
-def test_a_short_name_alias_of_a_protected_folder_is_refused(root, monkeypatch):
+# Off Windows `STARTU~1` is refused by its shape alone (SHORT_NAME); `StartupAlias` keeps the
+# resolved-target check itself under test there.
+@pytest.mark.parametrize("alias", ["STARTU~1", "StartupAlias"])
+def test_a_short_name_alias_of_a_protected_folder_is_refused(root, monkeypatch, alias):
     # Windows 8.3 names (STARTU~1 for Startup) cannot be made on the CI runners: an existing
     # folder whose real path the patched realpath reports as the protected one stands in.
-    (root / "Startup").mkdir(); (root / "STARTU~1").mkdir()
+    (root / "Startup").mkdir(); (root / alias).mkdir()
     real_realpath = os.path.realpath
 
     def realpath(path, *args, **kwargs):
-        if os.fspath(path).endswith("STARTU~1"):
+        if os.fspath(path).endswith(alias):
             return str(root / "Startup")
         return real_realpath(path, *args, **kwargs)
 
     monkeypatch.setattr(os.path, "realpath", realpath)
-    assert refused_write(root, {"a.txt": b"a"}, sub="STARTU~1",
+    assert refused_write(root, {"a.txt": b"a"}, sub=alias,
                          denied_paths=[root / "Startup"]) == "protected"
-    assert refused_write(root, {"a.txt": b"a"}, sub="STARTU~1/more",
+    assert refused_write(root, {"a.txt": b"a"}, sub=f"{alias}/more",
                          denied_paths=[root / "Startup"]) == "protected"
     monkeypatch.undo()
-    assert after(root) == ["STARTU~1", "Startup"]
+    assert after(root) == sorted([alias, "Startup"])
 
 
 def test_with_real_paths_adds_where_a_link_leads(tmp_path):
@@ -900,3 +903,54 @@ def test_a_windows_startup_folder_on_a_mounted_drive_is_refused(tmp_path):
         write(root, {"Start Menu/Programs/Startup/x.lnk": b"x"},
               sub="Roaming/Microsoft/Windows")
     assert (e.value.code, e.value.detail) == ("denied", "protected") and after(root) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the rule for mounted Windows drives")
+@pytest.mark.parametrize("sub,item", [
+    ("Roaming/MICROS~1/Windows", "STARTM~1/Programs/Startup/x.lnk"),
+    ("Roaming", "micros~1/windows/startm~1/programs/startup/x.lnk"),
+])
+def test_a_short_name_spelling_of_a_startup_folder_is_refused(tmp_path, sub, item):
+    root = tmp_path / "mnt" / "c" / "Users" / "o" / "AppData"
+    root.mkdir(parents=True)
+    with pytest.raises(WriteRefused) as e:
+        write(root, {item: b"x"}, sub=sub)
+    assert (e.value.code, e.value.detail) == ("denied", "protected") and after(root) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the rule for mounted Windows drives")
+def test_an_owners_root_with_a_tilde_digit_name_still_works(tmp_path):
+    root = tmp_path / "PROGRA~1"; root.mkdir()
+    write(root, {"a.txt": b"a"}, sub="x")
+    assert after(root) == ["x", "x/a.txt"]
+
+
+@windows_only
+def test_a_real_short_name_of_a_protected_folder_is_refused_on_windows(root):
+    import ctypes
+
+    protected = root / "Protected Folder Long Name"
+    protected.mkdir()
+    buffer = ctypes.create_unicode_buffer(1024)
+    ctypes.windll.kernel32.GetShortPathNameW(str(protected), buffer, len(buffer))
+    short = Path(buffer.value).name
+    if not short or short == protected.name:
+        pytest.skip("this volume makes no 8.3 names")
+    assert refused_write(root, {"a.txt": b"a"}, sub=short, denied_paths=[protected]) == "protected"
+    assert list(protected.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the rule for mounted Windows drives")
+def test_a_windows_profile_on_a_mount_keeps_its_home_rules(tmp_path, monkeypatch):
+    from drop.common import deny
+
+    monkeypatch.setattr(deny, "WSL_MOUNT_ROOT", tmp_path / "mnt")
+    profile = tmp_path / "mnt" / "c" / "Users" / "o"
+    (profile / "Downloads").mkdir(parents=True)
+    assert refused_write(profile, {"authorized_keys": b"k"}, sub=".ssh") == "protected"
+    assert refused_write(profile, {"evil.vim": b"x"}, sub=".vim/plugin") == "home_dotfile"
+    assert refused_write(tmp_path / "mnt" / "c" / "Users", {"k": b"k"}, sub="o/.ssh") == "protected"
+    write(profile / "Downloads", {".x/a.txt": b"a"})
+    write(profile, {"a.txt": b"a"}, sub="Documents/notes")
+    assert sorted(after(profile)) == ["Documents", "Documents/notes", "Documents/notes/a.txt",
+                                      "Downloads", "Downloads/.x", "Downloads/.x/a.txt"]
