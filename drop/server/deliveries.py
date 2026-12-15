@@ -7,8 +7,8 @@ anyone lists or claims for that machine, or at the next sweep. The agent ends a 
 `delivered` or `failed`; the owner may cancel an open delivery, retry a failed one and dismiss a
 finished one; an item that expires takes its open deliveries with it (`expired`).
 
-Every status change appends a `delivery.*` event whose `device_id` is the target machine, so a
-machine's agent can follow its own deliveries. Functions named `*_tx` run inside the caller's
+Every status change appends a `delivery.*` event whose `device_id` is the target device (a
+machine, or a phone for its notice), so a machine's agent can follow its own deliveries. Functions named `*_tx` run inside the caller's
 `EventLog.tx()`; the others open their own. Logs carry ids and counts only.
 """
 

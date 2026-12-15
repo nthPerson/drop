@@ -200,9 +200,66 @@ def test_removed_browser_header_counts_as_no_device(client, dclient, device):
     assert dclient.get("/api/v1/me").json()["device"] is None
     r = dclient.post("/api/v1/items", json={"kind": "text", "text": "hi"})
     assert (r.status_code, r.json()["error"]["code"]) == (428, "device_required")
-    # it registers again, under its old name too (removed names stay taken: a new one)
-    again = _create(client, "Test browser 2")
-    assert again.status_code == 201
+    # it registers again, under its old name (final fix wave F3)
+    again = _create(client, "Test browser")
+    assert again.status_code == 201 and again.json()["id"] != device["id"]
+
+
+# --- final fix wave F3: removing a phone or browser frees its name ------------------------------
+
+
+@pytest.mark.parametrize("kind", ["phone", "browser"])
+def test_removed_phone_or_browser_frees_its_name(client, conn, kind):
+    old = _create(client, "iPhone – app", kind=kind).json()["id"]
+    item = client.post("/api/v1/items", json={"kind": "text", "text": "hi"},
+                       headers={"X-Drop-Device": old}).json()["id"]
+    assert client.delete(f"/api/v1/devices/{old}").status_code == 204
+    # until the name is used again, the removed row keeps it
+    sender = client.get(f"/api/v1/items/{item}").json()["sender"]
+    assert sender == {"id": old, "name": "iPhone – app", "kind": kind}
+    again = _create(client, "iPhone – app", kind=kind)
+    assert again.status_code == 201, again.text
+    # then what it sent is told apart from the new device by the end of its id, as 0004 renames
+    sender = client.get(f"/api/v1/items/{item}").json()["sender"]
+    assert sender == {"id": old, "name": f"iPhone – app ({old[-4:]})", "kind": kind}
+    # still one live holder at a time, ignoring case
+    taken = _create(client, "IPHONE – APP", kind="browser")
+    assert (taken.status_code, taken.json()["error"]["code"]) == (409, "name_taken")
+    # removed again: the name is free a third time
+    second = again.json()["id"]
+    assert client.delete(f"/api/v1/devices/{second}").status_code == 204
+    assert _create(client, "iphone – app", kind=kind).status_code == 201
+    names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM devices")}
+    assert (names[old], names[second]) == (f"iPhone – app ({old[-4:]})",
+                                           f"iPhone – app ({second[-4:]})")
+
+
+def test_freeing_a_name_takes_the_whole_id_when_the_short_suffix_is_taken(client, conn):
+    old = _create(client, "Pixel", kind="phone").json()["id"]
+    client.delete(f"/api/v1/devices/{old}")
+    assert _create(client, f"pixel ({old[-4:]})", kind="browser").status_code == 201
+    assert _create(client, "Pixel", kind="phone").status_code == 201
+    name = conn.execute("SELECT name FROM devices WHERE id = ?", (old,)).fetchone()[0]
+    assert name == f"Pixel ({old})"
+
+
+def test_a_removed_phones_name_can_be_taken_by_a_rename(client):
+    old = _create(client, "Pixel", kind="phone").json()["id"]
+    other = _create(client, "Tablet", kind="phone").json()["id"]
+    client.delete(f"/api/v1/devices/{old}")
+    r = client.patch(f"/api/v1/devices/{other}", json={"name": "Pixel"})
+    assert (r.status_code, r.json()["name"]) == (200, "Pixel")
+
+
+def test_a_removed_machines_name_stays_taken_for_browsers(client, conn, machine):
+    client.delete(f"/api/v1/devices/{machine.device['id']}")
+    r = _create(client, "Lark-Dev", kind="phone")
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "name_taken")
+    renamed = _create(client, "Pixel", kind="phone").json()["id"]
+    r = client.patch(f"/api/v1/devices/{renamed}", json={"name": "lark-dev"})
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "name_taken")
+    row = conn.execute("SELECT name FROM devices WHERE id = ?", (machine.device["id"],)).fetchone()
+    assert row["name"] == "lark-dev"
 
 
 def test_removed_phone_open_notify_is_cancelled_and_items_keep_target(client, conn, events):

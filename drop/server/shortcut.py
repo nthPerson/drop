@@ -26,6 +26,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Annotated, Any
+from urllib.parse import unquote_to_bytes
 
 from fastapi import APIRouter, Body, Depends, Request
 from starlette.concurrency import run_in_threadpool
@@ -380,9 +381,24 @@ async def _text_payload(request: Request) -> dict[str, Any]:
     return {"kind": "text", "text": data["text"]}
 
 
+def _query_names(request: Request) -> list[str]:
+    """Every `name=` in the raw query, percent-decoded only: `+` stays `+` (form decoding would
+    make it a space), and bytes that are not UTF-8 are refused, never replaced."""
+    names = []
+    for pair in request.scope.get("query_string", b"").split(b"&"):
+        key, _, value = pair.partition(b"=")
+        if unquote_to_bytes(key) != b"name":
+            continue
+        try:
+            names.append(unquote_to_bytes(value).decode("utf-8"))
+        except UnicodeDecodeError:
+            raise _bad_name() from None
+    return names
+
+
 def _file_name(request: Request, mime: str | None, now: datetime) -> str:
     """`?name=`, one path segment as an item path allows it, or `shared-<UTC time><ext>`."""
-    names = request.query_params.getlist("name")
+    names = _query_names(request)
     if len(names) > 1:
         raise _bad_name()
     if names and names[0]:

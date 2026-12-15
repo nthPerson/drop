@@ -149,6 +149,33 @@ def test_name_query_non_ascii(phone, conn):
                                                                 "image/heic")
 
 
+# final fix wave F4: `?name=` is percent-decoded only, and only from UTF-8
+@pytest.mark.parametrize(("query", "stored"), [
+    ("a+b.jpg", "a+b.jpg"),
+    ("C%2B%2B%20notes.jpg", "C++ notes.jpg"),
+    ("a%20b+c.jpg", "a b+c.jpg"),
+])
+def test_name_is_percent_decoded_only(phone, conn, query, stored):
+    r = phone.post(f"/api/v1/ingest?name={query}", content=b"jpeg",
+                   headers={"Content-Type": "image/jpeg"})
+    assert r.status_code == 201, r.text
+    assert _entry(conn, r.json()["item"]["id"])[0] == stored
+
+
+@pytest.mark.parametrize("query", ["name=%FF.jpg", "name=%C3.jpg", "name=a%ED%A0%80.jpg",
+                                   "name=x.jpg&name=%FF"])
+def test_name_not_utf8_refused(phone, conn, settings, query):
+    r = phone.post(f"/api/v1/ingest?{query}", content=b"data",
+                   headers={"Content-Type": "image/jpeg"})
+    assert _code(r) == (422, "bad_name") and _nothing_stored(conn, settings)
+
+
+def test_other_query_keys_do_not_count_as_name(phone, conn):
+    r = phone.post("/api/v1/ingest?names=a.txt&xname=b.txt&name=c.txt&other=%FF",
+                   content=b"c", headers={"Content-Type": "text/plain"})
+    assert (r.status_code, _entry(conn, r.json()["item"]["id"])[0]) == (201, "c.txt")
+
+
 def test_missing_name_gets_default_with_extension(phone, conn):
     r = phone.post("/api/v1/ingest", content=b"jpeg", headers={"Content-Type": "image/jpeg"})
     path, mime, _, _ = _entry(conn, r.json()["item"]["id"])

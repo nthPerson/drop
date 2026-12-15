@@ -156,6 +156,20 @@ def test_a_browsers_name_is_still_taken(conn, client, revoked):
         "SELECT used_at FROM enroll_codes WHERE id = ?", (m.id,)).fetchone()[0] is None
 
 
+def test_a_removed_phones_name_used_again_is_still_refused_to_a_machine(conn, client):
+    # final fix wave F3: a removed phone frees its name for another phone, never for a machine
+    old = client.post("/api/v1/devices", json={"name": "box", "kind": "phone"}).json()
+    assert client.delete(f"/api/v1/devices/{old['id']}").status_code == 204
+    assert client.post("/api/v1/devices", json={"name": "Box", "kind": "phone"}).status_code == 201
+    now = now_utc()
+    m = en.mint_code(conn, now)
+    with pytest.raises(ApiError) as err:
+        en.redeem_code(conn, m.code, "box", "linux", now, replace=True)
+    assert (err.value.code, err.value.extra["holder"]) == ("name_taken", "phone")
+    assert conn.execute(
+        "SELECT used_at FROM enroll_codes WHERE id = ?", (m.id,)).fetchone()[0] is None
+
+
 def test_a_live_machines_name_needs_replace(conn):
     now = now_utc()
     first = en.redeem_code(conn, en.mint_code(conn, now).code, "box", "linux", now)

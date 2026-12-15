@@ -57,6 +57,28 @@ def _name_taken() -> ApiError:
     return ApiError(409, "name_taken", "Another device already has this name.")
 
 
+def _free_name_tx(conn: sqlite3.Connection, name: str) -> None:
+    """A removed browser or phone frees its name: when a live browser or phone takes it, the
+    removed row that holds it (ignoring case) takes a suffix, as migration 0004 renames: " (" ||
+    its id's last 4 characters || ")", or the whole id when that is taken too. Until then its
+    items keep the sender's name unchanged. A removed machine keeps its name, since enrolling
+    again revives it by that name. No row is deleted; ids and receipts stay."""
+    row = conn.execute(
+        "SELECT id, name FROM devices WHERE name = ? COLLATE NOCASE"
+        " AND revoked_at IS NOT NULL AND kind IN ('browser', 'phone')", (name,)
+    ).fetchone()
+    if row is None:
+        return
+    for candidate in (f"{row['name']} ({row['id'][-4:]})", f"{row['name']} ({row['id']})"):
+        taken = conn.execute(
+            "SELECT 1 FROM devices WHERE name = ? COLLATE NOCASE", (candidate,)
+        ).fetchone()
+        if taken is None:
+            conn.execute("UPDATE devices SET name = ? WHERE id = ?", (candidate, row["id"]))
+            log.info("removed device's name freed: id=%s", row["id"])
+            return
+
+
 def _events(request: Request, conn: sqlite3.Connection) -> EventLog:
     return EventLog(conn, request.app.state.broker)
 
@@ -76,6 +98,7 @@ def create_device(body: JsonObject, request: Request, conn: Conn) -> dict[str, s
     events = _events(request, conn)
     try:
         with events.tx():
+            _free_name_tx(conn, name)
             conn.execute(
                 "INSERT INTO devices (id, name, kind, platform, created_at) VALUES (?, ?, ?, ?, ?)",
                 (device_id, name, kind, platform.strip(), to_iso(now_utc())),
@@ -154,8 +177,8 @@ def revoke(
     """Remove a machine, a phone or a browser: a machine's token stops working, its open
     deliveries are cancelled (`revoked`), its push subscriptions are deleted, `device.updated`
     is appended and every stream opened for it is closed. Its row stays, so its items keep
-    their sender's name; a browser or phone that names it in `X-Drop-Device` counts as naming
-    no device and registers again. 404 for no live device; 409 `not_removable` for the Claude
+    their sender; a browser or phone that names it in `X-Drop-Device` counts as naming no device
+    and registers again, under the same name if it likes (`_free_name_tx`). 404 for no live device; 409 `not_removable` for the Claude
     connector and the iPhone Shortcut, which are turned off through their own routes."""
     with events.tx():
         row = None
@@ -229,6 +252,7 @@ def rename_device(
                                "The Claude connector keeps its name.")
             if row["kind"] == "shortcut":
                 raise ApiError(409, "shortcut_name_fixed", "The iPhone Shortcut keeps its name.")
+            _free_name_tx(conn, name)
             # fetchall, not fetchone: an unfinished RETURNING statement would block the COMMIT.
             rows = conn.execute(
                 "UPDATE devices SET name = ? WHERE id = ? RETURNING id, name, kind",
