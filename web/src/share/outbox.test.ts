@@ -159,6 +159,26 @@ test("refused text says the share was not taken, and is removed", async () => {
   expect(store.map.size).toBe(0);
 });
 
+test("refused text with files sent says nothing: the share is in the feed", async () => {
+  const store = memoryStore([entry("1", { text: "too long", files: [file("a.txt")] })]);
+  const s = sink({ text: ["refused"], files: ["sent"] });
+  expect(await sendShare(store, "1", s, fakeLocks())).toBe("sent");
+  expect(s.toast).not.toHaveBeenCalled();
+  expect(store.map.size).toBe(0);
+});
+
+test("a share discarded in another window while its text is sent does not come back, nor are its files sent", async () => {
+  const store = memoryStore([entry("1", { text: "note", files: [file("a.txt")] })]);
+  const s = sink();
+  s.postText.mockImplementationOnce(async () => {
+    await discardShare(store, "1"); // window B's Discard, which does not wait for the lock
+    return "sent";
+  });
+  expect(await sendShare(store, "1", s, fakeLocks())).toBe("gone");
+  expect(s.sendFiles).not.toHaveBeenCalled();
+  expect(store.map.size).toBe(0);
+});
+
 test("confirm_sends_once_across_two_windows", async () => {
   // Two windows show the same card and both are confirmed: the lock lets one send, the other finds it gone.
   const store = memoryStore([entry("1", { text: "once", files: [file("a.txt")] })]);

@@ -3,7 +3,7 @@
 // (`vite.sw.config.ts`), served with `Cache-Control: no-cache` so an update is picked up.
 
 import { openIdbOutbox, type OutboxStore } from "../share/idb";
-import { clickTarget, handleFetch, openTarget, shapeNotification, type ClientsLike, type SwDeps } from "./handlers";
+import { cleanCaches, clickTarget, handleFetch, openTarget, shapeNotification, type ClientsLike, type SwDeps } from "./handlers";
 
 declare const self: ServiceWorkerGlobalScope;
 
@@ -28,7 +28,7 @@ self.addEventListener("install", () => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(Promise.all([self.clients.claim(), cleanCaches(caches)]));
 });
 
 self.addEventListener("fetch", (event) => {

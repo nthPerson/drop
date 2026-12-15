@@ -289,7 +289,7 @@ export const SHARE_HEADING = "Shared to Drop";
 export const SHARE_ADD = "Add to feed";
 export const SHARE_DISCARD = "Discard";
 export const SHARE_ADDING = "Adding to the feed…";
-export const SHARE_NOT_SENT = "Not added yet: Drop could not reach the server. Try again.";
+export const SHARE_NOT_SENT = "Not added yet. Try again in a moment.";
 
 /** The signed-out banner in the installed app, which leaves the page to sign in. */
 export const SIGNED_OUT_STANDALONE = "You're signed out. Waiting shares stay; an upload that was running stops and must be sent again.";

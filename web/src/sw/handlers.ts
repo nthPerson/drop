@@ -7,7 +7,8 @@
 // opaque redirect, a 401, a 403, a 5xx) and serves the cached shell only when `fetch` itself threw:
 // a shell served in place of that redirect would keep the owner from signing in. It never takes a
 // request to another origin or anything under `/api/` (downloads included), and caches only the
-// shell, `/assets/*`, `/icons/*` and the manifest.
+// shell (from `/` or `/index.html`), `/assets/*`, `/icons/*` and the manifest. The manifest and
+// icons have stable names, so they come from the network first and an update reaches the phone.
 
 import type { OutboxStore, Share } from "../share/idb";
 
@@ -32,7 +33,9 @@ export interface FetchLike {
   waitUntil?(work: Promise<unknown>): void;
 }
 
-const isAppFile = (path: string) => path.startsWith("/assets/") || path.startsWith("/icons/") || path === MANIFEST;
+const isAsset = (path: string) => path.startsWith("/assets/");
+const isIcon = (path: string) => path.startsWith("/icons/");
+const isShellPath = (path: string) => path === "/" || path === "/index.html";
 const isApi = (path: string) => path === "/api" || path.startsWith("/api/");
 
 /**
@@ -40,6 +43,17 @@ const isApi = (path: string) => path === "/api" || path.startsWith("/api/");
  * response, so a test's plain `default` one counts too). Never an opaque or redirected one.
  */
 const storable = (res: Response) => res.status === 200 && !res.redirected && (res.type === "basic" || res.type === "default");
+
+/**
+ * Whether `res` is what `path` should hold. The server answers a missing file with `index.html`
+ * (200, `text/html`), which must never be kept as an icon, the manifest or a script.
+ */
+function fits(path: string, res: Response): boolean {
+  const type = (res.headers.get("Content-Type") ?? "").toLowerCase();
+  if (isIcon(path)) return type.startsWith("image/");
+  if (path === MANIFEST) return /^application\/(manifest\+)?json\b/.test(type);
+  return !type.startsWith("text/html");
+}
 
 /**
  * What the worker answers for `event.request`, or `null` to leave the request to the browser (no
@@ -52,7 +66,8 @@ export function handleFetch(event: FetchLike, deps: SwDeps): Promise<Response> |
   if (request.method === "POST" && url.pathname === SHARE_TARGET) return takeShare(request, deps);
   if (request.method !== "GET") return null;
   if (request.mode === "navigate") return navigate(event, deps);
-  if (isAppFile(url.pathname)) return cacheFirst(request, deps);
+  if (isAsset(url.pathname)) return cacheFirst(request, url.pathname, deps);
+  if (isIcon(url.pathname) || url.pathname === MANIFEST) return networkFirst(request, url.pathname, deps);
   return null;
 }
 
@@ -66,7 +81,10 @@ async function navigate(event: FetchLike, deps: SwDeps): Promise<Response> {
     if (shell) return shell;
     throw e;
   }
-  if (storable(res) && (res.headers.get("Content-Type") ?? "").startsWith("text/html")) {
+  // Only the app's own page becomes the shell: not another page on this origin (the sign-in
+  // proxy serves some under `/cdn-cgi/`), and not an answer that was redirected.
+  const path = new URL(event.request.url).pathname;
+  if (isShellPath(path) && storable(res) && (res.headers.get("Content-Type") ?? "").startsWith("text/html")) {
     const refresh = refreshShell(res.clone(), res.clone(), deps).catch(() => {});
     if (event.waitUntil) event.waitUntil(refresh);
   }
@@ -88,13 +106,34 @@ async function refreshShell(page: Response, copy: Response, deps: SwDeps): Promi
   }
 }
 
-async function cacheFirst(request: Request, deps: SwDeps): Promise<Response> {
+/** Hashed `/assets/*` files never change under one name: the cache first. */
+async function cacheFirst(request: Request, path: string, deps: SwDeps): Promise<Response> {
   const cache = await deps.caches.open(CACHE_NAME);
   const hit = await cache.match(request);
   if (hit) return hit;
   const res = await deps.fetch(request);
-  if (storable(res)) await cache.put(request, res.clone());
+  if (storable(res) && fits(path, res)) await cache.put(request, res.clone());
   return res;
+}
+
+/** The manifest and icons: the network's answer as it comes, the cached copy only when `fetch` threw. */
+async function networkFirst(request: Request, path: string, deps: SwDeps): Promise<Response> {
+  const cache = await deps.caches.open(CACHE_NAME);
+  let res: Response;
+  try {
+    res = await deps.fetch(request);
+  } catch (e) {
+    const hit = await cache.match(request);
+    if (hit) return hit;
+    throw e;
+  }
+  if (storable(res) && fits(path, res)) await cache.put(request, res.clone());
+  return res;
+}
+
+/** On `activate`: every cache but this version's goes, so a renamed cache leaves nothing behind. */
+export async function cleanCaches(caches: Pick<CacheStorage, "keys" | "delete">): Promise<void> {
+  for (const name of await caches.keys()) if (name !== CACHE_NAME) await caches.delete(name);
 }
 
 /**
@@ -108,7 +147,7 @@ async function cacheFirst(request: Request, deps: SwDeps): Promise<Response> {
  */
 async function takeShare(request: Request, deps: SwDeps): Promise<Response> {
   const home = Response.redirect(`${deps.origin}/#/`, 303);
-  if (request.referrer !== "" && !sameOrigin(request.referrer, deps.origin)) return home;
+  if (fromAnotherSite(request.referrer, deps.origin)) return home;
   const id = deps.newId?.() ?? crypto.randomUUID();
   const created_at = deps.now?.() ?? new Date().toISOString();
   try {
@@ -132,12 +171,18 @@ async function takeShare(request: Request, deps: SwDeps): Promise<Response> {
   return home;
 }
 
-function sameOrigin(url: string, origin: string): boolean {
+/**
+ * The referrer is a web page of another origin. Anything else is taken: none, this origin, and
+ * what is not a web address (Chrome may name the sharing app, `android-app://…`).
+ */
+function fromAnotherSite(referrer: string, origin: string): boolean {
+  let url: URL;
   try {
-    return new URL(url).origin === origin;
+    url = new URL(referrer);
   } catch {
     return false;
   }
+  return (url.protocol === "http:" || url.protocol === "https:") && url.origin !== origin;
 }
 
 export interface Shaped {
@@ -185,7 +230,8 @@ export interface ClientsLike {
 
 /** Focuses an open window of the app and takes it to `url`, or opens one there. */
 export async function openTarget(clients: ClientsLike, url: string): Promise<void> {
-  const [win] = await clients.matchAll({ type: "window", includeUncontrolled: true });
+  // A window this worker controls: only such a window can be navigated.
+  const [win] = await clients.matchAll({ type: "window", includeUncontrolled: false });
   if (win) {
     try {
       await win.focus();

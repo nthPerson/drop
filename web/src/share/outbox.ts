@@ -112,9 +112,12 @@ export function sendShare(
     if (text !== null) {
       const outcome = await sink.postText(text);
       if (outcome === "retry") return "retry";
-      if (outcome === "refused") sink.toast(SHARE_FAILED);
       sent = outcome === "sent";
-      if (files.length > 0) await store.put({ id: entry.id, created_at: entry.created_at, files });
+      if (files.length > 0) {
+        // Discard does not wait for the lock: a share discarded meanwhile must not come back.
+        if (!(await store.all()).some((e) => e.id === id)) return "gone";
+        await store.put({ id: entry.id, created_at: entry.created_at, files });
+      }
     }
     if (files.length > 0) {
       const outcome = await sink.sendFiles(files);
@@ -122,6 +125,8 @@ export function sendShare(
       sent ||= outcome === "sent";
     }
     await store.remove(entry.id);
+    // Said only when nothing of the share reached the feed.
+    if (!sent) sink.toast(SHARE_FAILED);
     return sent ? "sent" : "refused";
   });
 }

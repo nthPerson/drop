@@ -1,5 +1,5 @@
 import type { Share } from "../share/idb";
-import { CACHE_NAME, clickTarget, handleFetch, openTarget, shapeNotification, type SwDeps } from "./handlers";
+import { CACHE_NAME, cleanCaches, clickTarget, handleFetch, openTarget, shapeNotification, type SwDeps } from "./handlers";
 
 const ORIGIN = "https://drop.example.com";
 const SHELL_HTML = `<!doctype html><script type="module" src="/assets/index-new.js"></script><link rel="stylesheet" href="/assets/index-new.css">`;
@@ -124,8 +124,19 @@ test("api_requests_are_not_taken", () => {
   expect(fetch).not.toHaveBeenCalled();
 });
 
+/** What the server answers for the app's own files, by path. */
+function typed(request: Request): Response {
+  const path = new URL(request.url).pathname;
+  const type = path.endsWith(".png") || path.endsWith(".ico")
+    ? "image/png"
+    : path.endsWith(".webmanifest")
+      ? "application/manifest+json"
+      : "text/javascript";
+  return new Response("bytes", { status: 200, headers: { "Content-Type": type } });
+}
+
 test("nothing_under_api_or_downloads_is_ever_cached", async () => {
-  const { deps, puts } = setup(async () => new Response("bytes", { status: 200, headers: { "Content-Type": "image/png" } }));
+  const { deps, puts } = setup(async (request) => typed(request));
   for (const path of [
     "/api/v1/items/01JF0000000000000000000ITM/content",
     "/api/v1/items/01JF0000000000000000000ITM/content?download=1",
@@ -143,6 +154,64 @@ test("nothing_under_api_or_downloads_is_ever_cached", async () => {
   await run(new Request(ORIGIN + "/sw.js"), deps);
   await run(new Request(ORIGIN + "/favicon.ico"), deps);
   expect(puts).toEqual([ORIGIN + "/assets/index-new.js", ORIGIN + "/icons/icon-192.png", ORIGIN + "/manifest.webmanifest"]);
+});
+
+test("the manifest and icons come from the network first; the cache only when fetch throws", async () => {
+  let body = "v1";
+  let offline = false;
+  const { deps, fetch } = setup(async (request) => {
+    if (offline) throw new TypeError("Failed to fetch");
+    const res = typed(request);
+    return new Response(body, { status: 200, headers: res.headers });
+  });
+  for (const path of ["/manifest.webmanifest", "/icons/icon-192.png"]) {
+    expect(await (await run(new Request(ORIGIN + path), deps))?.text()).toBe("v1");
+  }
+  // A changed manifest and icon reach the phone: the cached copies are replaced.
+  body = "v2";
+  for (const path of ["/manifest.webmanifest", "/icons/icon-192.png"]) {
+    expect(await (await run(new Request(ORIGIN + path), deps))?.text()).toBe("v2");
+  }
+  offline = true;
+  for (const path of ["/manifest.webmanifest", "/icons/icon-192.png"]) {
+    expect(await (await run(new Request(ORIGIN + path), deps))?.text()).toBe("v2");
+  }
+  expect(fetch).toHaveBeenCalledTimes(6);
+  await expect(run(new Request(ORIGIN + "/icons/never-cached.png"), deps)).rejects.toThrow("Failed to fetch");
+});
+
+test("a network answer for the manifest or an icon passes through, even when a copy is cached", async () => {
+  let status = 200;
+  const { deps } = setup(async (request) => (status === 200 ? typed(request) : new Response("no", { status })));
+  await run(new Request(ORIGIN + "/manifest.webmanifest"), deps);
+  status = 403;
+  expect((await run(new Request(ORIGIN + "/manifest.webmanifest"), deps))?.status).toBe(403);
+});
+
+test("the app's fallback page is never stored as an icon, the manifest or an asset", async () => {
+  // A missing file is answered with index.html (200, text/html) by the server's catch-all.
+  const { deps, puts } = setup(async () => html());
+  for (const path of ["/icons/missing.png", "/manifest.webmanifest", "/assets/missing.js"]) {
+    expect((await run(new Request(ORIGIN + path), deps))?.status).toBe(200);
+  }
+  // Nor does an icon of another type count, or a manifest served as text.
+  const other = setup(async () => new Response("x", { status: 200, headers: { "Content-Type": "text/plain" } }));
+  await run(new Request(ORIGIN + "/icons/icon-192.png"), other.deps);
+  await run(new Request(ORIGIN + "/manifest.webmanifest"), other.deps);
+  expect([...puts, ...other.puts]).toEqual([]);
+});
+
+test("activate keeps only the current cache", async () => {
+  const names = ["drop-shell-v0", CACHE_NAME, "something-else"];
+  const caches = {
+    keys: vi.fn(async () => [...names]),
+    delete: vi.fn(async (name: string) => {
+      names.splice(names.indexOf(name), 1);
+      return true;
+    }),
+  };
+  await cleanCaches(caches);
+  expect(names).toEqual([CACHE_NAME]);
 });
 
 test("app files are cache first, and only a 200 is stored", async () => {
@@ -216,7 +285,7 @@ function sharePost(referrer: string): Request {
 }
 
 test("share_post_with_cross_origin_referrer_is_dropped", async () => {
-  for (const referrer of ["https://evil.example/page", "https://drop.example.com.evil.example/", "http://drop.example.com/", "about:client"]) {
+  for (const referrer of ["https://evil.example/page", "https://drop.example.com.evil.example/", "http://drop.example.com/", "HTTPS://EVIL.EXAMPLE/"]) {
     const { deps, outbox, fetch } = setup(async () => html());
     const res = await run(sharePost(referrer), deps);
     expect(res?.status).toBe(303);
@@ -228,11 +297,43 @@ test("share_post_with_cross_origin_referrer_is_dropped", async () => {
 });
 
 test("share_post_without_referrer_is_taken", async () => {
-  for (const referrer of ["", `${ORIGIN}/#/settings`]) {
+  // None, this origin, an app (Chrome may name the sharing app so), or nothing a URL parser takes:
+  // only a web page of another origin is dropped.
+  for (const referrer of ["", `${ORIGIN}/#/settings`, "android-app://com.example/", "not a url", "about:client"]) {
     const { deps, outbox } = setup(async () => html());
     expect((await run(sharePost(referrer), deps))?.status).toBe(303);
     expect(outbox).toHaveLength(1);
     expect(outbox[0]).toMatchObject({ text: "planted" });
+  }
+});
+
+test("only the app's own page becomes the shell", async () => {
+  const { deps, stores } = setup(async () => html("<p>another page</p>"));
+  await seedShell(deps);
+  const cache = await deps.caches.open(CACHE_NAME);
+  await cache.put(ORIGIN + "/assets/index-new.js", new Response("x"));
+  // A page the sign-in proxy serves on this origin, and any other path, is passed through untouched.
+  for (const path of ["/cdn-cgi/access/logout", "/some/route", "/%61pi/v1/me"]) {
+    expect(await (await run(navigation(path), deps))?.text()).toBe("<p>another page</p>");
+  }
+  // A redirected answer for `/` does not count either.
+  const redirected = setup(async () => {
+    const res = html();
+    Object.defineProperty(res, "redirected", { value: true });
+    return res;
+  });
+  await run(navigation("/"), redirected.deps);
+  expect(redirected.stores.get(CACHE_NAME)?.size ?? 0).toBe(0);
+  const store = stores.get(CACHE_NAME)!;
+  expect(await store.get(ORIGIN + "/")?.clone().text()).toBe("<p>the cached shell</p>");
+  expect(store.has(ORIGIN + "/assets/index-new.js")).toBe(true);
+});
+
+test("the shell is refreshed from / and /index.html, with any query", async () => {
+  for (const path of ["/", "/index.html", "/?source=pwa", "/index.html?x=1"]) {
+    const { deps, stores } = setup(async () => html());
+    await run(navigation(path), deps);
+    expect(await stores.get(CACHE_NAME)?.get(ORIGIN + "/")?.clone().text()).toBe(SHELL_HTML);
   }
 });
 
