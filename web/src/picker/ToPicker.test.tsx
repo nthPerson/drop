@@ -59,6 +59,19 @@ test("Feed first, then each machine by name with notify and its folders; phones 
   expect(screen.queryByText("mf-pc – Firefox")).toBeNull();
 });
 
+test("a connector device is never offered as a target", () => {
+  const connector = makeDevice({ id: "01JF0000000000000000CNNCTR", kind: "connector", name: "Claude (claude.ai)", online: null });
+  const { unmount } = render(
+    <ToPicker title="Send to" includeFeed devices={[...DEVICES, connector]} value={{ kind: "feed" }} wide onPick={vi.fn()} onClose={vi.fn()} />,
+  );
+  expect(rows().map(([name]) => name)).toEqual(["lark-server", "MF-PC", "thinkpad"]);
+  expect(screen.queryByText("Claude (claude.ai)")).toBeNull();
+  unmount();
+  picker({ devices: [connector] });
+  expect(screen.getByText("No machines yet. Add one in Settings.")).toBeVisible();
+  expect(screen.queryByText("Claude (claude.ai)")).toBeNull();
+});
+
 test("an offline machine says so, keeps a hollow dot, and can still be chosen", () => {
   const props = picker();
   const thinkpad = group("thinkpad");

@@ -7,6 +7,7 @@ import { byName } from "../lib/names";
 import { adoptMachine, leaveMachine } from "../machines/browserOn";
 import { StorageMeter } from "../ui/StorageMeter";
 import { AddMachine } from "./AddMachine";
+import { Connector } from "./Connector";
 
 interface Props {
   me: RegisteredMe;
@@ -21,7 +22,7 @@ interface Props {
   onDeviceChanged: (device: Device | null) => void;
 }
 
-/** Settings: the sections whose milestones have landed (This device, Add a machine, Storage). */
+/** Settings: the sections whose milestones have landed (This device, Add a machine, Claude connector, Storage). */
 export function Settings({ me, devices, devicesError, onRetryDevices, onRenamed, onDeviceChanged }: Props) {
   const kind = me.device.kind;
   return (
@@ -47,6 +48,7 @@ export function Settings({ me, devices, devicesError, onRetryDevices, onRenamed,
           )}
         </section>
         <AddMachine />
+        <Connector />
         <section className="settings-section" aria-labelledby="settings-storage">
           <h2 id="settings-storage" className="settings-heading">
             Storage

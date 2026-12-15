@@ -1,5 +1,10 @@
-import { RequestTimeoutError, SignedOutError } from "./client";
+import { AnswerLostError, RequestTimeoutError, SignedOutError } from "./client";
 import {
+  CONNECTOR_LOAD_FAILED,
+  CONNECTOR_OFF_TEXT,
+  CONNECTOR_REPLACE_TEXT,
+  connectorErrorText,
+  connectorSteps,
   deleteErrorText,
   deliveryErrorText,
   destinationText,
@@ -144,4 +149,47 @@ test("a failure with an unknown code, or without a message, is still a sentence"
   expect(receiptText(bare, true).text).toBe("Failed on thinkpad:inbox");
   const refused = new ApiError(409, { code: "made_up_code", message: "" });
   expect(deliveryErrorText(refused, "retry")).toBe("Couldn't retry. Try again.");
+});
+
+test("the connector's sentences", () => {
+  expect(CONNECTOR_REPLACE_TEXT).toBe(
+    "The old token stops working at once and Claude's queued deliveries are cancelled. You will need to remove and re-add the connector in Claude.",
+  );
+  expect(CONNECTOR_OFF_TEXT).toBe("Claude loses access at once and its queued deliveries are cancelled.");
+  for (const text of [CONNECTOR_REPLACE_TEXT, CONNECTOR_OFF_TEXT]) expect(text).toContain("queued deliveries are cancelled");
+
+  const url = "https://drop-mcp.example.com/mcp";
+  expect(connectorSteps(url)).toEqual([
+    "In Claude, open Settings → Connectors → Add custom connector.",
+    `URL: ${url}`,
+    "Under Advanced, choose API key and send it as Authorization: Bearer, then paste this token.",
+  ]);
+  expect(connectorSteps(url)[0]).toContain("Settings → Connectors → Add custom connector");
+  expect(connectorSteps(null)[1]).toBe("URL: the connector's own address, ending in /mcp (docs/SETUP.md, Part I)");
+
+  for (const action of ["create", "replace", "turn off"] as const) {
+    expect(connectorErrorText(new RequestTimeoutError(), action)).toContain("took too long");
+    expect(connectorErrorText(new AnswerLostError(), action)).toContain("may have");
+    expect(connectorErrorText(new SignedOutError(), action)).toBeNull();
+    expect(connectorErrorText(new ApiError(500, { code: "internal", message: "Internal error." }), action)).toContain(
+      "the server had a problem",
+    );
+    expect(connectorErrorText(new ApiError(502, { code: "http_502", message: "" }), action)).toContain(
+      "the server had a problem",
+    );
+    expect(connectorErrorText(new TypeError("Failed to fetch"), action)).toContain("can't reach the Drop server");
+  }
+  expect(connectorErrorText(new RequestTimeoutError(), "create")).toBe(
+    "Couldn't create the token: the Drop server took too long to answer. It may have made one all the same: if the connector shows as on, use Replace token to get a token you can see.",
+  );
+  expect(connectorErrorText(new AnswerLostError(), "replace")).toBe(
+    "The connection dropped before the Drop server answered, so it may have made a new token. If the connector shows as on, use Replace token to get one you can see.",
+  );
+  expect(connectorErrorText(new RequestTimeoutError(), "turn off")).toBe(
+    "Couldn't turn off the connector: the Drop server took too long to answer. It may have turned it off all the same: if it still shows as on, try again.",
+  );
+  expect(connectorErrorText(new ApiError(409, { code: "conflict", message: "The server's sentence." }), "replace")).toBe(
+    "Couldn't replace the token: The server's sentence.",
+  );
+  expect(CONNECTOR_LOAD_FAILED).toBe("Couldn't load the Claude connector.");
 });

@@ -111,6 +111,25 @@ test("no machines yet says so", () => {
   expect(screen.getByText("No machines yet.")).toBeVisible();
 });
 
+test("a connector device is not a machine", () => {
+  const connector = makeDevice({ id: "01JF0000000000000000CNNCTR", kind: "connector", name: "Claude (claude.ai)", online: null });
+  list({ devices: [...DEVICES, connector] });
+  expect(machineRows().map((r) => r.getAttribute("href"))).toEqual([
+    "#/machine/lark-server",
+    "#/machine/mf-pc",
+    "#/machine/thinkpad",
+  ]);
+  expect(screen.queryByText("Claude (claude.ai)")).toBeNull();
+  expect(within(screen.getByRole("list", { name: "Phones and tablets" })).getAllByRole("listitem")).toHaveLength(1);
+});
+
+test("a connector alone is no machine yet, and no phone", () => {
+  list({ devices: [makeDevice({ id: "01JF0000000000000000CNNCTR", kind: "connector", name: "Claude (claude.ai)", online: null })] });
+  expect(screen.getByText("No machines yet.")).toBeVisible();
+  expect(screen.queryByText("Phones and tablets")).toBeNull();
+  expect(screen.queryByText("Claude (claude.ai)")).toBeNull();
+});
+
 test("the machine shown now is the current row", () => {
   list({ current: "thinkpad" });
   expect(screen.getByRole("link", { name: "thinkpad offline" })).toHaveAttribute("aria-current", "page");

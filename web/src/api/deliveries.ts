@@ -205,3 +205,61 @@ export const UNREAD = "Unread";
 export function unreadCountText(count: number): string {
   return `${count} unread for this device`;
 }
+
+/** Settings → Claude connector: what "Replace token" asks before it acts (C5). */
+export const CONNECTOR_REPLACE_TEXT =
+  "The old token stops working at once and Claude's queued deliveries are cancelled. You will need to remove and re-add the connector in Claude.";
+
+/** Settings → Claude connector: what "Turn off" asks before it acts (C5). */
+export const CONNECTOR_OFF_TEXT = "Claude loses access at once and its queued deliveries are cancelled.";
+
+/** The connector's status could not be fetched. */
+export const CONNECTOR_LOAD_FAILED = "Couldn't load the Claude connector.";
+
+/**
+ * How to add the connector in Claude, shown with a token just made. `url` is the connector's
+ * address (`mcpUrl`); `null` when this page cannot know it (a local run), and then the step points
+ * to the hosting guide instead.
+ */
+export function connectorSteps(url: string | null): string[] {
+  return [
+    "In Claude, open Settings → Connectors → Add custom connector.",
+    url === null ? "URL: the connector's own address, ending in /mcp (docs/SETUP.md, Part I)" : `URL: ${url}`,
+    "Under Advanced, choose API key and send it as Authorization: Bearer, then paste this token.",
+  ];
+}
+
+/** The owner's requests about the connector's token. */
+export type ConnectorAction = "create" | "replace" | "turn off";
+
+const CONNECTOR_FAILED: Record<ConnectorAction, string> = {
+  create: "Couldn't create the token",
+  replace: "Couldn't replace the token",
+  "turn off": "Couldn't turn off the connector",
+};
+
+/**
+ * Why a request about the connector's token failed, as a sentence; `null` when signed out (the
+ * app-wide banner says so). Without an answer the server may have acted, so the sentence says
+ * what to look for in the status, which the section reloads: a token made but never shown is
+ * replaced, since it cannot be shown again.
+ */
+export function connectorErrorText(e: unknown, action: ConnectorAction): string | null {
+  if (e instanceof SignedOutError) return null;
+  const failed = CONNECTOR_FAILED[action];
+  const minting = action !== "turn off";
+  if (e instanceof RequestTimeoutError) {
+    return minting
+      ? `${failed}: the Drop server took too long to answer. It may have made one all the same: if the connector shows as on, use Replace token to get a token you can see.`
+      : `${failed}: the Drop server took too long to answer. It may have turned it off all the same: if it still shows as on, try again.`;
+  }
+  if (e instanceof AnswerLostError) {
+    return minting
+      ? "The connection dropped before the Drop server answered, so it may have made a new token. If the connector shows as on, use Replace token to get one you can see."
+      : `${failed}: the connection dropped before the Drop server answered, so it may have turned it off all the same. If it still shows as on, try again.`;
+  }
+  if (!(e instanceof ApiError)) return `${failed}: can't reach the Drop server.`;
+  // A server failure, or an answer without Drop's error body (a proxy's page): nothing to quote.
+  if (e.status >= 500 || e.code.startsWith("http_")) return `${failed}: the server had a problem. Try again.`;
+  return e.message ? `${failed}: ${e.message}` : `${failed}. Try again.`;
+}

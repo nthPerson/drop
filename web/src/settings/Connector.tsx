@@ -1,0 +1,269 @@
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { SignedOutError } from "../api/client";
+import { getConnector, mcpUrl, mintConnectorToken, turnOffConnector } from "../api/connector";
+import {
+  CONNECTOR_LOAD_FAILED,
+  CONNECTOR_OFF_TEXT,
+  CONNECTOR_REPLACE_TEXT,
+  connectorErrorText,
+  connectorSteps,
+  type ConnectorAction,
+} from "../api/deliveries";
+import { ApiError, type ConnectorStatus } from "../api/types";
+import { CopyButton } from "../feed/ItemActions";
+import { formatAgo } from "../lib/format";
+import { ignoreRepeatedPress } from "../picker/ToPicker";
+
+/** Which question is asked in place of the buttons. */
+type Asking = "replace" | "off" | null;
+/** Where focus goes after the next render, when the control it was on went away. */
+type Focus = "create" | "replace" | "off" | "cancel" | "token" | null;
+
+const BUSY_WORDS: Record<ConnectorAction, string> = {
+  create: "Creating…",
+  replace: "Replacing…",
+  "turn off": "Turning off…",
+};
+
+/** "On since 14 Dec 2026. Last used 5 minutes ago." (or "never": a new token has not been used). */
+function onText(c: ConnectorStatus): string {
+  const since = c.token_created_at
+    ? `On since ${new Date(c.token_created_at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}.`
+    : "On.";
+  return `${since} Last used ${c.last_used_at ? formatAgo(c.last_used_at, new Date()) : "never"}.`;
+}
+
+/**
+ * Settings → Claude connector (C5): create the connector's token, replace it, or turn it off.
+ * The token is a credential shown once: it lives in this component's state alone (never the
+ * address, storage or a log) and goes on "Done" or when the section is left. Replace and Turn
+ * off ask in place, as Delete does on a card. Each request is sent once per press, and one
+ * without an answer reloads the status, since the server may have acted all the same.
+ */
+export function Connector() {
+  const [status, setStatus] = useState<ConnectorStatus | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [token, setToken] = useState<string | null>(null);
+  const [asking, setAsking] = useState<Asking>(null);
+  const [busy, setBusy] = useState<ConnectorAction | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const questionId = useId();
+
+  const createRef = useRef<HTMLButtonElement>(null);
+  const replaceRef = useRef<HTMLButtonElement>(null);
+  const offRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const tokenRef = useRef<HTMLInputElement>(null);
+  const refocus = useRef<Focus>(null);
+  // Set at once, before the re-render that shows `busy`: a second press in the same frame sees it.
+  const inFlight = useRef(false);
+  // Each load and each answer that carries a status takes a number; an older load is ignored.
+  const generation = useRef(0);
+
+  const load = useCallback(async () => {
+    const mine = ++generation.current;
+    try {
+      const fresh = await getConnector();
+      if (generation.current !== mine) return;
+      setStatus(fresh);
+      setLoadFailed(false);
+    } catch {
+      if (generation.current !== mine) return;
+      setStatus(null);
+      setLoadFailed(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    // Left: whatever answer is still on its way is ignored.
+    return () => {
+      generation.current++;
+    };
+  }, [load]);
+
+  // The control that had focus went away: give it to the one that took its place. The new token
+  // takes it, so it is read out at once.
+  useEffect(() => {
+    const which = refocus.current;
+    refocus.current = null;
+    if (which === null) return;
+    const refs = { create: createRef, replace: replaceRef, off: offRef, cancel: cancelRef, token: tokenRef };
+    refs[which].current?.focus();
+  });
+
+  const ask = (question: Asking, focus: Focus) => {
+    refocus.current = focus;
+    setAsking(question);
+  };
+
+  const run = async (action: ConnectorAction) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(action);
+    setError(null);
+    try {
+      if (action === "turn off") {
+        const fresh = await turnOffConnector();
+        generation.current++;
+        setStatus(fresh);
+        setLoadFailed(false);
+        ask(null, "create");
+      } else {
+        const minted = await mintConnectorToken();
+        generation.current++;
+        setStatus(minted.connector);
+        setLoadFailed(false);
+        setToken(minted.token);
+        ask(null, "token");
+      }
+    } catch (e) {
+      setError(connectorErrorText(e, action));
+      ask(null, action === "turn off" ? "off" : action === "replace" ? "replace" : "create");
+      // No answer (given up, lost, or never sent): the server may have acted all the same, so the
+      // status is asked for again. Signed out, the app-wide banner says so and nothing is asked.
+      if (!(e instanceof ApiError) && !(e instanceof SignedOutError)) void load();
+    } finally {
+      inFlight.current = false;
+      setBusy(null);
+    }
+  };
+
+  const done = () => {
+    refocus.current = "replace";
+    setToken(null);
+  };
+
+  const on = status?.enabled === true;
+
+  return (
+    <section className="settings-section" aria-labelledby="settings-connector">
+      <h2 id="settings-connector" className="settings-heading">
+        Claude connector
+      </h2>
+      <p className="settings-note">
+        Claude can read the feed, post to it, and deliver to a machine's inbox folder. Nowhere else.
+      </p>
+      {token !== null ? (
+        <div className="enroll">
+          <div className="settings-form">
+            <label htmlFor="connector-token">Token</label>
+            <div className="field-row">
+              <input
+                id="connector-token"
+                ref={tokenRef}
+                className="field token-field"
+                type="text"
+                value={token}
+                readOnly
+                autoComplete="off"
+                spellCheck={false}
+                onFocus={(e) => e.currentTarget.select()}
+              />
+              <CopyButton text={token} className="text-btn" toast={false} />
+            </div>
+          </div>
+          <ol className="connector-steps">
+            {connectorSteps(mcpUrl(location.origin)).map((step) => (
+              <li key={step}>{step}</li>
+            ))}
+          </ol>
+          <p className="muted settings-note">This token is shown once. Drop keeps only a fingerprint of it.</p>
+          <div>
+            <button type="button" className="primary-btn" onClick={done}>
+              Done
+            </button>
+          </div>
+        </div>
+      ) : status === null ? (
+        loadFailed ? (
+          <div className="devices-error">
+            <p className="devices-error-text">{CONNECTOR_LOAD_FAILED}</p>
+            <button type="button" className="text-btn" onClick={() => void load()}>
+              Try again
+            </button>
+          </div>
+        ) : (
+          <p className="muted settings-note">Loading…</p>
+        )
+      ) : on ? (
+        <>
+          <p className="settings-note">{onText(status)}</p>
+          {asking === null ? (
+            <div className="field-row">
+              <button type="button" className="text-btn" ref={replaceRef} onClick={() => ask("replace", "cancel")}>
+                Replace token
+              </button>
+              <button type="button" className="text-btn danger" ref={offRef} onClick={() => ask("off", "cancel")}>
+                Turn off
+              </button>
+            </div>
+          ) : (
+            <div className="action-row confirm-row" role="group" aria-labelledby={questionId}>
+              <span id={questionId} className="confirm-question">
+                {asking === "replace" ? CONNECTOR_REPLACE_TEXT : CONNECTOR_OFF_TEXT}
+              </span>
+              <span className="confirm-buttons">
+                {/* Busy while the request is in flight, but focusable still (`aria-disabled`). */}
+                <button
+                  type="button"
+                  className="text-btn"
+                  ref={cancelRef}
+                  aria-disabled={busy !== null || undefined}
+                  onKeyDown={ignoreRepeatedPress}
+                  onClick={() => {
+                    if (!inFlight.current) ask(null, asking === "replace" ? "replace" : "off");
+                  }}
+                >
+                  Cancel
+                </button>
+                {asking === "replace" ? (
+                  <button
+                    type="button"
+                    className="text-btn"
+                    aria-disabled={busy !== null || undefined}
+                    onKeyDown={ignoreRepeatedPress}
+                    onClick={() => void run("replace")}
+                  >
+                    {busy === "replace" ? BUSY_WORDS.replace : "Replace"}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="text-btn danger"
+                    aria-disabled={busy !== null || undefined}
+                    onKeyDown={ignoreRepeatedPress}
+                    onClick={() => void run("turn off")}
+                  >
+                    {busy === "turn off" ? BUSY_WORDS["turn off"] : "Turn off"}
+                  </button>
+                )}
+              </span>
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <p className="settings-note">Not set up.</p>
+          <div>
+            <button
+              type="button"
+              className="primary-btn"
+              ref={createRef}
+              aria-disabled={busy !== null || undefined}
+              onKeyDown={ignoreRepeatedPress}
+              onClick={() => void run("create")}
+            >
+              {busy === "create" ? BUSY_WORDS.create : "Create token"}
+            </button>
+          </div>
+        </>
+      )}
+      {error && (
+        <p className="field-error" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}

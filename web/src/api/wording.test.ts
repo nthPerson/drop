@@ -49,6 +49,7 @@ test("the scan covers the components the delivery views are made of", () => {
   for (const file of [
     "../feed/PendingCard.tsx", "../settings/Settings.tsx", "../settings/AddMachine.tsx", "../shell/RouteLink.tsx",
     "../feed/Composer.tsx", "../machines/MachinePage.tsx", "../picker/ToPicker.tsx", "../preview/Preview.tsx",
+    "../settings/Connector.tsx",
   ]) {
     expect(paths).toContain(file);
   }

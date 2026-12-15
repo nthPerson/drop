@@ -109,6 +109,13 @@ test("the header shows the sender and the pin toggle; no emoji anywhere", () => 
   expect(container.textContent).not.toMatch(/\p{Extended_Pictographic}/u);
 });
 
+test("an item from the connector shows the sender Claude (claude.ai)", () => {
+  const connector: Device = { id: "01JF0000000000000000CNNCTR", name: "Claude (claude.ai)", kind: "connector" };
+  const { container } = render(card(text({ sender: connector })));
+  expect(container.querySelector(".card-sender")).toHaveTextContent(/^Claude \(claude\.ai\)$/);
+  expect(container.querySelector(".card-received")).not.toBeNull();
+});
+
 test("the name and the thumbnail open the preview", () => {
   const onOpen = vi.fn();
   render(card(make("image"), true, { onOpen }));

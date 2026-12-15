@@ -41,6 +41,14 @@ test("leaving a machine writes the device key before it forgets the kept browser
   expect(localStorage.getItem(BROWSER_DEVICE_KEY)).toBeNull();
 });
 
+test("a kept id that names the Claude connector never becomes this browser's device", () => {
+  const connector: Device = { id: "01JF0000000000000000CNNCTR", name: "Claude (claude.ai)", kind: "connector" };
+  localStorage.setItem(BROWSER_DEVICE_KEY, connector.id);
+  expect(leaveMachine([connector])).toBeNull();
+  expect(localStorage.getItem(DEVICE_KEY)).toBeNull();
+  expect(localStorage.getItem(BROWSER_DEVICE_KEY)).toBeNull();
+});
+
 test("when the kept browser is gone too, the device key goes first and then the kept id", () => {
   const writes = recordWrites();
   expect(leaveMachine([])).toBeNull();

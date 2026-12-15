@@ -802,6 +802,23 @@ a.text-btn:hover,
   flex: 1 1 220px;
 }
 
+/* Settings → Claude connector: the token just made, in monospace (read-only), then the steps to
+   add it in Claude. */
+.token-field {
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+.connector-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding-left: 20px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
 /* ---- Feed ---- */
 
 .feed {
