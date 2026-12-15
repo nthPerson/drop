@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { ACTION_TIMEOUT_MS, AnswerLostError, RequestTimeoutError } from "../api/client";
+import { NoTokenError } from "../api/connector";
 import { mcpUrl } from "../api/connector";
 import {
   CONNECTOR_LOAD_FAILED,
@@ -106,13 +107,17 @@ test("minting shows the token once with Copy and the steps; Done forgets it", as
   render(<Connector />);
   fireEvent.click(await screen.findByRole("button", { name: "Create token" }));
 
-  const field = await screen.findByRole("textbox", { name: "Token" });
+  const field = await screen.findByRole<HTMLInputElement>("textbox", { name: "Token" });
   expect(field).toHaveValue(TOKEN);
   expect(field).toHaveClass("token-field");
   expect(field).toHaveAttribute("readonly");
   expect(field).toHaveAttribute("autocomplete", "off");
   expect(field).toHaveAttribute("spellcheck", "false");
-  expect(field).toHaveFocus();
+  // Focus goes to Copy, not the field: a screen reader would read the token out unasked.
+  expect(field).not.toHaveFocus();
+  expect(screen.getByRole("button", { name: "Copy" })).toHaveFocus();
+  fireEvent.focus(field);
+  expect(field.selectionEnd! - field.selectionStart!).toBe(0);
   const [, init] = callsTo(f, MINT)[0];
   expect(init?.body).toBe("{}");
   expect(new Headers(init?.headers).get("Content-Type")).toBe("application/json");
@@ -356,4 +361,163 @@ test("all controls are buttons or inputs", async () => {
   check();
   fireEvent.click(screen.getByRole("button", { name: "Turn off" }));
   check();
+});
+
+// Fix round 1 (review of Task 7a).
+
+test("M1: a token whose status beside it is malformed is still shown, and the status is loaded again", async () => {
+  let gets = 0;
+  const f = serve({
+    [GET]: () => json(200, { connector: gets++ === 0 ? OFF : ON }),
+    [MINT]: () => json(201, { token: TOKEN, connector: { enabled: "yes" } }),
+  });
+  render(<Connector />);
+  fireEvent.click(await screen.findByRole("button", { name: "Create token" }));
+  expect(await screen.findByRole("textbox", { name: "Token" })).toHaveValue(TOKEN);
+  expect(screen.queryByRole("alert")).toBeNull();
+  await vi.waitFor(() => expect(callsTo(f, GET)).toHaveLength(2));
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  expect(await screen.findByText(`On since ${onSince(ON)}. Last used never.`)).toBeVisible();
+});
+
+test("M2: an answer without a token says the server answered without one, and reloads", async () => {
+  let gets = 0;
+  const f = serve({
+    [GET]: () => json(200, { connector: gets++ === 0 ? OFF : ON }),
+    [MINT]: () => json(201, { connector: ON }),
+  });
+  render(<Connector />);
+  fireEvent.click(await screen.findByRole("button", { name: "Create token" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(connectorErrorText(new NoTokenError(), "create") ?? "");
+  expect(alert).toHaveTextContent(/answered without/);
+  expect(alert).not.toHaveTextContent(/connection dropped/);
+  await vi.waitFor(() => expect(callsTo(f, GET)).toHaveLength(2));
+});
+
+test("M4: after a lost create, focus follows the reload to Replace token", async () => {
+  let gets = 0;
+  serve({
+    [GET]: () => json(200, { connector: gets++ === 0 ? OFF : ON }),
+    [MINT]: () => Promise.reject(new TypeError("Failed to fetch")),
+  });
+  render(<Connector />);
+  const create = await screen.findByRole("button", { name: "Create token" });
+  create.focus();
+  fireEvent.click(create);
+  const replace = await screen.findByRole("button", { name: "Replace token" });
+  await vi.waitFor(() => expect(replace).toHaveFocus());
+});
+
+test("M4: after a lost replace whose reload fails, focus goes to Try again", async () => {
+  let gets = 0;
+  serve({
+    [GET]: () => (gets++ === 0 ? json(200, { connector: ON }) : json(500, {})),
+    [MINT]: () => Promise.reject(new TypeError("Failed to fetch")),
+  });
+  render(<Connector />);
+  fireEvent.click(await screen.findByRole("button", { name: "Replace token" }));
+  const replace = within(screen.getByRole("group")).getByRole("button", { name: "Replace" });
+  replace.focus();
+  fireEvent.click(replace);
+  const retry = await screen.findByRole("button", { name: "Try again" });
+  await vi.waitFor(() => expect(retry).toHaveFocus());
+  expect(screen.getByRole("alert")).toHaveTextContent(connectorErrorText(new AnswerLostError(), "replace") ?? "");
+});
+
+test("M4: focus is not taken back when the owner has moved on", async () => {
+  let gets = 0;
+  serve({
+    [GET]: () => json(200, { connector: gets++ === 0 ? OFF : ON }),
+    [MINT]: () => Promise.reject(new TypeError("Failed to fetch")),
+  });
+  render(
+    <>
+      <button type="button">elsewhere</button>
+      <Connector />
+    </>,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Create token" }));
+  screen.getByRole("button", { name: "elsewhere" }).focus();
+  await screen.findByRole("button", { name: "Replace token" });
+  await vi.waitFor(() => expect(gets).toBe(2));
+  expect(screen.getByRole("button", { name: "elsewhere" })).toHaveFocus();
+});
+
+test("M5: Try again that succeeds clears the old sentence, and so does Done", async () => {
+  let gets = 0;
+  serve({
+    [GET]: () => (gets++ === 1 ? json(500, {}) : json(200, { connector: OFF })),
+    [MINT]: () => (gets < 3 ? Promise.reject(new TypeError("Failed to fetch")) : json(201, { token: TOKEN, connector: ON })),
+  });
+  render(<Connector />);
+  fireEvent.click(await screen.findByRole("button", { name: "Create token" }));
+  expect(await screen.findByRole("alert")).toBeVisible();
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("button", { name: "Create token" })).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("M5: Done clears a sentence left from before", async () => {
+  serve({
+    [GET]: () => json(200, { connector: ON }),
+    [MINT]: () => json(201, { token: NEW_TOKEN, connector: ON }),
+  });
+  const writeText = vi.fn(async () => {
+    throw new DOMException("denied", "NotAllowedError");
+  });
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  render(<Connector />);
+  fireEvent.click(await screen.findByRole("button", { name: "Replace token" }));
+  fireEvent.click(within(screen.getByRole("group")).getByRole("button", { name: "Replace" }));
+  await screen.findByRole("textbox", { name: "Token" });
+  fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+  expect(await screen.findByRole("alert")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("M6: a copy the browser refuses says so and points to the field", async () => {
+  serve({ [GET]: () => json(200, { connector: OFF }), [MINT]: () => json(201, { token: TOKEN, connector: ON }) });
+  const writeText = vi.fn(async () => {
+    throw new DOMException("denied", "NotAllowedError");
+  });
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  render(<Connector />);
+  fireEvent.click(await screen.findByRole("button", { name: "Create token" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Copy" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Copying did not work in this browser. Select the token in the field above and copy it from there.",
+  );
+  expect(screen.getByRole("alert")).not.toHaveTextContent(TOKEN);
+  expect(screen.queryByText("Copied")).toBeNull();
+});
+
+test("M7: a held key on Replace token or Turn off opens nothing", async () => {
+  serve({ [GET]: () => json(200, { connector: ON }) });
+  render(<Connector />);
+  const replace = await screen.findByRole("button", { name: "Replace token" });
+  expect(fireEvent.keyDown(replace, { key: "Enter", repeat: true })).toBe(false);
+  expect(fireEvent.keyDown(screen.getByRole("button", { name: "Turn off" }), { key: " ", repeat: true })).toBe(false);
+  expect(fireEvent.keyDown(replace, { key: "Enter" })).toBe(true);
+});
+
+test("M9: a reload still on its way after an error cannot replace a token made since", async () => {
+  let gets = 0;
+  let answerReload: (r: Response) => void = () => {};
+  let mints = 0;
+  serve({
+    [GET]: () => (gets++ === 0 ? json(200, { connector: OFF }) : new Promise<Response>((done) => (answerReload = done))),
+    [MINT]: () => (mints++ === 0 ? Promise.reject(new TypeError("Failed to fetch")) : json(201, { token: TOKEN, connector: ON })),
+  });
+  render(<Connector />);
+  fireEvent.click(await screen.findByRole("button", { name: "Create token" }));
+  await screen.findByRole("alert");
+  await vi.waitFor(() => expect(gets).toBe(2));
+  fireEvent.click(screen.getByRole("button", { name: "Create token" }));
+  expect(await screen.findByRole("textbox", { name: "Token" })).toHaveValue(TOKEN);
+  await act(async () => answerReload(json(200, { connector: OFF })));
+  expect(screen.getByRole("textbox", { name: "Token" })).toHaveValue(TOKEN);
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  expect(screen.getByText(`On since ${onSince(ON)}. Last used never.`)).toBeVisible();
 });

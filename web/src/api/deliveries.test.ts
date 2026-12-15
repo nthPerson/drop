@@ -1,4 +1,5 @@
 import { AnswerLostError, RequestTimeoutError, SignedOutError } from "./client";
+import { NoTokenError } from "./connector";
 import {
   CONNECTOR_LOAD_FAILED,
   CONNECTOR_OFF_TEXT,
@@ -182,7 +183,7 @@ test("the connector's sentences", () => {
   expect(connectorErrorText(new RequestTimeoutError(), "create")).toBe(
     "Couldn't create the token: the Drop server took too long to answer. It may have made one all the same: if the connector shows as on, use Replace token to get a token you can see.",
   );
-  expect(connectorErrorText(new AnswerLostError(), "replace")).toBe(
+  expect(connectorErrorText(new AnswerLostError(), "create")).toBe(
     "The connection dropped before the Drop server answered, so it may have made a new token. If the connector shows as on, use Replace token to get one you can see.",
   );
   expect(connectorErrorText(new RequestTimeoutError(), "turn off")).toBe(
@@ -192,4 +193,22 @@ test("the connector's sentences", () => {
     "Couldn't replace the token: The server's sentence.",
   );
   expect(CONNECTOR_LOAD_FAILED).toBe("Couldn't load the Claude connector.");
+});
+
+test("fix round 1: Replace's no-answer sentences say the old token may have stopped; an answer without a token says so", () => {
+  expect(connectorErrorText(new RequestTimeoutError(), "replace")).toBe(
+    "Couldn't replace the token: the Drop server took too long to answer. The old token may have stopped working already: replace it again to get one you can see.",
+  );
+  expect(connectorErrorText(new AnswerLostError(), "replace")).toBe(
+    "Couldn't replace the token: the connection dropped before the Drop server answered, so the old token may have stopped working already. Replace it again to get one you can see.",
+  );
+  expect(connectorErrorText(new NoTokenError(), "create")).toBe(
+    "Couldn't create the token: the Drop server answered without one, but it may have made one all the same. If the connector shows as on, use Replace token to get a token you can see.",
+  );
+  expect(connectorErrorText(new NoTokenError(), "replace")).toBe(
+    "Couldn't replace the token: the Drop server answered without the new one, and the old token may have stopped working already. Replace it again to get one you can see.",
+  );
+  for (const action of ["create", "replace", "turn off"] as const) {
+    expect(connectorErrorText(new NoTokenError(), action)).not.toMatch(/connection dropped/);
+  }
 });

@@ -16,8 +16,15 @@ import { ignoreRepeatedPress } from "../picker/ToPicker";
 
 /** Which question is asked in place of the buttons. */
 type Asking = "replace" | "off" | null;
-/** Where focus goes after the next render, when the control it was on went away. */
-type Focus = "create" | "replace" | "off" | "cancel" | "token" | null;
+/**
+ * Where focus goes after the next render, when the control it was on went away. `settled`: the
+ * main control of whatever the section now shows, after a reload or Done, and only when focus is
+ * still in the section (or was lost with the control that had it).
+ */
+type Focus = "create" | "replace" | "off" | "cancel" | "copy" | "settled" | null;
+
+/** Said when the browser refused to copy: the field is the way left. Never names the token. */
+const COPY_FAILED = "Copying did not work in this browser. Select the token in the field above and copy it from there.";
 
 const BUSY_WORDS: Record<ConnectorAction, string> = {
   create: "Creating…",
@@ -44,34 +51,43 @@ export function Connector() {
   const [status, setStatus] = useState<ConnectorStatus | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [token, setToken] = useState<string | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [asking, setAsking] = useState<Asking>(null);
   const [busy, setBusy] = useState<ConnectorAction | null>(null);
   const [error, setError] = useState<string | null>(null);
   const questionId = useId();
 
+  const sectionRef = useRef<HTMLElement>(null);
   const createRef = useRef<HTMLButtonElement>(null);
   const replaceRef = useRef<HTMLButtonElement>(null);
   const offRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
-  const tokenRef = useRef<HTMLInputElement>(null);
+  const copyRef = useRef<HTMLButtonElement>(null);
+  const retryRef = useRef<HTMLButtonElement>(null);
   const refocus = useRef<Focus>(null);
   // Set at once, before the re-render that shows `busy`: a second press in the same frame sees it.
   const inFlight = useRef(false);
   // Each load and each answer that carries a status takes a number; an older load is ignored.
   const generation = useRef(0);
 
-  const load = useCallback(async () => {
+  /**
+   * Asks for the status. `settle`: focus then goes to what the section shows (a reload after an
+   * error, Try again). `clearError`: a status that loads takes the sentence of an earlier failure
+   * away (Try again); a reload after an error keeps it, since it says what happened.
+   */
+  const load = useCallback(async ({ settle = false, clearError = false } = {}) => {
     const mine = ++generation.current;
+    let fresh: ConnectorStatus | null;
     try {
-      const fresh = await getConnector();
-      if (generation.current !== mine) return;
-      setStatus(fresh);
-      setLoadFailed(false);
+      fresh = await getConnector();
     } catch {
-      if (generation.current !== mine) return;
-      setStatus(null);
-      setLoadFailed(true);
+      fresh = null;
     }
+    if (generation.current !== mine) return;
+    if (settle) refocus.current = "settled";
+    setStatus(fresh);
+    setLoadFailed(fresh === null);
+    if (fresh !== null && clearError) setError(null);
   }, []);
 
   useEffect(() => {
@@ -82,13 +98,28 @@ export function Connector() {
     };
   }, [load]);
 
-  // The control that had focus went away: give it to the one that took its place. The new token
-  // takes it, so it is read out at once.
+  // The control that had focus went away: give it to the one that took its place. A new token
+  // never takes focus itself (a screen reader would read it out unasked): Copy beside it does.
   useEffect(() => {
     const which = refocus.current;
     refocus.current = null;
     if (which === null) return;
-    const refs = { create: createRef, replace: replaceRef, off: offRef, cancel: cancelRef, token: tokenRef };
+    if (which === "settled") {
+      const active = document.activeElement;
+      const here = active === null || active === document.body || sectionRef.current?.contains(active);
+      if (!here) return;
+    }
+    const settled =
+      token !== null
+        ? copyRef
+        : status === null
+          ? retryRef
+          : status.enabled
+            ? asking === null
+              ? replaceRef
+              : cancelRef
+            : createRef;
+    const refs = { create: createRef, replace: replaceRef, off: offRef, cancel: cancelRef, copy: copyRef, settled };
     refs[which].current?.focus();
   });
 
@@ -112,17 +143,24 @@ export function Connector() {
       } else {
         const minted = await mintConnectorToken();
         generation.current++;
-        setStatus(minted.connector);
-        setLoadFailed(false);
         setToken(minted.token);
-        ask(null, "token");
+        setCopyFailed(false);
+        // The token is live whatever came with it: show it, and ask for a status that makes sense.
+        if (minted.connector !== null) {
+          setStatus(minted.connector);
+          setLoadFailed(false);
+        } else {
+          void load();
+        }
+        ask(null, "copy");
       }
     } catch (e) {
       setError(connectorErrorText(e, action));
       ask(null, action === "turn off" ? "off" : action === "replace" ? "replace" : "create");
-      // No answer (given up, lost, or never sent): the server may have acted all the same, so the
-      // status is asked for again. Signed out, the app-wide banner says so and nothing is asked.
-      if (!(e instanceof ApiError) && !(e instanceof SignedOutError)) void load();
+      // No usable answer (given up, lost, never sent, or without a token): the server may have
+      // acted all the same, so the status is asked for again, and focus follows what it shows.
+      // Signed out, the app-wide banner says so and nothing is asked.
+      if (!(e instanceof ApiError) && !(e instanceof SignedOutError)) void load({ settle: true });
     } finally {
       inFlight.current = false;
       setBusy(null);
@@ -130,14 +168,16 @@ export function Connector() {
   };
 
   const done = () => {
-    refocus.current = "replace";
+    refocus.current = "settled";
     setToken(null);
+    setCopyFailed(false);
+    setError(null);
   };
 
   const on = status?.enabled === true;
 
   return (
-    <section className="settings-section" aria-labelledby="settings-connector">
+    <section className="settings-section" aria-labelledby="settings-connector" ref={sectionRef}>
       <h2 id="settings-connector" className="settings-heading">
         Claude connector
       </h2>
@@ -151,17 +191,26 @@ export function Connector() {
             <div className="field-row">
               <input
                 id="connector-token"
-                ref={tokenRef}
                 className="field token-field"
                 type="text"
                 value={token}
                 readOnly
                 autoComplete="off"
                 spellCheck={false}
-                onFocus={(e) => e.currentTarget.select()}
               />
-              <CopyButton text={token} className="text-btn" toast={false} />
+              <CopyButton
+                text={token}
+                className="text-btn"
+                toast={false}
+                buttonRef={copyRef}
+                onError={() => setCopyFailed(true)}
+              />
             </div>
+            {copyFailed && (
+              <p className="field-error" role="alert">
+                {COPY_FAILED}
+              </p>
+            )}
           </div>
           <ol className="connector-steps">
             {connectorSteps(mcpUrl(location.origin)).map((step) => (
@@ -170,7 +219,7 @@ export function Connector() {
           </ol>
           <p className="muted settings-note">This token is shown once. Drop keeps only a fingerprint of it.</p>
           <div>
-            <button type="button" className="primary-btn" onClick={done}>
+            <button type="button" className="primary-btn" onKeyDown={ignoreRepeatedPress} onClick={done}>
               Done
             </button>
           </div>
@@ -179,7 +228,12 @@ export function Connector() {
         loadFailed ? (
           <div className="devices-error">
             <p className="devices-error-text">{CONNECTOR_LOAD_FAILED}</p>
-            <button type="button" className="text-btn" onClick={() => void load()}>
+            <button
+              type="button"
+              className="text-btn"
+              ref={retryRef}
+              onClick={() => void load({ settle: true, clearError: true })}
+            >
               Try again
             </button>
           </div>
@@ -191,10 +245,22 @@ export function Connector() {
           <p className="settings-note">{onText(status)}</p>
           {asking === null ? (
             <div className="field-row">
-              <button type="button" className="text-btn" ref={replaceRef} onClick={() => ask("replace", "cancel")}>
+              <button
+                type="button"
+                className="text-btn"
+                ref={replaceRef}
+                onKeyDown={ignoreRepeatedPress}
+                onClick={() => ask("replace", "cancel")}
+              >
                 Replace token
               </button>
-              <button type="button" className="text-btn danger" ref={offRef} onClick={() => ask("off", "cancel")}>
+              <button
+                type="button"
+                className="text-btn danger"
+                ref={offRef}
+                onKeyDown={ignoreRepeatedPress}
+                onClick={() => ask("off", "cancel")}
+              >
                 Turn off
               </button>
             </div>

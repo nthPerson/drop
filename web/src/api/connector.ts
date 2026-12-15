@@ -1,6 +1,17 @@
 import { ACTION_TIMEOUT_MS, api, lostAnswer } from "./client";
 import type { ConnectorStatus } from "./types";
 
+/**
+ * The server answered a request for a new token, but without a token. It may have made one all
+ * the same, which can never be shown.
+ */
+export class NoTokenError extends Error {
+  constructor() {
+    super("No token in the Drop server's answer.");
+    this.name = "NoTokenError";
+  }
+}
+
 /** The answer is the connector's status as C3 describes it; anything else is not trusted. */
 function isStatus(v: unknown): v is ConnectorStatus {
   if (typeof v !== "object" || v === null) return false;
@@ -23,10 +34,11 @@ export async function getConnector(): Promise<ConnectorStatus> {
 /**
  * `POST /connector/token`: a new token, shown once; it replaces any token there was, and cancels
  * the connector's queued deliveries. It cannot be repeated safely, so an answer that never came
- * back is an `AnswerLostError` (`lostAnswer`), and one given up after `ACTION_TIMEOUT_MS` a
- * `RequestTimeoutError`.
+ * back is an `AnswerLostError` (`lostAnswer`), one given up after `ACTION_TIMEOUT_MS` a
+ * `RequestTimeoutError`, and one without a token a `NoTokenError`. A token is returned even when
+ * the status beside it is not one (`connector: null`): the token is live and can be shown only now.
  */
-export async function mintConnectorToken(): Promise<{ token: string; connector: ConnectorStatus }> {
+export async function mintConnectorToken(): Promise<{ token: string; connector: ConnectorStatus | null }> {
   let body: unknown;
   try {
     body = await api<unknown>("/connector/token", { method: "POST", body: {}, timeoutMs: ACTION_TIMEOUT_MS });
@@ -34,9 +46,9 @@ export async function mintConnectorToken(): Promise<{ token: string; connector: 
     throw lostAnswer(e);
   }
   const token = (body as { token?: unknown } | undefined)?.token;
-  // The server answered, so it acted: an answer without a token reads as a lost one.
-  if (typeof token !== "string" || token === "") throw lostAnswer(new Error("No token in the answer."));
-  return { token, connector: statusOf(body) };
+  if (typeof token !== "string" || token === "") throw new NoTokenError();
+  const connector = (body as { connector?: unknown }).connector;
+  return { token, connector: isStatus(connector) ? connector : null };
 }
 
 /** `DELETE /connector/token`: the token stops working and the connector's queued deliveries are cancelled. */

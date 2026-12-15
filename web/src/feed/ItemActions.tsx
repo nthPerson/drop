@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from "react";
 import { ACTION_TIMEOUT_MS, api } from "../api/client";
 import { deleteErrorText } from "../api/deliveries";
 import type { Delivery, DeviceInfo, Item } from "../api/types";
@@ -11,8 +11,24 @@ import { downloadUrl, safeHttpUrl, singleFile, zipUrl } from "./itemInfo";
 /** How long "Copied" shows after a copy. */
 export const COPIED_MS = 1500;
 
-/** Copy, with "Copied" beside it, or (on a phone card) in the toast above the composer. */
-export function CopyButton({ text, className, toast }: { text: string; className: string; toast: boolean }) {
+/**
+ * Copy, with "Copied" beside it, or (on a phone card) in the toast above the composer. `onError`
+ * hears of a copy the browser refused (an insecure context, no permission); without it nothing is
+ * said. `buttonRef` reaches the button, to give it focus.
+ */
+export function CopyButton({
+  text,
+  className,
+  toast,
+  onError,
+  buttonRef,
+}: {
+  text: string;
+  className: string;
+  toast: boolean;
+  onError?: () => void;
+  buttonRef?: Ref<HTMLButtonElement>;
+}) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -26,13 +42,14 @@ export function CopyButton({ text, className, toast }: { text: string; className
       if (toast) showToast("Copied");
       else setCopied(true);
     } catch {
-      // Clipboard access denied (insecure context or no permission): nothing to report.
+      // Clipboard access denied (insecure context or no permission): only a caller that asks hears of it.
+      onError?.();
     }
   };
 
   return (
     <>
-      <button type="button" className={className} onClick={() => void copy()}>
+      <button type="button" className={className} ref={buttonRef} onClick={() => void copy()}>
         Copy
       </button>
       {!toast && (

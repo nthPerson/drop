@@ -1,4 +1,5 @@
 import { AnswerLostError, RequestTimeoutError, SignedOutError } from "./client";
+import { NoTokenError } from "./connector";
 import { ApiError, type Delivery, type DeliveryResult } from "./types";
 
 /** `other`: a status this page does not know (a newer server's), said as the CLI says it. */
@@ -241,22 +242,35 @@ const CONNECTOR_FAILED: Record<ConnectorAction, string> = {
 /**
  * Why a request about the connector's token failed, as a sentence; `null` when signed out (the
  * app-wide banner says so). Without an answer the server may have acted, so the sentence says
- * what to look for in the status, which the section reloads: a token made but never shown is
- * replaced, since it cannot be shown again.
+ * what to do next; the section reloads the status meanwhile. A token made but never shown cannot
+ * be shown again, so it is replaced. A Replace is asked for while the connector is on, so its
+ * sentences say the old token may have stopped working already instead.
  */
 export function connectorErrorText(e: unknown, action: ConnectorAction): string | null {
   if (e instanceof SignedOutError) return null;
   const failed = CONNECTOR_FAILED[action];
-  const minting = action !== "turn off";
+  const createAgain = "If the connector shows as on, use Replace token to get a token you can see.";
+  const replaceAgain = "Replace it again to get one you can see.";
   if (e instanceof RequestTimeoutError) {
-    return minting
-      ? `${failed}: the Drop server took too long to answer. It may have made one all the same: if the connector shows as on, use Replace token to get a token you can see.`
-      : `${failed}: the Drop server took too long to answer. It may have turned it off all the same: if it still shows as on, try again.`;
+    const tooLong = `${failed}: the Drop server took too long to answer.`;
+    if (action === "create") return `${tooLong} It may have made one all the same: if the connector shows as on, use Replace token to get a token you can see.`;
+    if (action === "replace") return `${tooLong} The old token may have stopped working already: replace it again to get one you can see.`;
+    return `${tooLong} It may have turned it off all the same: if it still shows as on, try again.`;
   }
   if (e instanceof AnswerLostError) {
-    return minting
-      ? "The connection dropped before the Drop server answered, so it may have made a new token. If the connector shows as on, use Replace token to get one you can see."
-      : `${failed}: the connection dropped before the Drop server answered, so it may have turned it off all the same. If it still shows as on, try again.`;
+    if (action === "create") {
+      return "The connection dropped before the Drop server answered, so it may have made a new token. If the connector shows as on, use Replace token to get one you can see.";
+    }
+    if (action === "replace") {
+      return `${failed}: the connection dropped before the Drop server answered, so the old token may have stopped working already. ${replaceAgain}`;
+    }
+    return `${failed}: the connection dropped before the Drop server answered, so it may have turned it off all the same. If it still shows as on, try again.`;
+  }
+  if (e instanceof NoTokenError) {
+    if (action === "replace") {
+      return `${failed}: the Drop server answered without the new one, and the old token may have stopped working already. ${replaceAgain}`;
+    }
+    return `${failed}: the Drop server answered without one, but it may have made one all the same. ${createAgain}`;
   }
   if (!(e instanceof ApiError)) return `${failed}: can't reach the Drop server.`;
   // A server failure, or an answer without Drop's error body (a proxy's page): nothing to quote.
