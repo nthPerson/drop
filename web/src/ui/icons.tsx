@@ -4,10 +4,10 @@ import type { ReactNode } from "react";
  * Inline stroke icons on a 24-unit grid, drawn in `currentColor` so a CSS class colours them.
  * Always decorative: the control around an icon carries the words.
  */
-function Icon({ children, filled = false }: { children: ReactNode; filled?: boolean }) {
+function Icon({ children, filled = false, className }: { children: ReactNode; filled?: boolean; className?: string }) {
   return (
     <svg
-      className="icon"
+      className={className ? `icon ${className}` : "icon"}
       viewBox="0 0 24 24"
       width="20"
       height="20"
@@ -124,8 +124,8 @@ export const StarIcon = ({ filled }: { filled: boolean }) => (
 );
 
 /** A clock: an item about to expire. */
-export const ClockIcon = () => (
-  <Icon>
+export const ClockIcon = ({ className }: { className?: string }) => (
+  <Icon className={className}>
     <circle cx="12" cy="12" r="8.5" />
     <path d="M12 7.5V12l3 2" />
   </Icon>
@@ -145,9 +145,32 @@ export const MoreIcon = () => (
   </Icon>
 );
 
+/** A ring with a gap: a delivery in progress. */
+export const RingIcon = ({ className }: { className?: string }) => (
+  <Icon className={className}>
+    <path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5" />
+  </Icon>
+);
+
+/** A warning triangle: a delivery that failed. */
+export const TriangleIcon = ({ className }: { className?: string }) => (
+  <Icon className={className}>
+    <path d="M12 4.2l8.6 15.3H3.4z" />
+    <path d="M12 10v4.2M12 16.9h.01" />
+  </Icon>
+);
+
+/** A crossed circle: a delivery that was cancelled or expired. */
+export const XCircleIcon = ({ className }: { className?: string }) => (
+  <Icon className={className}>
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="M9.2 9.2l5.6 5.6M14.8 9.2l-5.6 5.6" />
+  </Icon>
+);
+
 /** A tick: done (Copied). */
-export const CheckIcon = () => (
-  <Icon>
+export const CheckIcon = ({ className }: { className?: string }) => (
+  <Icon className={className}>
     <path d="M5 12.5l4.5 4.5L19 7.5" />
   </Icon>
 );

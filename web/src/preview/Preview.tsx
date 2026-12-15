@@ -4,6 +4,7 @@ import { ApiError, type DeviceInfo, type Item } from "../api/types";
 import { FileTree } from "../feed/FileTree";
 import { ActionRow } from "../feed/ItemActions";
 import { Expiry } from "../feed/ItemCard";
+import { Receipts } from "../feed/Receipts";
 import { baseName, fileUrl, INLINE_TYPES, itemName, safeHttpUrl, singleFile, typeParts } from "../feed/itemInfo";
 import { BackIcon, CloseIcon, FileIcon } from "../ui/icons";
 
@@ -95,6 +96,8 @@ export function Preview({ id, devices, devicesError, onRetryDevices, thisDeviceI
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
+  const changed = (item: Item) => setState({ status: "ready", item });
+
   const retry = () => {
     setState({ status: "loading" });
     setAttempt((n) => n + 1);
@@ -144,7 +147,11 @@ export function Preview({ id, devices, devicesError, onRetryDevices, thisDeviceI
               <Content item={state.item} />
               <Details item={state.item} thisDeviceId={thisDeviceId} />
               <PreviewSection title="Deliveries">
-                <p className="preview-note">In the feed for every device. Not sent to a folder.</p>
+                {state.item.deliveries.length === 0 ? (
+                  <p className="preview-note">In the feed for every device. Not sent to a folder.</p>
+                ) : (
+                  <Receipts item={state.item} devices={devices} onChanged={changed} all />
+                )}
               </PreviewSection>
               {error && (
                 <p className="card-error" role="alert">
@@ -158,7 +165,7 @@ export function Preview({ id, devices, devicesError, onRetryDevices, thisDeviceI
                 devices={devices}
                 devicesError={devicesError}
                 onRetryDevices={onRetryDevices}
-                onChanged={(item) => setState({ status: "ready", item })}
+                onChanged={changed}
                 onRemoved={removed}
                 onError={setError}
               />

@@ -72,6 +72,8 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
   const { route, base, origin, back, navigate } = useRoute();
   const [activity, setActivity] = useState(0);
   const [sent, setSent] = useState<Item | null>(null);
+  // The last item deleted from its preview; the list under it drops the card once the preview is gone.
+  const [removed, setRemoved] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -97,6 +99,13 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
   );
   const closeMenu = useCallback(() => setMenuOpen(false), []);
   const openItem = useCallback((id: string) => navigate({ view: "item", id }), [navigate]);
+  const removedInPreview = useCallback(
+    (id: string) => {
+      setRemoved(id);
+      back();
+    },
+    [back],
+  );
   // Files dropped or pasted in any other view are sent from the feed, which is shown so their cards are seen.
   const onFeed = route.view === "feed";
   const showFeed = useCallback(() => {
@@ -143,6 +152,9 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
   if (wide && menuOpen) setMenuOpen(false);
   const sheetOpen = menuOpen && !wide;
   const deviceProps = { devices, devicesError, onRetryDevices: reloadDevices, onNavigate: navigate };
+  // Given to the lists only after the preview has closed and the shell is no longer inert, so the
+  // focus they move lands. Both lists drop the card; only the one shown moves the focus.
+  const removedProps = { removed: previewId === null ? removed : null, titleRef };
 
   return (
     <>
@@ -179,6 +191,7 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
             thisDeviceId={me.device.id}
             wide={wide}
             onOpen={openItem}
+            {...removedProps}
           />
           <footer className="composer-slot">
             <Toast />
@@ -197,6 +210,7 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
               thisDeviceId={me.device.id}
               wide={wide}
               onOpen={openItem}
+              {...removedProps}
             />
             {/* No composer here; the phone's Copy feedback still needs its toast. */}
             <div className="toast-anchor">
@@ -238,7 +252,7 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
           thisDeviceId={me.device.id}
           wide={wide}
           onClose={back}
-          onRemoved={back}
+          onRemoved={removedInPreview}
         />
       )}
       {sheetOpen && (

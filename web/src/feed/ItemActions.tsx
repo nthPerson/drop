@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { api, SignedOutError } from "../api/client";
+import { ACTION_TIMEOUT_MS, api, RequestTimeoutError, SignedOutError } from "../api/client";
 import { ApiError, type Delivery, type DeviceInfo, type Item } from "../api/types";
 import { deliverBody, deliverErrorText, type Target } from "../picker/target";
 import { ignoreRepeatedPress, ToPicker } from "../picker/ToPicker";
@@ -7,7 +7,8 @@ import { CheckIcon, MoreIcon, TrashIcon } from "../ui/icons";
 import { showToast } from "../ui/Toast";
 import { downloadUrl, safeHttpUrl, singleFile, zipUrl } from "./itemInfo";
 
-const COPIED_MS = 1500;
+/** How long "Copied" shows after a copy. */
+export const COPIED_MS = 1500;
 
 /** Copy, with "Copied" beside it, or (on a phone card) in the toast above the composer. */
 export function CopyButton({ text, className, toast }: { text: string; className: string; toast: boolean }) {
@@ -107,18 +108,25 @@ export function ActionRow({
     setAsking(yes);
   };
 
+  // One DELETE per press: set at once, before the re-render that shows `busy`.
+  const inFlight = useRef(false);
   const remove = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     onError(null);
     try {
-      await api<void>(`/items/${item.id}`, { method: "DELETE" });
+      await api<void>(`/items/${item.id}`, { method: "DELETE", timeoutMs: ACTION_TIMEOUT_MS });
       onRemoved?.(item.id);
     } catch (e) {
       // A signed-out error is shown by the app-wide banner instead.
-      if (e instanceof ApiError) onError(`Couldn't delete: ${e.message}`);
+      if (e instanceof RequestTimeoutError) {
+        onError("Couldn't delete: the Drop server took too long to answer. If the item is still here, try again.");
+      } else if (e instanceof ApiError) onError(`Couldn't delete: ${e.message}`);
       else if (!(e instanceof SignedOutError)) onError("Couldn't delete.");
       ask(false);
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   };
@@ -130,10 +138,26 @@ export function ActionRow({
           Delete this item for every device?
         </span>
         <span className="confirm-buttons">
-          <button type="button" className="text-btn" ref={cancelRef} disabled={busy} onClick={() => ask(false)}>
+          {/* Busy while the DELETE is in flight, but focusable still (`aria-disabled`). */}
+          <button
+            type="button"
+            className="text-btn"
+            ref={cancelRef}
+            aria-disabled={busy || undefined}
+            onKeyDown={ignoreRepeatedPress}
+            onClick={() => {
+              if (!inFlight.current) ask(false);
+            }}
+          >
             Cancel
           </button>
-          <button type="button" className="text-btn danger" disabled={busy} onClick={() => void remove()}>
+          <button
+            type="button"
+            className="text-btn danger"
+            aria-disabled={busy || undefined}
+            onKeyDown={ignoreRepeatedPress}
+            onClick={() => void remove()}
+          >
             <TrashIcon />
             Delete
           </button>
@@ -225,10 +249,11 @@ interface SendToProps {
 
 /**
  * "Send to…" (UI §5.3): the picker titled "Send this item to", without the Feed row; a choice posts
- * `POST /items/{id}/deliveries` and passes on the item the server returns. One request per pick:
- * while it is in flight the button is `aria-disabled` (it keeps focus) and opens nothing, and a
- * held key never presses it again. When the picker closes and focus went with it, focus comes back
- * to the button.
+ * `POST /items/{id}/deliveries` and passes on the item the server returns, whose receipts then
+ * show the new delivery. One request per pick: while it is in flight the button reads "Sending…",
+ * is `aria-disabled` (it keeps focus) and opens nothing, and a held key never presses it again; a
+ * request that never answers is given up after `ACTION_TIMEOUT_MS`. When the picker closes and
+ * focus went with it, focus comes back to the button.
  */
 function SendTo({ item, devices, devicesError, onRetryDevices, wide, onChanged, onError }: SendToProps) {
   const [open, setOpen] = useState(false);
@@ -260,6 +285,7 @@ function SendTo({ item, devices, devicesError, onRetryDevices, wide, onChanged, 
       const sent = await api<{ delivery: Delivery; item: Item }>(`/items/${item.id}/deliveries`, {
         method: "POST",
         body: deliverBody(to),
+        timeoutMs: ACTION_TIMEOUT_MS,
       });
       onChanged?.(sent.item);
     } catch (e) {
@@ -288,7 +314,7 @@ function SendTo({ item, devices, devicesError, onRetryDevices, wide, onChanged, 
         onKeyDown={ignoreRepeatedPress}
         onClick={toggle}
       >
-        Send to…
+        {sending ? "Sending…" : "Send to…"}
       </button>
       {open && (
         <ToPicker

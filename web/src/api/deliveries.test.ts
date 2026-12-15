@@ -1,5 +1,6 @@
-import { destinationText, receiptText } from "./deliveries";
-import type { Delivery, DeliveryResult, Device } from "./types";
+import { RequestTimeoutError, SignedOutError } from "./client";
+import { deliveryErrorText, destinationText, receiptText } from "./deliveries";
+import { ApiError, type Delivery, type DeliveryResult, type Device } from "./types";
 
 const thinkpad: Device = { id: "01JF0000000000000000THINKP", name: "thinkpad", kind: "machine" };
 const mfpc: Device = { id: "01JF00000000000000000MFPC0", name: "mf-pc", kind: "machine" };
@@ -62,4 +63,23 @@ test("destinations", () => {
   expect(destinationText(d({ root: "downloads", sub: "receipts" }))).toBe("thinkpad:downloads/receipts");
   expect(destinationText(d({ root: "inbox", sub: "" }))).toBe("thinkpad:inbox");
   expect(destinationText(d({ mode: "notify", root: null }))).toBe("thinkpad");
+});
+
+const conflict = (code: string, message = "The server's sentence.") => new ApiError(409, { code, message });
+
+test.each([
+  ["retry", conflict("not_retryable"), "Couldn't retry: only a failed delivery can be retried, while its item is in the feed and its machine is enrolled."],
+  ["cancel", conflict("not_cancellable"), "Couldn't cancel: the delivery has already finished."],
+  ["dismiss", conflict("not_final"), "Couldn't dismiss: the delivery has not finished yet."],
+  ["retry", new ApiError(404, { code: "not_found", message: "Not found." }), "Couldn't retry: this delivery is no longer there."],
+  ["dismiss", new ApiError(404, { code: "not_found", message: "Not found." }), "Couldn't dismiss: this delivery is no longer there."],
+  ["send", new ApiError(404, { code: "not_found", message: "Not found." }), "Couldn't send: this item is no longer in the feed."],
+  ["cancel", new SignedOutError(), "Couldn't cancel: you're signed out. Sign in again, then try once more."],
+  ["retry", new TypeError("Failed to fetch"), "Couldn't retry: can't reach the Drop server."],
+  ["dismiss", new ApiError(500, { code: "internal", message: "Something broke." }), "Couldn't dismiss: the server had a problem. Try again."],
+  ["cancel", conflict("something_new", "A new sentence."), "Couldn't cancel: A new sentence."],
+  ["retry", new RequestTimeoutError(), "The Drop server took too long to answer. If nothing changes here, try again."],
+  ["send", new RequestTimeoutError(), "The Drop server took too long to answer. If nothing changes here, try again."],
+] as const)("a failed %s is reported in a sentence: %s", (action, error, text) => {
+  expect(deliveryErrorText(error, action)).toBe(text);
 });

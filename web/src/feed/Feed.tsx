@@ -1,9 +1,10 @@
-import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { api, SignedOutError, waitForSignIn } from "../api/client";
 import { subscribe } from "../api/events";
 import { ApiError, type DeviceInfo, type Item, type ItemPage } from "../api/types";
 import { dayKey, dayLabel } from "../lib/format";
 import { ItemCard } from "./ItemCard";
+import { Notices } from "./Notices";
 
 const PAGE_SIZE = 50;
 const STICK_THRESHOLD_PX = 80;
@@ -70,6 +71,21 @@ export function removeItem(state: FeedState, id: string): FeedState {
   return { ...state, items: state.items.filter((x) => x.id !== id) };
 }
 
+/** The cards just below and just above an item (`null` at either end); `undefined` when it is not listed. */
+export interface Neighbours {
+  after: string | null;
+  before: string | null;
+}
+
+export function neighboursOf(state: FeedState, id: string): Neighbours | undefined {
+  const i = state.items.findIndex((x) => x.id === id);
+  if (i < 0) return undefined;
+  return { after: state.items[i + 1]?.id ?? null, before: state.items[i - 1]?.id ?? null };
+}
+
+/** How many dropped cards' neighbours are remembered, for a `removed` that arrives after the drop. */
+const REMEMBERED = 20;
+
 /**
  * Takes a fresh copy of one item into a filtered view: it stays (or joins) while it matches the
  * view's filter and leaves once it does not, as an item unpinned in the Pinned view.
@@ -110,6 +126,22 @@ interface Props {
   wide: boolean;
   /** Opens an item's preview. */
   onOpen: (id: string) => void;
+  /**
+   * An item just deleted from its preview, given once the preview has closed: its card goes at
+   * once, without waiting for `item.deleted` (which then changes nothing), and focus moves to the
+   * card that was below it, else the one above, else the view's title. If the event got there
+   * first, the card's place is remembered from then.
+   */
+  removed?: string | null;
+  /** The view's `h1`, which takes the focus when the last card goes. */
+  titleRef?: RefObject<HTMLElement | null>;
+}
+
+/** Where focus goes in a card: its name (or thumbnail), else its first action (a text card has no name). */
+function focusTarget(card: Element | null): HTMLElement | null {
+  if (!card) return null;
+  const name = card.querySelector<HTMLElement>(".name-btn, .thumb-btn");
+  return name ?? card.querySelector<HTMLElement>(".action-row button, .action-row a");
 }
 
 export function Feed({
@@ -124,8 +156,13 @@ export function Feed({
   thisDeviceId,
   wide,
   onOpen,
+  removed = null,
+  titleRef,
 }: Props) {
   const [state, setState] = useState<FeedState>({ items: [], nextBefore: null, loaded: false });
+  // Goes up on every `delivery.expired` and on every stream (re)open: the notices are fetched again.
+  const [noticesKey, setNoticesKey] = useState(0);
+  const showNotices = query === "";
   const [loadError, setLoadError] = useState<string | null>(null);
   const [olderStatus, setOlderStatus] = useState<"idle" | "loading" | "error">("idle");
 
@@ -185,15 +222,31 @@ export function Feed({
     }
   }, [list]);
 
+  // Where each recently dropped card stood. The server's `item.deleted` can reach the page before
+  // the DELETE's own answer, so the card a preview deleted may be gone when `removed` arrives.
+  const dropped = useRef(new Map<string, Neighbours>());
+  /** Takes a deleted or expired item's card away, remembering its neighbours. */
+  const drop = useCallback((id: string) => {
+    setState((s) => {
+      // Idempotent, so a second run of this updater (StrictMode) records the same thing.
+      const around = neighboursOf(s, id);
+      if (around) {
+        dropped.current.set(id, around);
+        if (dropped.current.size > REMEMBERED) dropped.current.delete(dropped.current.keys().next().value as string);
+      }
+      return removeItem(s, id);
+    });
+  }, []);
+
   const refetch = useCallback(async (id: string) => {
     try {
       const item = await api<Item>(`/items/${id}`);
       const belongs = matchesRef.current;
       setState((s) => applyFetched(s, item, belongs));
     } catch (e) {
-      if (e instanceof ApiError && e.status === 404) setState((s) => removeItem(s, id));
+      if (e instanceof ApiError && e.status === 404) drop(id);
     }
-  }, []);
+  }, [drop]);
 
   useEffect(() => {
     void loadFirstPage();
@@ -210,17 +263,39 @@ export function Feed({
       subscribe(
         (e) => {
           notifyActivity();
+          if (e.type === "delivery.expired") setNoticesKey((n) => n + 1);
           if (!e.item_id) return;
           if (e.type === "item.deleted" || e.type === "item.expired") {
-            setState((s) => removeItem(s, e.item_id as string));
+            drop(e.item_id);
           } else {
             void refetch(e.item_id);
           }
         },
-        { onOpen: () => void refreshNewest() },
+        {
+          onOpen: () => {
+            void refreshNewest();
+            setNoticesKey((n) => n + 1);
+          },
+        },
       ),
-    [refetch, refreshNewest],
+    [drop, refetch, refreshNewest],
   );
+
+  // A card deleted from its preview: dropped now unless an event did it first, and the focus goes to
+  // the card that was below it, else the one above, else the title. Once per id.
+  const handledRemoved = useRef<string | null>(null);
+  useEffect(() => {
+    if (removed === null || removed === handledRemoved.current) return;
+    handledRemoved.current = removed;
+    const around = neighboursOf(state, removed) ?? dropped.current.get(removed);
+    if (!around) return; // never in this list: the focus is not ours to move
+    if (neighboursOf(state, removed)) drop(removed);
+    const el = scrollRef.current;
+    // A hidden list (the feed under Pinned) drops the card but leaves the focus alone.
+    if (!el || el.closest("[hidden]")) return;
+    const card = (id: string | null) => (id === null ? null : el.querySelector(`[data-item-id="${id}"]`));
+    (focusTarget(card(around.after)) ?? focusTarget(card(around.before)) ?? titleRef?.current)?.focus();
+  }, [removed, state, drop, titleRef]);
 
   // Keep the view pinned to the newest item, or steady while an older page is prepended.
   useLayoutEffect(() => {
@@ -280,6 +355,7 @@ export function Feed({
 
   return (
     <main className="feed" ref={scrollRef} onScroll={onScroll}>
+      {showNotices && <Notices refreshKey={noticesKey} />}
       <div className="feed-inner" ref={innerRef}>
         {loaded && nextBefore && (
           <div className="feed-more" ref={sentinelRef}>

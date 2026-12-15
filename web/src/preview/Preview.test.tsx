@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { controls } from "../test/controls";
-import type { DeviceInfo, Entry, Item } from "../api/types";
+import type { Delivery, DeviceInfo, Entry, Item } from "../api/types";
 import { makeDevice, makeItem } from "../test/factories";
 import { Preview } from "./Preview";
 
@@ -241,4 +241,68 @@ test("phone: the preview behind the Send to… sheet is inert until the sheet cl
   expect(preview.closest("[inert]")).not.toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Close" }));
   expect(preview.closest("[inert]")).toBeNull();
+});
+
+const sentTo = (id: string, over: Partial<Delivery>): Delivery => ({
+  id,
+  item_id: ID,
+  item_label: "report.pdf",
+  target: { id: THINKPAD.id, name: "thinkpad", kind: "machine" },
+  mode: "folder",
+  root: "inbox",
+  sub: "",
+  status: "pending",
+  attempt: 1,
+  requested_via: "web",
+  requested_by: null,
+  created_at: "2026-12-14T10:40:00Z",
+  updated_at: "2026-12-14T10:40:07Z",
+  result: null,
+  error: null,
+  dismissed: false,
+  ...over,
+});
+
+test("Deliveries lists a receipt line for each delivery, and no longer the feed-only sentence", async () => {
+  serve({
+    ...file("report.pdf", "application/pdf"),
+    deliveries: [
+      sentTo("01JF8Z3Q4X5Y6Z7A8B9C0DEL01", {
+        status: "delivered",
+        result: { path: "/home/o/Drop/report.pdf", placed: ["report.pdf"], renames: [] },
+      }),
+      sentTo("01JF8Z3Q4X5Y6Z7A8B9C0DEL02", { root: "downloads" }),
+    ],
+  });
+  open();
+  const section = await screen.findByRole("region", { name: "Deliveries" });
+  expect(within(section).getAllByRole("listitem").map((l) => l.querySelector(".receipt-text")?.textContent)).toEqual([
+    "Delivered to thinkpad:inbox/report.pdf",
+    "Queued for thinkpad:downloads — thinkpad is offline",
+  ]);
+  expect(within(section).queryByText("In the feed for every device. Not sent to a folder.")).toBeNull();
+});
+
+test("the preview shows every receipt, never 'and N more'", async () => {
+  const many = [1, 2, 3, 4, 5].map((n) => sentTo(`01JF8Z3Q4X5Y6Z7A8B9C0DEL0${n}`, {}));
+  serve({ ...file("report.pdf", "application/pdf"), deliveries: many });
+  open();
+  const section = await screen.findByRole("region", { name: "Deliveries" });
+  expect(within(section).getAllByRole("listitem")).toHaveLength(5);
+  expect(within(section).queryByRole("button", { name: /more$/ })).toBeNull();
+});
+
+test("Retry in the preview shows the answered state at once", async () => {
+  const failedOne = sentTo("01JF8Z3Q4X5Y6Z7A8B9C0DEL01", { status: "failed", error: { code: "x", message: "No." } });
+  serve({ ...file("report.pdf", "application/pdf"), deliveries: [failedOne] });
+  const serveItem = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+    url === `/api/v1/deliveries/${failedOne.id}/retry`
+      ? new Response(JSON.stringify({ ...failedOne, status: "pending", error: null, attempt: 2 }), { status: 200 })
+      : serveItem(url, init),
+  );
+  open();
+  const section = await screen.findByRole("region", { name: "Deliveries" });
+  await act(async () => fireEvent.click(within(section).getByRole("button", { name: "Retry" })));
+  expect(within(section).getByRole("listitem")).toHaveTextContent("Queued for thinkpad:inbox — thinkpad is offline");
 });

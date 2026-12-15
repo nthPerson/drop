@@ -2,7 +2,7 @@ import { act, render, screen } from "@testing-library/react";
 import { createElement } from "react";
 import type { FeedEvent, Item, ItemPage } from "../api/types";
 import { makeItem } from "../test/factories";
-import { applyFetched, Feed, type FeedState, mergePage, refreshMerge, removeItem, upsert } from "./Feed";
+import { applyFetched, Feed, type FeedState, mergePage, neighboursOf, refreshMerge, removeItem, upsert } from "./Feed";
 
 /** The event stream, driven by hand: `open()` is a (re)connect, `emit()` an event. */
 const stream = vi.hoisted(() => ({
@@ -195,4 +195,55 @@ describe("a feed with a query", () => {
     await act(async () => stream.onEvent?.({ seq: 2, type: "item.deleted", item_id: B, at: "2026-12-14T10:44:00Z" }));
     expect(screen.getByText("Nothing is pinned.")).toBeVisible();
   });
+});
+
+describe("the unfiltered feed's notices", () => {
+  const NOTICES = "/api/v1/deliveries?status=expired&dismissed=false";
+  let expired: unknown[];
+  let urls: string[];
+
+  beforeEach(() => {
+    urls = [];
+    expired = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        if (url === NOTICES) return new Response(JSON.stringify({ deliveries: expired, next_before: null }), { status: 200 });
+        return new Response(JSON.stringify({ items: [], next_before: null }), { status: 200 });
+      }),
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  test("are fetched on load and again after a delivery.expired event, and sit above the list", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    render(createElement(Feed, { devices: null, thisDeviceId: "01JF0000000000000000000ME0", wide: true, onOpen: () => {} }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(urls.filter((u) => u === NOTICES)).toHaveLength(1);
+    expired = [{
+      id: "01JF8Z3Q4X5Y6Z7A8B9C0DEL01", item_id: null, item_label: "report.pdf",
+      target: { id: "01JF0000000000000000THINKP", name: "thinkpad", kind: "machine" },
+      mode: "folder", root: "inbox", sub: "", status: "expired", attempt: 1, requested_via: "web", requested_by: null,
+      created_at: "2026-12-14T10:40:00Z", updated_at: "2027-01-13T10:40:00Z", result: null,
+      error: { code: "expired", message: "Expired." }, dismissed: false,
+    }];
+    await act(async () => stream.onEvent?.({ seq: 1, type: "delivery.expired", item_id: null, at: "2027-01-13T10:40:00Z" }));
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    expect(urls.filter((u) => u === NOTICES)).toHaveLength(2);
+    const notice = screen.getByText("Not delivered: “report.pdf” expired before thinkpad came online.");
+    const list = document.querySelector(".feed-inner") as HTMLElement;
+    expect(notice.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+test("neighboursOf names the cards below and above, null at the ends, undefined when not listed", () => {
+  const s = state(["A", "B", "C"], null);
+  expect(neighboursOf(s, "B")).toEqual({ after: "C", before: "A" });
+  expect(neighboursOf(s, "A")).toEqual({ after: "B", before: null });
+  expect(neighboursOf(s, "C")).toEqual({ after: null, before: "B" });
+  expect(neighboursOf(s, "Z")).toBeUndefined();
 });

@@ -1230,6 +1230,165 @@ a.text-btn:hover,
   margin-left: auto;
 }
 
+/* ---- Receipts (UI §5.4): one line per delivery between the body and the actions. The icon
+   carries the state's colour; the words stay muted (a failure's in the text colour). ---- */
+
+.receipts {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.receipt-list {
+  align-self: stretch;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Focusable from script only (after Retry or Cancel, or "and N more"), to keep the reader's place. */
+.receipt {
+  border-radius: var(--control-radius);
+}
+
+/* Icon, words, action on one row; long words wrap in their own column. */
+.receipt-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--control-height);
+  font-size: 14px;
+}
+
+.receipt-line > .icon {
+  width: 18px;
+  height: 18px;
+}
+
+.receipt-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
+.receipt-line > .receipt-text,
+.receipt-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.receipt-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+}
+
+.receipt[data-state="failed"] .receipt-text {
+  color: var(--text);
+}
+
+.receipt[data-state="progress"] .receipt-icon {
+  color: var(--transferring);
+  animation: receipt-turn 1.6s linear infinite;
+}
+
+.receipt[data-state="queued"] .receipt-icon {
+  color: var(--connecting);
+}
+
+.receipt[data-state="delivered"] .receipt-icon,
+.receipt[data-state="notified"] .receipt-icon {
+  color: var(--completed);
+}
+
+.receipt[data-state="failed"] .receipt-icon {
+  color: var(--failed);
+}
+
+.receipt[data-state="cancelled"] .receipt-icon,
+.receipt[data-state="expired"] .receipt-icon {
+  color: var(--muted);
+}
+
+@keyframes receipt-turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* A delivered line copies the full path: a control, but reading as the line it is. */
+.receipt-copy {
+  min-width: 0;
+  min-height: var(--control-height);
+  margin-left: -6px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--control-radius);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.receipt-copy:hover {
+  background: var(--selected);
+}
+
+.receipt-action {
+  flex: none;
+}
+
+.receipts-more {
+  margin-left: -10px;
+}
+
+/* ---- Notices: expired deliveries, above the feed until dismissed ---- */
+
+/* Stays at the top while the feed scrolls under it; as wide as the cards (the feed's padding). */
+.notices {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 12px 12px 0;
+  background: var(--canvas);
+}
+
+.notice-list {
+  max-height: 40vh;
+  margin: 0;
+  padding: 4px 12px;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.notice-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--control-height);
+  font-size: 14px;
+}
+
+.notice-icon {
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+}
+
+.notice-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
 /* ---- Toast: short feedback above the composer (phone) ---- */
 
 .toast {
@@ -1615,6 +1774,10 @@ audio.preview-media {
     padding: 16px 24px 20px;
   }
 
+  .notices {
+    padding: 16px 24px 0;
+  }
+
   .settings-inner,
   .page-inner {
     padding: 24px 24px 32px;
@@ -1667,6 +1830,14 @@ audio.preview-media {
   .toast,
   .command-text {
     border: 1px solid CanvasText;
+  }
+
+  .receipt-copy {
+    border: 1px solid ButtonText;
+  }
+
+  .notice-list {
+    border-color: CanvasText;
   }
 
   .field-error,

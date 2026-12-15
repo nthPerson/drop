@@ -1,18 +1,25 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { DEVICE_KEY } from "../api/client";
-import type { Device, DeviceInfo } from "../api/types";
+import type { Device, DeviceInfo, Item } from "../api/types";
 import { App } from "../App";
 import { BROWSER_DEVICE_KEY } from "../machines/browserOn";
-import { LIMITS, makeDevice, makeMe } from "../test/factories";
+import { LIMITS, makeDevice, makeItem, makeMe } from "../test/factories";
 
-// The shell is under test, not the feed: no event stream, no item pages.
+// The shell is under test, not the feed: no event stream, no item pages. The tests of deleting from
+// the preview switch the real feed on (`realFeed.on`), with an event stream that never sends.
 const feedActivity = vi.hoisted(() => ({ current: null as (() => void) | null }));
-vi.mock("../feed/Feed", () => ({
-  Feed: ({ query, empty, onActivity }: { query?: string; empty?: string; onActivity?: () => void }) => {
-    if (!query) feedActivity.current = onActivity ?? null;
-    return <main className="feed">{query ? `feed ${query}: ${empty}` : "feed"}</main>;
-  },
-}));
+const realFeed = vi.hoisted(() => ({ on: false }));
+vi.mock("../feed/Feed", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../feed/Feed")>();
+  return {
+    Feed: (props: Parameters<typeof actual.Feed>[0]) => {
+      if (realFeed.on) return <actual.Feed {...props} />;
+      const { query, empty, onActivity } = props;
+      if (!query) feedActivity.current = onActivity ?? null;
+      return <main className="feed">{query ? `feed ${query}: ${empty}` : "feed"}</main>;
+    },
+  };
+});
 vi.mock("../feed/Composer", () => ({ Composer: () => <div>composer</div> }));
 
 const THIS: Device = { id: "01JF0000000000000000000ME0", name: "mf-pc", kind: "browser" };
@@ -79,6 +86,7 @@ beforeEach(() => {
   serve();
 });
 afterEach(() => {
+  realFeed.on = false;
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -509,5 +517,114 @@ describe("narrow", () => {
     resize(false);
     expect(await screen.findByRole("button", { name: "Menu" })).toBeVisible();
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+describe("deleting from the preview", () => {
+  const A = "01JF0000000000000000000AAA";
+  const B = "01JF0000000000000000000BBB";
+  const C = "01JF0000000000000000000CCC";
+  const fileItem = (id: string, name: string): Item =>
+    makeItem({
+      id,
+      kind: "file",
+      sender: THIS,
+      total_bytes: 10,
+      file_count: 1,
+      entries: [{ idx: 0, path: name, type: "file", size: 10, mime: "application/pdf", has_thumb: false }],
+    });
+  let items: Item[];
+  /** The real feed's event stream: open, and silent unless a test emits on it. */
+  let emit: ((type: string, itemId: string) => void) | null;
+  /** The server's `item.deleted` reaches the page before the DELETE's own answer, as it can. */
+  let eventFirst: boolean;
+
+  /** Serves `/items` (newest first) and the items, with the shell's routes from `serve()`. */
+  function serveItems(...listed: Item[]) {
+    items = listed;
+    const shellRoutes = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/items?limit=50") return json({ items: [...items].reverse(), next_before: null });
+      const id = /^\/api\/v1\/items\/(\w+)$/.exec(url)?.[1];
+      const found = items.find((x) => x.id === id);
+      if (found && init?.method === "DELETE") {
+        items = items.filter((x) => x.id !== id); // the server deletes it
+        if (eventFirst) act(() => emit?.("item.deleted", found.id));
+        return new Response(null, { status: 204 });
+      }
+      if (found) return json(found);
+      return shellRoutes(url, init);
+    });
+  }
+
+  beforeEach(() => {
+    realFeed.on = true;
+    emit = null;
+    eventFirst = false;
+    let seq = 0;
+    vi.stubGlobal(
+      "EventSource",
+      class {
+        static CLOSED = 2;
+        readyState = 1;
+        listeners = new Map<string, (e: MessageEvent<string>) => void>();
+        constructor() {
+          emit = (type, itemId) =>
+            this.listeners.get(type)?.(
+              new MessageEvent(type, { data: JSON.stringify({ seq: ++seq, type, item_id: itemId, at: "2026-12-14T10:43:00Z" }) }),
+            );
+        }
+        addEventListener(type: string, cb: (e: MessageEvent<string>) => void) {
+          this.listeners.set(type, cb);
+        }
+        close() {}
+      },
+    );
+  });
+
+  async function deleteInPreview(name: string) {
+    fireEvent.click(await screen.findByRole("button", { name }));
+    const preview = await screen.findByRole("dialog", { name });
+    await within(preview).findByTestId("preview-actions");
+    fireEvent.click(within(preview).getByRole("button", { name: "Delete" }));
+    await act(async () => {
+      fireEvent.click(within(within(preview).getByTestId("delete-confirm")).getByRole("button", { name: "Delete" }));
+    });
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  }
+
+  test("the preview closes, the card is gone before any event, and focus is on the next card's name", async () => {
+    serveItems(fileItem(A, "a.pdf"), fileItem(B, "b.pdf"), fileItem(C, "c.pdf"));
+    render(<App />);
+    await deleteInPreview("b.pdf");
+    expect(location.hash).toBe("#/");
+    expect(screen.queryByRole("button", { name: "b.pdf" })).toBeNull();
+    expect(screen.getAllByTestId("item-card")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "c.pdf" })).toHaveFocus();
+  });
+
+  test("when item.deleted arrives before the DELETE's answer, focus still moves to the next card", async () => {
+    serveItems(fileItem(A, "a.pdf"), fileItem(B, "b.pdf"), fileItem(C, "c.pdf"));
+    eventFirst = true;
+    render(<App />);
+    await deleteInPreview("b.pdf");
+    expect(screen.queryByRole("button", { name: "b.pdf" })).toBeNull();
+    expect(screen.getByRole("button", { name: "c.pdf" })).toHaveFocus();
+  });
+
+  test("deleting the newest card moves focus to the card before it", async () => {
+    serveItems(fileItem(A, "a.pdf"), fileItem(B, "b.pdf"));
+    render(<App />);
+    await deleteInPreview("b.pdf");
+    expect(screen.queryByRole("button", { name: "b.pdf" })).toBeNull();
+    expect(screen.getByRole("button", { name: "a.pdf" })).toHaveFocus();
+  });
+
+  test("deleting the last card puts focus on the feed's h1", async () => {
+    serveItems(fileItem(A, "a.pdf"));
+    render(<App />);
+    await deleteInPreview("a.pdf");
+    expect(screen.queryByTestId("item-card")).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "Feed" })).toHaveFocus();
   });
 });

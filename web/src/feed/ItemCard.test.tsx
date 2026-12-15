@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { useState } from "react";
 import { controls } from "../test/controls";
-import type { Device, DeviceInfo, Item, ItemKind } from "../api/types";
+import type { Delivery, Device, DeviceInfo, Item, ItemKind } from "../api/types";
 import { makeDevice, makeItem } from "../test/factories";
 import { Toast } from "../ui/Toast";
 import { ItemCard } from "./ItemCard";
@@ -333,6 +334,22 @@ test("while a send is in flight Send to… is unavailable, so a second pick cann
   expect(screen.getByRole("dialog", { name: "Send this item to" })).toBeVisible();
 });
 
+test("two picks before the picker has closed post once: the second meets the request in flight", () => {
+  const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+  vi.stubGlobal("fetch", fetchMock);
+  render(card(text()));
+  fireEvent.click(screen.getByRole("button", { name: "Send to…" }));
+  const group = screen.getByRole("group", { name: /^thinkpad\b/ });
+  const inbox = within(group).getByRole("button", { name: "inbox" });
+  const downloads = within(group).getByRole("button", { name: "downloads" });
+  // Both presses land before React renders the closed picker: the choices are still there.
+  act(() => {
+    inbox.click();
+    downloads.click();
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
 test("after a refused send, a second pick succeeds and clears the sentence", async () => {
   const returned = text({ pinned: true });
   const answers = [refusal(), new Response(JSON.stringify({ delivery: {}, item: returned }), { status: 201 })];
@@ -386,4 +403,126 @@ test("desktop: one popover at a time; leaving one for another card's Send to… 
   fireEvent.keyDown(document, { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(second).toHaveFocus();
+});
+
+// ---- Task 12b: receipts ----
+
+const failedDelivery: Delivery = {
+  id: "01JF8Z3Q4X5Y6Z7A8B9C0D1E2F",
+  item_id: "01JFAKEITEM0000000000000000",
+  item_label: "hello",
+  target: { id: THINKPAD.id, name: "thinkpad", kind: "machine" },
+  mode: "folder",
+  root: "inbox",
+  sub: "",
+  status: "failed",
+  attempt: 1,
+  requested_via: "web",
+  requested_by: null,
+  created_at: "2026-12-14T10:40:00Z",
+  updated_at: "2026-12-14T10:40:07Z",
+  result: null,
+  error: { code: "denied", message: "Drop never writes there: a protected folder, or a file tools load on their own." },
+  dismissed: false,
+};
+
+test("an item with a failed delivery shows its receipt line between the body and the action row", () => {
+  const { container } = render(card(text({ deliveries: [failedDelivery] })));
+  const line = screen.getByRole("listitem");
+  expect(line).toHaveTextContent(
+    "Failed on thinkpad:inbox — Drop never writes there: a protected folder, or a file tools load on their own.",
+  );
+  expect(within(line).getByRole("button", { name: "Retry" })).toBeVisible();
+  const body = container.querySelector(".card-text") as HTMLElement;
+  const actions = screen.getByTestId("card-actions");
+  expect(body.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(line.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+test("a card without deliveries has no receipts", () => {
+  render(card(text()));
+  expect(screen.queryByRole("list", { name: "Deliveries" })).toBeNull();
+});
+
+test("Send to… reads Sending… while its request is in flight; the new receipt shows once it is answered", async () => {
+  const pending: Delivery = { ...failedDelivery, status: "pending", error: null };
+  let settle: (r: Response) => void = () => {};
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (settle = resolve))));
+  function Live() {
+    const [it, setIt] = useState(text());
+    return <ItemCard item={it} devices={[{ ...THINKPAD, online: false }]} thisDeviceId={me} wide onOpen={vi.fn()} onChanged={setIt} />;
+  }
+  render(<Live />);
+  const sendTo = screen.getByRole("button", { name: "Send to…" });
+  fireEvent.click(sendTo);
+  pick("thinkpad", "inbox");
+  expect(sendTo).toHaveTextContent("Sending…");
+  expect(sendTo).toHaveAttribute("aria-disabled", "true");
+  await act(async () => settle(new Response(JSON.stringify({ delivery: pending, item: text({ deliveries: [pending] }) }), { status: 201 })));
+  expect(sendTo).toHaveTextContent("Send to…");
+  expect(screen.getByRole("listitem")).toHaveTextContent("Queued for thinkpad:inbox — thinkpad is offline");
+});
+
+/** A fetch that never answers, but rejects as a browser's does once its signal aborts. */
+const hangingFetch = () =>
+  vi.fn(
+    (_url: string, init?: RequestInit) =>
+      new Promise<Response>((_, reject) =>
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))),
+      ),
+  );
+
+describe("requests that never answer", () => {
+  beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+  afterEach(() => vi.useRealTimers());
+
+  test("a send gives up after 20 seconds with a sentence, and Send to… is usable again", async () => {
+    vi.stubGlobal("fetch", hangingFetch());
+    render(card(text()));
+    const sendTo = screen.getByRole("button", { name: "Send to…" });
+    fireEvent.click(sendTo);
+    pick("thinkpad", "inbox");
+    expect(sendTo).toHaveAttribute("aria-disabled", "true");
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The Drop server took too long to answer. If nothing changes here, try again.",
+    );
+    expect(sendTo).not.toHaveAttribute("aria-disabled");
+    fireEvent.click(sendTo);
+    expect(screen.getByRole("dialog", { name: "Send this item to" })).toBeVisible();
+  });
+
+  test("a delete gives up after 20 seconds with a sentence, and the actions come back", async () => {
+    vi.stubGlobal("fetch", hangingFetch());
+    const onRemoved = vi.fn();
+    render(card(text(), true, { onRemoved }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Couldn't delete: the Drop server took too long to answer. If the item is still here, try again.",
+    );
+    expect(screen.getByRole("button", { name: "Delete" })).toHaveFocus();
+    expect(onRemoved).not.toHaveBeenCalled();
+  });
+});
+
+test("two presses on the confirming Delete before it re-renders delete once; a held key presses nothing", () => {
+  const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+  vi.stubGlobal("fetch", fetchMock);
+  render(card(text()));
+  fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+  const confirm = within(screen.getByTestId("delete-confirm")).getByRole("button", { name: "Delete" });
+  expect(fireEvent.keyDown(confirm, { key: "Enter", repeat: true })).toBe(false);
+  act(() => {
+    confirm.click();
+    confirm.click();
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  // Busy, but still focusable: the keyboard keeps its place.
+  expect(confirm).toHaveAttribute("aria-disabled", "true");
+  expect(confirm).not.toBeDisabled();
+  const cancel = within(screen.getByTestId("delete-confirm")).getByRole("button", { name: "Cancel" });
+  fireEvent.click(cancel);
+  expect(screen.getByTestId("delete-confirm")).toBeVisible();
 });

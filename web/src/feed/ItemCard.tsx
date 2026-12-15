@@ -5,6 +5,7 @@ import { expiryLabel, splitName, timeLabel } from "../lib/format";
 import { ClockIcon, FileIcon, FilesIcon, FolderIcon, ImageIcon, LinkIcon, StarIcon } from "../ui/icons";
 import { FileTree } from "./FileTree";
 import { ActionRow } from "./ItemActions";
+import { Receipts } from "./Receipts";
 import { baseName, fileUrl, INLINE_TYPES, itemName, singleFile, thumbUrl, typeParts } from "./itemInfo";
 
 /** A picture without a thumbnail is shown from the file itself only below this size. */
@@ -96,7 +97,7 @@ export function ItemCard({
   const sent = item.sender !== null && item.sender.id === thisDeviceId;
 
   return (
-    <article className={sent ? "card card-sent" : "card card-received"} data-testid="item-card">
+    <article className={sent ? "card card-sent" : "card card-received"} data-testid="item-card" data-item-id={item.id}>
       <header className="card-head">
         <span className="card-from">
           <strong className="card-sender">{item.sender?.name ?? "Unknown device"}</strong>
@@ -120,6 +121,7 @@ export function ItemCard({
           <FileTree item={item} entries={entries} />
         </div>
       )}
+      <Receipts item={item} devices={devices} onChanged={onChanged} />
       {error && (
         <p className="card-error" role="alert">
           {error}

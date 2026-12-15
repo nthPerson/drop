@@ -97,3 +97,42 @@ test("a busy secondary action (aria-disabled) looks disabled and takes no hover 
   expect(busy).toContain("color: var(--muted)");
   expect(css).toMatch(/\.text-btn:hover:enabled:not\(\[aria-disabled="true"\]\)/);
 });
+
+test("receipts: each state's icon in its colour (UI §5.4), cancelled and expired muted", () => {
+  const icon = (state: string) => ruleFor(css, `.receipt[data-state="${state}"] .receipt-icon`);
+  expect(icon("progress")).toContain("color: var(--transferring)");
+  expect(icon("queued")).toContain("color: var(--connecting)");
+  expect(icon("delivered")).toContain("color: var(--completed)");
+  expect(icon("notified")).toContain("color: var(--completed)");
+  expect(icon("failed")).toContain("color: var(--failed)");
+  expect(icon("cancelled")).toContain("color: var(--muted)");
+  expect(icon("expired")).toContain("color: var(--muted)");
+});
+
+test("receipts: the words are muted, a failure's in the text colour, and never a status colour", () => {
+  expect(ruleFor(css, ".receipt-text")).toContain("color: var(--muted)");
+  expect(ruleFor(css, '.receipt[data-state="failed"] .receipt-text')).toContain("color: var(--text)");
+  const status = /var\(--(online|offline|connecting|transferring|completed|failed)\)/;
+  for (const m of css.matchAll(/([^{}]*\.receipt-(?:text|copy)[^{}]*){([^}]*)}/g)) expect(m[2]).not.toMatch(status);
+});
+
+test("a delivered line's copy button is a control without fill or outline, the line's words inside", () => {
+  const copy = ruleFor(css, ".receipt-copy");
+  expect(copy).toContain("min-height: var(--control-height)");
+  expect(copy).toContain("background: transparent");
+  expect(copy).toContain("border: 0");
+  expect(ruleFor(css, ".receipt-copy:hover")).toContain("background: var(--selected)");
+});
+
+test("notices: on --surface above the list, a muted icon beside text-coloured words", () => {
+  expect(ruleFor(css, ".notices")).toContain("position: sticky");
+  expect(ruleFor(css, ".notice-list")).toContain("background: var(--surface)");
+  expect(ruleFor(css, ".notice-icon")).toContain("color: var(--muted)");
+  expect(ruleFor(css, ".notice-text")).toContain("color: var(--text)");
+});
+
+test("the in-progress ring may turn, but not for those who ask for no motion", () => {
+  expect(ruleFor(css, '.receipt[data-state="progress"] .receipt-icon')).toMatch(/animation: receipt-turn /);
+  const still = mediaBlocks("(prefers-reduced-motion: reduce)").join("\n");
+  expect(still).toContain("animation: none !important");
+});

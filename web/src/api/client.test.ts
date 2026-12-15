@@ -1,4 +1,48 @@
-import { api, SignedOutError } from "./client";
+import { api, RequestTimeoutError, SignedOutError } from "./client";
+
+/** A fetch that never answers, but rejects as a browser's does once its signal aborts. */
+function hangingFetch() {
+  return vi.fn(
+    (_url: string, init: RequestInit) =>
+      new Promise<Response>((_, reject) => {
+        init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      }),
+  );
+}
+
+describe("timeoutMs", () => {
+  beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  test("a request that never answers is given up after timeoutMs, as a RequestTimeoutError", async () => {
+    const f = hangingFetch();
+    vi.stubGlobal("fetch", f);
+    const call = api("/deliveries/D1/retry", { method: "POST", timeoutMs: 20_000 });
+    const failed = expect(call).rejects.toBeInstanceOf(RequestTimeoutError);
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(f.mock.calls[0][1].signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await failed;
+  });
+
+  test("an answer in time clears the timer", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"ok":true}', { status: 200 })));
+    await expect(api("/deliveries/D1/retry", { method: "POST", timeoutMs: 20_000 })).resolves.toEqual({ ok: true });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test("without timeoutMs a request has no timer", async () => {
+    const f = hangingFetch();
+    vi.stubGlobal("fetch", f);
+    void api("/me");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.mock.calls[0][1].signal).toBeUndefined();
+  });
+});
+
 test("401 becomes SignedOutError", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 401 })));
   await expect(api("/me")).rejects.toBeInstanceOf(SignedOutError);

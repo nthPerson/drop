@@ -1,5 +1,5 @@
-import { SignedOutError } from "../api/client";
-import { ApiError, type DeviceInfo } from "../api/types";
+import { deliveryErrorText } from "../api/deliveries";
+import type { DeviceInfo } from "../api/types";
 
 /** Where something is sent (UI §5.3): the feed, a machine's notification, or one of its folders. */
 export type Target =
@@ -81,24 +81,8 @@ export function loadTarget(devices: readonly DeviceInfo[]): Target {
   return FEED;
 }
 
-/** Why sending to `t` failed, as a sentence: never a bare code, never nothing. */
+/** Why sending to `t` failed, as a sentence (`deliveryErrorText` for a send). */
 export function deliverErrorText(e: unknown, t: Target): string {
-  const machine = t.kind === "machine" ? t.name : "that machine";
-  if (e instanceof SignedOutError) return "Couldn't send: you're signed out. Sign in again, then try once more.";
-  if (!(e instanceof ApiError)) return "Couldn't send: can't reach the Drop server.";
-  // A server failure, or an answer without Drop's error body (a proxy's page): nothing to quote.
-  if (e.status >= 500 || e.code.startsWith("http_")) return "Couldn't send: the server had a problem. Try again.";
-  switch (e.code) {
-    case "bad_target":
-      return `Couldn't send: ${machine} is no longer one of your machines.`;
-    case "unknown_root":
-      return t.kind === "machine" && t.mode === "folder"
-        ? `Couldn't send: ${machine} no longer has a folder called ${t.root}.`
-        : `Couldn't send: ${machine} has no folder by that name.`;
-    case "not_found":
-      return "Couldn't send: this item is no longer in the feed.";
-    case "cannot_deliver":
-      return "Couldn't send: an item sent from here cannot be delivered to a machine.";
-  }
-  return e.message ? `Couldn't send: ${e.message}` : "Couldn't send. Try again.";
+  if (t.kind === "feed") return deliveryErrorText(e, "send");
+  return deliveryErrorText(e, "send", { machine: t.name, root: t.mode === "folder" ? t.root : null });
 }
