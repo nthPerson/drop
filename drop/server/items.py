@@ -25,6 +25,7 @@ from drop.server.events import EventLog
 MAX_TEXT_CHARS = 1_048_576
 MAX_TITLE_CHARS = 256
 LIST_ENTRIES_MAX = 50
+LIST_RENAMES_MAX = 100  # per delivery result in a list page; the item and delivery routes give all
 UNPIN_GRACE = timedelta(days=7)
 _KINDS = frozenset({"text", "file", "files", "dir"})
 _LIST_KINDS = frozenset({"text", "link", "file", "files", "dir", "image"})
@@ -226,7 +227,12 @@ def create_item(
     `deliver` destination the item and its delivery are stored together, or neither is."""
     if origin not in _ORIGINS:
         raise ValueError(f"unknown item origin {origin!r}")
-    dest = deliveries.parse_destination(payload["deliver"]) if "deliver" in payload else None
+    dest = None
+    if "deliver" in payload:
+        if origin not in deliveries.VIA:  # `share`: a delivery has no such `requested_via`
+            raise ApiError(422, "cannot_deliver",
+                           "An item sent from here cannot be delivered to a machine.")
+        dest = deliveries.parse_destination(payload["deliver"])
     if identity.device_id is None:
         raise ApiError(428, "device_required", "Register this device before sending items.")
     kind = payload.get("kind")
@@ -377,6 +383,8 @@ def _add_receipts(
             ))
     for it in items:
         it["deliveries"] = found[it["id"]]
+        # "For this device" is decided here and in SQL by `_FOR_VIEWER` (`unread_count`,
+        # `mark_seen`): change them together.
         it["for_this_device"] = viewer is not None and any(
             d["target"]["id"] == viewer and d["status"] != "cancelled" for d in it["deliveries"]
         )
@@ -463,6 +471,10 @@ def list_items(
             del it["entries"]
             it["entries_truncated"] = True
     _add_receipts(conn, items, viewer)
+    for it in items:
+        for d in it["deliveries"]:
+            if d["result"] is not None:  # parsed once by `deliveries.for_items`; cut here
+                d["result"]["renames"] = d["result"]["renames"][:LIST_RENAMES_MAX]
     return items, (items[-1]["id"] if more else None)
 
 
@@ -473,15 +485,24 @@ def pinned_count(conn: sqlite3.Connection) -> int:
     ).fetchone()[0]
 
 
+# The item (an SQL expression) has a delivery to the viewer (the next parameter) that was not
+# cancelled: the SQL form of `for_this_device` in `_add_receipts`; change them together.
+_FOR_VIEWER = (
+    "EXISTS (SELECT 1 FROM deliveries d WHERE d.item_id = {item}"
+    " AND d.target_device_id = ? AND d.status != 'cancelled')"
+)
+
+
 def unread_count(conn: sqlite3.Connection, viewer: str | None) -> int:
     """How many live items are for `viewer` (a delivery to it that was not cancelled) and not yet
     marked seen by it; 0 without a viewer."""
     if viewer is None:
         return 0
+    # `_FOR_VIEWER` is "for this device", decided in Python too by `_add_receipts`: change them
+    # together.
     return conn.execute(
         "SELECT COUNT(*) FROM items i WHERE i.deleted_at IS NULL"
-        " AND EXISTS (SELECT 1 FROM deliveries d WHERE d.item_id = i.id"
-        " AND d.target_device_id = ? AND d.status != 'cancelled')"
+        f" AND {_FOR_VIEWER.format(item='i.id')}"
         " AND NOT EXISTS (SELECT 1 FROM item_seen s WHERE s.item_id = i.id AND s.device_id = ?)",
         (viewer, viewer),
     ).fetchone()[0]
@@ -489,22 +510,26 @@ def unread_count(conn: sqlite3.Connection, viewer: str | None) -> int:
 
 def mark_seen(
     conn: sqlite3.Connection, events: EventLog, item_id: str, viewer: str | None, now: datetime
-) -> str:
-    """`viewer` has seen the live item; returns when it first did. Only the first time is
-    recorded, and only it appends `item.seen`."""
+) -> str | None:
+    """`viewer` has seen the live item; returns when it first did, or None when the item is not
+    for it (no delivery to it that was not cancelled): then nothing is recorded, so a later
+    delivery of the item to it starts unread. Only the first time is recorded, and only it
+    appends `item.seen`."""
     if viewer is None:
         raise ApiError(428, "device_required", "Register this device to mark items seen.")
     with events.tx():
         _live_row(conn, item_id)
         added = conn.execute(
-            "INSERT OR IGNORE INTO item_seen (item_id, device_id, seen_at) VALUES (?, ?, ?)",
-            (item_id, viewer, to_iso(now)),
+            "INSERT OR IGNORE INTO item_seen (item_id, device_id, seen_at) SELECT ?, ?, ?"
+            f" WHERE {_FOR_VIEWER.format(item='?')}",
+            (item_id, viewer, to_iso(now), item_id, viewer),
         ).rowcount
         if added:
             events.append("item.seen", item_id=item_id, device_id=viewer)
-        return conn.execute(
+        row = conn.execute(
             "SELECT seen_at FROM item_seen WHERE item_id = ? AND device_id = ?", (item_id, viewer)
-        ).fetchone()[0]
+        ).fetchone()
+        return None if row is None else row[0]
 
 
 def _live_row(conn: sqlite3.Connection, item_id: str) -> sqlite3.Row:

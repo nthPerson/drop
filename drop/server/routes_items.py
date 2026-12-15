@@ -100,7 +100,7 @@ def unpin_item(item_id: str, request: Request, identity: Owner, conn: Conn) -> d
 
 
 @router.put("/items/{item_id}/seen")
-def mark_seen(item_id: str, request: Request, identity: Owner, conn: Conn) -> dict[str, str]:
+def mark_seen(item_id: str, request: Request, identity: Owner, conn: Conn) -> dict[str, str | None]:
     seen_at = items.mark_seen(conn, _events(request, conn), item_id, identity.device_id,
                               now_utc())
     return {"item_id": item_id, "seen_at": seen_at}
