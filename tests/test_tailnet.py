@@ -8,7 +8,7 @@ from starlette.testclient import TestClient
 from test_access import _walk
 
 from drop.common.timeutil import from_iso, now_utc, to_iso
-from drop.common.version import parse_version
+from drop.common.version import VERSION, parse_version
 from drop.server import db, enrollment
 from drop.server.app_tailnet import build_tailnet_app
 from drop.server.blobs import BlobStore
@@ -91,7 +91,7 @@ def test_me_names_the_machine_and_the_server(mclient, machine, settings):
     assert set(me) == {"device", "server"}
     assert me["device"] == machine.device
     server = me["server"]
-    assert server["version"] == "0.2.0" and server["min_client_version"] == "0.2.0"
+    assert server["version"] == VERSION and server["min_client_version"] == "0.2.0"
     assert server["chunk_bytes"] == settings.chunk_bytes
     assert server["quota_bytes"] == settings.quota_bytes and server["used_bytes"] == 0
 
@@ -176,7 +176,7 @@ def test_enroll_over_tailnet_then_use_the_token(conn, tclient):
     assert set(body) == {"device", "token", "replaced", "server"}
     assert body["device"]["name"] == "lark-dev" and body["device"]["kind"] == "machine"
     assert body["replaced"] is False
-    assert body["server"] == {"version": "0.2.0", "min_client_version": "0.2.0"}
+    assert body["server"] == {"version": VERSION, "min_client_version": "0.2.0"}
     assert enrollment.TOKEN_SHAPE.fullmatch(body["token"])
     me = tclient.get("/api/v1/me", headers={"Authorization": f"Bearer {body['token']}"})
     assert me.status_code == 200 and me.json()["device"] == body["device"]
@@ -184,7 +184,8 @@ def test_enroll_over_tailnet_then_use_the_token(conn, tclient):
 
 def test_enroll_again_replaces_the_token(conn, tclient, machine):
     code = enrollment.mint_code(conn, now_utc()).code
-    r = tclient.post("/api/v1/enroll", json={"code": code, "name": "lark-dev", "platform": "linux"})
+    r = tclient.post("/api/v1/enroll", json={"code": code, "name": "lark-dev", "platform": "linux",
+                                             "replace": True})
     assert r.status_code == 201 and r.json()["replaced"] is True
     assert r.json()["device"]["id"] == machine.device["id"]
     old = tclient.get("/api/v1/me", headers={"Authorization": f"Bearer {machine.token}"})
@@ -390,3 +391,17 @@ def test_require_device_still_comes_from_app_tailnet():
     from drop.server import app_tailnet, device_auth
 
     assert app_tailnet.require_device is device_auth.require_device
+
+
+def test_enroll_replace_must_be_a_boolean(tclient, conn, machine):
+    code = enrollment.mint_code(conn, now_utc()).code
+    for replace_ in ("yes", 1, None, ["true"]):
+        r = tclient.post("/api/v1/enroll", json={"code": code, "name": "lark-dev",
+                                                 "platform": "linux", "replace": replace_})
+        assert (r.status_code, r.json()["error"]["code"]) == (422, "bad_replace"), replace_
+    r = tclient.post("/api/v1/enroll", json={"code": code, "name": "lark-dev", "platform": "linux"})
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "name_taken")
+    r = tclient.post("/api/v1/enroll", json={"code": code, "name": "lark-dev", "platform": "linux",
+                                             "replace": True})
+    assert r.status_code == 201 and r.json()["replaced"] is True
+    assert r.json()["device"]["id"] == machine.device["id"]

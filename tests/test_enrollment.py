@@ -76,7 +76,8 @@ def test_a_wrong_code_is_refused(conn):
 def test_reenrolling_a_name_rotates_its_token(conn):
     now = now_utc()
     first = en.redeem_code(conn, en.mint_code(conn, now).code, "thinkpad", "win32", now)
-    second = en.redeem_code(conn, en.mint_code(conn, now).code, "thinkpad", "win32", now)
+    second = en.redeem_code(conn, en.mint_code(conn, now).code, "thinkpad", "win32", now,
+                            replace=True)
     assert second.replaced and second.device["id"] == first.device["id"]
     assert en.device_for_token(conn, first.token) is None
     assert en.device_for_token(conn, second.token)["id"] == first.device["id"]
@@ -116,16 +117,70 @@ def test_revoked_machine_token_is_refused(conn):
     assert en.device_for_token(conn, e.token) is None
 
 
-def test_a_revoked_machines_name_is_taken_and_the_code_survives(conn):
+def test_a_revoked_machine_name_is_revived(conn, client):
     now = now_utc()
-    e = en.redeem_code(conn, en.mint_code(conn, now).code, "old-box", "linux", now)
+    e = en.redeem_code(conn, en.mint_code(conn, now).code, "box", "linux", now)
+    item = client.post("/api/v1/items", json={"kind": "text", "text": "hello"},
+                       headers={"X-Drop-Device": e.device["id"]}).json()
     conn.execute("UPDATE devices SET revoked_at = ? WHERE id = ?", (to_iso(now), e.device["id"]))
     m = en.mint_code(conn, now)
-    with pytest.raises(ApiError) as err:
-        en.redeem_code(conn, m.code, "old-box", "linux", now)
-    assert (err.value.status, err.value.code) == (409, "name_taken")
+    again = en.redeem_code(conn, m.code, "box", "win32", now)
+    assert again.replaced and again.device == e.device
+    row = conn.execute("SELECT revoked_at, platform FROM devices WHERE id = ?",
+                       (e.device["id"],)).fetchone()
+    assert (row["revoked_at"], row["platform"]) == (None, "win32")
+    assert conn.execute("SELECT count(*) FROM devices").fetchone()[0] == 1
+    assert en.device_for_token(conn, again.token)["id"] == e.device["id"]
+    assert en.device_for_token(conn, e.token) is None
+    code = conn.execute("SELECT used_at, device_id FROM enroll_codes WHERE id = ?",
+                        (m.id,)).fetchone()
+    assert (code["used_at"], code["device_id"]) == (to_iso(now), e.device["id"])
+    got = client.get(f"/api/v1/items/{item['id']}").json()
+    assert got["sender"]["name"] == "box"
+
+
+@pytest.mark.parametrize("revoked", [False, True])
+def test_a_browsers_name_is_still_taken(conn, client, revoked):
+    browser = client.post("/api/v1/devices", json={"name": "box", "kind": "browser"}).json()
+    now = now_utc()
+    if revoked:
+        conn.execute("UPDATE devices SET revoked_at = ? WHERE id = ?",
+                     (to_iso(now), browser["id"]))
+    m = en.mint_code(conn, now)
+    for replace_ in (False, True):
+        with pytest.raises(ApiError) as err:
+            en.redeem_code(conn, m.code, "box", "linux", now, replace=replace_)
+        assert (err.value.status, err.value.code) == (409, "name_taken")
+        assert "--name" in err.value.message and "--replace" not in err.value.message
     assert conn.execute(
         "SELECT used_at FROM enroll_codes WHERE id = ?", (m.id,)).fetchone()[0] is None
+
+
+def test_a_live_machines_name_needs_replace(conn):
+    now = now_utc()
+    first = en.redeem_code(conn, en.mint_code(conn, now).code, "box", "linux", now)
+    m = en.mint_code(conn, now)
+    with pytest.raises(ApiError) as err:
+        en.redeem_code(conn, m.code, "box", "linux", now)
+    assert (err.value.status, err.value.code) == (409, "name_taken")
+    assert "--name" in err.value.message and "--replace" in err.value.message
+    assert conn.execute("SELECT used_at FROM enroll_codes WHERE id = ?", (m.id,)).fetchone()[0] is None
+    again = en.redeem_code(conn, m.code, "box", "linux", now, replace=True)
+    assert again.replaced and again.device["id"] == first.device["id"]
+
+
+def test_names_are_matched_without_case(conn, client):
+    assert client.post("/api/v1/devices", json={"name": "Box", "kind": "browser"}).status_code \
+        == 201
+    now = now_utc()
+    m = en.mint_code(conn, now)
+    for replace_ in (False, True):
+        with pytest.raises(ApiError) as err:
+            en.redeem_code(conn, m.code, "box", "linux", now, replace=replace_)
+        assert (err.value.status, err.value.code) == (409, "name_taken")
+    en.redeem_code(conn, m.code, "lark-dev", "linux", now)
+    r = client.post("/api/v1/devices", json={"name": "LARK-DEV", "kind": "browser"})
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "name_taken")
 
 
 def test_malformed_token_is_not_a_device(conn):

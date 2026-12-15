@@ -117,3 +117,32 @@ def test_event_log_tx_rolls_back_and_does_not_notify_when_commit_fails(conn):
     assert not conn.in_transaction
     assert broker.generation == before
     assert log.since(0) == []
+
+
+def test_0004_renames_colliding_non_machines(tmp_path, monkeypatch):
+    import sqlite3
+
+    from drop.common.ids import new_id
+    from drop.server import db
+
+    every = db._migration_files()
+    c = db.connect(tmp_path / "d.db")
+    monkeypatch.setattr(db, "_migration_files", lambda: [m for m in every if m[0] <= 3])
+    assert db.migrate(c) == 3
+    ids = {}
+    for name, kind in (("box", "machine"), ("Box", "browser"), ("pad", "browser"),
+                       ("PAD", "phone"), ("solo", "browser")):
+        ids[name] = new_id()  # ids are ULIDs: each later than the one before
+        c.execute("INSERT INTO devices (id, name, kind, created_at) VALUES (?, ?, ?, ?)",
+                  (ids[name], name, kind, "2026-12-01T00:00:00Z"))
+    c.execute("UPDATE devices SET revoked_at = '2026-12-02T00:00:00Z' WHERE name = 'pad'")
+    monkeypatch.setattr(db, "_migration_files", lambda: every)
+    assert db.migrate(c) == max(v for v, _ in every)
+    names = {r["id"]: r["name"] for r in c.execute("SELECT id, name FROM devices")}
+    assert names == {ids["box"]: "box", ids["Box"]: f"Box ({ids['Box'][-4:]})",
+                     ids["pad"]: "pad", ids["PAD"]: f"PAD ({ids['PAD'][-4:]})",
+                     ids["solo"]: "solo"}
+    assert c.execute("SELECT count(*) FROM devices").fetchone()[0] == 5
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute("INSERT INTO devices (id, name, kind, created_at) VALUES (?, 'BOX', 'browser',"
+                  " '2026-12-03T00:00:00Z')", (new_id(),))

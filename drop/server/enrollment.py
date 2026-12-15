@@ -49,7 +49,7 @@ class MintedCode:
 class Enrolled:
     device: dict[str, str]  # id, name, kind
     token: str  # shown once
-    replaced: bool  # an enrolled machine of that name was given this new token
+    replaced: bool  # a machine of that name, live or revoked, was given this new token
 
 
 def _sha256(value: str) -> str:
@@ -93,12 +93,34 @@ def _bad_code() -> ApiError:
     return ApiError(403, "bad_code", "This code is wrong, used or expired.")
 
 
+def _machine_name_taken(name: str) -> ApiError:
+    return ApiError(
+        409, "name_taken",
+        f"A machine called {name} is already enrolled. Pick another name with --name, or add "
+        "--replace if this machine takes its place.",
+    )
+
+
+def _other_name_taken() -> ApiError:
+    return ApiError(409, "name_taken",
+                    "A browser or phone already has this name. Pick another with --name.")
+
+
 def redeem_code(
-    conn: sqlite3.Connection, raw_code: str, name: str, platform: str, now: datetime
+    conn: sqlite3.Connection,
+    raw_code: str,
+    name: str,
+    platform: str,
+    now: datetime,
+    *,
+    replace: bool = False,
 ) -> Enrolled:
-    """Exchange a code for a device token: a new `machine` named `name`, or a new token for the
-    live machine already named so. Everything happens in one transaction, so a refusal leaves
-    the code unused."""
+    """Exchange a code for a device token. The name's holder, found ignoring case among every
+    device, revoked ones included, decides what happens: nobody, a new `machine`; a live
+    machine, a new token for it only when `replace` is true (409 `name_taken` otherwise); a
+    revoked machine, the same row brought back with a new token, since revoking freed its name;
+    anything else, 409 `name_taken`. Everything happens in one transaction, so a refusal
+    leaves the code unused."""
     machine_name = name.strip().lower() if isinstance(name, str) else ""
     if not MACHINE_NAME.fullmatch(machine_name):
         raise ApiError(
@@ -120,9 +142,11 @@ def redeem_code(
         ).fetchall()
         if not claimed:
             raise _bad_code()
-        # Names are unique across all devices, revoked ones included.
+        # Names are unique ignoring ASCII case across all devices, revoked ones included (the
+        # index devices_name_nocase), so there is at most one holder.
         holder = conn.execute(
-            "SELECT id, kind, revoked_at FROM devices WHERE name = ?", (machine_name,)
+            "SELECT id, kind, revoked_at FROM devices WHERE name = ? COLLATE NOCASE",
+            (machine_name,),
         ).fetchone()
         if holder is None:
             device_id, replaced = new_id(), False
@@ -131,14 +155,16 @@ def redeem_code(
                 "VALUES (?, ?, 'machine', ?, ?, ?)",
                 (device_id, machine_name, platform, token_hash(token), to_iso(now)),
             )
-        elif holder["kind"] == "machine" and holder["revoked_at"] is None:
+        elif holder["kind"] != "machine":
+            raise _other_name_taken()
+        elif holder["revoked_at"] is None and not replace:
+            raise _machine_name_taken(machine_name)
+        else:  # a live machine taken over on purpose, or a revoked one revived
             device_id, replaced = holder["id"], True
             conn.execute(
-                "UPDATE devices SET token_hash = ?, platform = ? WHERE id = ?",
+                "UPDATE devices SET token_hash = ?, platform = ?, revoked_at = NULL WHERE id = ?",
                 (token_hash(token), platform, device_id),
             )
-        else:
-            raise ApiError(409, "name_taken", "Another device already has this name.")
         conn.execute(
             "UPDATE enroll_codes SET device_id = ? WHERE id = ?", (device_id, claimed[0]["id"])
         )

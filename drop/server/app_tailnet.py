@@ -150,9 +150,14 @@ def enroll(
     platform = body.get("platform")
     if not isinstance(platform, str):
         raise ApiError(422, "bad_platform", "A platform is text, such as 'linux'.")
+    # Checked before the code is looked up, so a bad body never spends a code.
+    replace = body.get("replace", False)
+    if not isinstance(replace, bool):
+        raise ApiError(422, "bad_replace", "replace is true or false.")
     try:
         # redeem_code refuses a code or name that is not a string itself.
-        enrolled = redeem_code(conn, body.get("code"), body.get("name"), platform, now_utc())
+        enrolled = redeem_code(conn, body.get("code"), body.get("name"), platform, now_utc(),
+                               replace=replace)
     except ApiError as exc:
         if exc.code == "bad_code":
             limiter.record_failure()
