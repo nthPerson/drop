@@ -198,9 +198,9 @@ describe("one request per press", () => {
     }
   });
 
-  test("a refused Cancel says why and the button works again", async () => {
+  test("a failed Cancel says why and the button works again", async () => {
     const answers = [
-      json(409, { error: { code: "not_cancellable", message: "Only a delivery not yet finished can be cancelled." } }),
+      json(500, { error: { code: "internal", message: "No." } }),
       json(200, delivery(1, { status: "cancelled" })),
     ];
     const fetchMock = vi.fn(async () => answers.shift() as Response);
@@ -209,7 +209,7 @@ describe("one request per press", () => {
     render(<Receipts item={item([delivery(1)])} devices={DEVICES} onChanged={onChanged} />);
     const cancel = screen.getByRole("button", { name: "Cancel" });
     await act(async () => fireEvent.click(cancel));
-    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't cancel: the delivery has already finished.");
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't cancel: the server had a problem. Try again.");
     expect(cancel).not.toHaveAttribute("aria-disabled");
     await act(async () => fireEvent.click(cancel));
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -243,4 +243,125 @@ describe("one request per press", () => {
 test("every control is a real button", () => {
   render(<Receipts item={item([failed(1), delivery(2), delivered(3)])} devices={DEVICES} onChanged={vi.fn()} />);
   for (const c of controls(screen.getByRole("list"))) expect(c.tagName).toBe("BUTTON");
+});
+
+describe("a refused Retry or Cancel (409)", () => {
+  function Live({ start }: { start: Delivery }) {
+    const [it, setIt] = useState(item([start]));
+    return <Receipts item={it} devices={DEVICES} onChanged={setIt} />;
+  }
+
+  test("reads the delivery again: a Cancel too late shows the delivered line, without Cancel, focus on the line", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        if (url.endsWith("/cancel")) {
+          return json(409, { error: { code: "not_cancellable", message: "Only a delivery not yet finished can be cancelled." } });
+        }
+        return json(200, delivered(1));
+      }),
+    );
+    render(<Live start={delivery(1)} />);
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    cancel.focus();
+    await act(async () => fireEvent.click(cancel));
+    expect(urls).toEqual([`/api/v1/deliveries/${ID(1)}/cancel`, `/api/v1/deliveries/${ID(1)}`]);
+    const [line] = lines();
+    expect(line).toHaveAttribute("data-state", "delivered");
+    expect(within(line).queryByRole("button", { name: "Cancel" })).toBeNull();
+    // The line says what happened instead; the refusal no longer applies to it.
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(line).toHaveFocus();
+  });
+
+  test("when reading it again fails too, the sentence stays and the button works again", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url.endsWith("/retry")
+          ? json(409, { error: { code: "not_retryable", message: "No." } })
+          : json(500, { error: { code: "internal", message: "No." } }),
+      ),
+    );
+    render(<Live start={failed(1)} />);
+    const retry = screen.getByRole("button", { name: "Retry" });
+    await act(async () => fireEvent.click(retry));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Couldn't retry: only a failed delivery can be retried, while its item is in the feed and its machine is enrolled.",
+    );
+    expect(retry).not.toHaveAttribute("aria-disabled");
+  });
+});
+
+test("a line's error sentence goes once the delivery's state changes", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => json(500, { error: { code: "internal", message: "No." } })));
+  const { rerender } = render(<Receipts item={item([failed(1)])} devices={DEVICES} onChanged={vi.fn()} />);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry" })));
+  expect(screen.getByRole("alert")).toHaveTextContent("Couldn't retry: the server had a problem. Try again.");
+  rerender(<Receipts item={item([failed(1)])} devices={DEVICES} onChanged={vi.fn()} />);
+  expect(screen.getByRole("alert")).toBeVisible(); // the same state: still relevant
+  rerender(<Receipts item={item([delivery(1, { attempt: 2 })])} devices={DEVICES} onChanged={vi.fn()} />);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+describe("renames, in the preview", () => {
+  const renamed = (count: number) =>
+    delivery(1, {
+      status: "delivered",
+      result: {
+        path: "/home/o/Drop/out",
+        placed: ["out"],
+        renames: Array.from({ length: count }, (_, i) => ({ from: `out/CON${i}.txt`, to: `out/_CON${i}.txt` })),
+      },
+    });
+  const preview = (d: Delivery) =>
+    render(<Receipts item={item([d])} devices={DEVICES} onChanged={vi.fn()} all renames />);
+  const pairs = (c: HTMLElement) => [...c.querySelectorAll(".rename")].map((p) => p.textContent);
+
+  test("none: no count, no list", () => {
+    const { container } = preview(renamed(0));
+    expect(container.querySelector("details")).toBeNull();
+    expect(screen.queryByText(/changed on arrival/)).toBeNull();
+  });
+
+  test("some: one line with the count, a closed list of from → to under it", () => {
+    const { container } = preview(renamed(3));
+    const details = container.querySelector("details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(details.querySelector("summary")).toHaveTextContent("3 names changed on arrival");
+    expect(pairs(container)).toEqual(["out/CON0.txt → out/_CON0.txt", "out/CON1.txt → out/_CON1.txt", "out/CON2.txt → out/_CON2.txt"]);
+    expect(within(details).queryByText(/more$/)).toBeNull();
+    // Inside the delivered line, below its words.
+    expect(lines()[0]).toContainElement(details);
+  });
+
+  test("exactly 100: all of them, nothing more", () => {
+    const { container } = preview(renamed(100));
+    expect(pairs(container)).toHaveLength(100);
+    expect(container.querySelector("summary")).toHaveTextContent("100 names changed on arrival");
+    expect(screen.queryByText(/^and \d+ more$/)).toBeNull();
+  });
+
+  test("more than 100: the first 100, then 'and N more'", () => {
+    const { container } = preview(renamed(250));
+    expect(pairs(container)).toHaveLength(100);
+    expect(pairs(container)[99]).toBe("out/CON99.txt → out/_CON99.txt");
+    expect(container.querySelector("summary")).toHaveTextContent("250 names changed on arrival");
+    expect(within(container.querySelector("details") as HTMLElement).getByText("and 150 more")).toBeInTheDocument();
+  });
+
+  test("names are text, never markup", () => {
+    const d = renamed(1);
+    d.result!.renames = [{ from: "<img src=x onerror=alert(1)>", to: "_img.txt" }];
+    const { container } = preview(d);
+    expect(pairs(container)).toEqual(["<img src=x onerror=alert(1)> → _img.txt"]);
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  test("a card in the feed does not show them", () => {
+    const { container } = render(<Receipts item={item([renamed(3)])} devices={DEVICES} onChanged={vi.fn()} />);
+    expect(container.querySelector("details")).toBeNull();
+  });
 });

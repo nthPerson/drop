@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ACTION_TIMEOUT_MS, api, RequestTimeoutError, SignedOutError } from "../api/client";
-import { ApiError, type Delivery, type DeviceInfo, type Item } from "../api/types";
+import { ACTION_TIMEOUT_MS, api } from "../api/client";
+import { deleteErrorText } from "../api/deliveries";
+import type { Delivery, DeviceInfo, Item } from "../api/types";
 import { deliverBody, deliverErrorText, type Target } from "../picker/target";
 import { ignoreRepeatedPress, ToPicker } from "../picker/ToPicker";
 import { CheckIcon, MoreIcon, TrashIcon } from "../ui/icons";
@@ -119,11 +120,8 @@ export function ActionRow({
       await api<void>(`/items/${item.id}`, { method: "DELETE", timeoutMs: ACTION_TIMEOUT_MS });
       onRemoved?.(item.id);
     } catch (e) {
-      // A signed-out error is shown by the app-wide banner instead.
-      if (e instanceof RequestTimeoutError) {
-        onError("Couldn't delete: the Drop server took too long to answer. If the item is still here, try again.");
-      } else if (e instanceof ApiError) onError(`Couldn't delete: ${e.message}`);
-      else if (!(e instanceof SignedOutError)) onError("Couldn't delete.");
+      const text = deleteErrorText(e);
+      if (text !== null) onError(text);
       ask(false);
     } finally {
       inFlight.current = false;

@@ -136,3 +136,27 @@ test("the in-progress ring may turn, but not for those who ask for no motion", (
   const still = mediaBlocks("(prefers-reduced-motion: reduce)").join("\n");
   expect(still).toContain("animation: none !important");
 });
+
+test("a focused card never hides under the sticky notices: their height is capped and the feed scrolls past the cap", () => {
+  // No style attributes (CSP): the notices' box is bounded in CSS, and the bound is the padding.
+  const list = ruleFor(css, ".notice-list");
+  expect(list).toContain("max-height: var(--notice-list-max)");
+  expect(list).toContain("box-sizing: border-box");
+  expect(ruleFor(css, ".notices")).toMatch(/padding: var\(--notices-pad\) /);
+  expect(ruleFor(css, ".feed:has(> .notices)")).toContain(
+    "scroll-padding-top: calc(var(--notices-pad) + var(--notice-list-max) + 8px)",
+  );
+  const feed = ruleFor(css, ".feed");
+  expect(feed).toContain("--notices-pad: 12px");
+  expect(feed).toMatch(/--notice-list-max: calc\(/);
+});
+
+test("renames: the count is a control at least the control height, the names text-coloured and wrapping", () => {
+  const summary = ruleFor(css, ".receipt-renames > summary");
+  expect(summary).toContain("min-height: var(--control-height)");
+  expect(summary).toContain("color: var(--primary)");
+  expect(ruleFor(css, ".receipt-renames > summary:hover")).toContain("background: var(--selected)");
+  const name = ruleFor(css, ".rename");
+  expect(name).toContain("overflow-wrap: anywhere");
+  expect(name).toContain("color: var(--text)");
+});

@@ -150,7 +150,7 @@ export function Preview({ id, devices, devicesError, onRetryDevices, thisDeviceI
                 {state.item.deliveries.length === 0 ? (
                   <p className="preview-note">In the feed for every device. Not sent to a folder.</p>
                 ) : (
-                  <Receipts item={state.item} devices={devices} onChanged={changed} all />
+                  <Receipts item={state.item} devices={devices} onChanged={changed} all renames />
                 )}
               </PreviewSection>
               {error && (

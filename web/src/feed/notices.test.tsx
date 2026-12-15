@@ -126,3 +126,18 @@ test("a refused Dismiss says why, keeps the line, and Dismiss works again", asyn
   await act(async () => fireEvent.click(button));
   expect(screen.queryByText(/^Not delivered:/)).toBeNull();
 });
+
+test("dismissing the last notice hands the focus on (onEmptied); without the focus it is left alone", async () => {
+  const onEmptied = vi.fn();
+  const { unmount } = render(<Notices refreshKey={0} onEmptied={onEmptied} />);
+  const button = await screen.findByRole("button", { name: "Dismiss" });
+  button.focus();
+  await act(async () => fireEvent.click(button));
+  expect(onEmptied).toHaveBeenCalledTimes(1);
+  unmount();
+
+  render(<Notices refreshKey={0} onEmptied={onEmptied} />);
+  const other = await screen.findByRole("button", { name: "Dismiss" });
+  await act(async () => fireEvent.click(other)); // a pointer press that left the focus elsewhere
+  expect(onEmptied).toHaveBeenCalledTimes(1);
+});

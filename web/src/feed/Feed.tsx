@@ -297,6 +297,13 @@ export function Feed({
     (focusTarget(card(around.after)) ?? focusTarget(card(around.before)) ?? titleRef?.current)?.focus();
   }, [removed, state, drop, titleRef]);
 
+  // The notices are gone with the focus on them: it goes to what follows them, the first card,
+  // else (an empty list) the title, by the same rule as after a delete from the preview.
+  const focusFirstCard = () => {
+    const first = scrollRef.current?.querySelector("[data-item-id]") ?? null;
+    (focusTarget(first) ?? titleRef?.current)?.focus();
+  };
+
   // Keep the view pinned to the newest item, or steady while an older page is prepended.
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -355,7 +362,7 @@ export function Feed({
 
   return (
     <main className="feed" ref={scrollRef} onScroll={onScroll}>
-      {showNotices && <Notices refreshKey={noticesKey} />}
+      {showNotices && <Notices refreshKey={noticesKey} onEmptied={focusFirstCard} />}
       <div className="feed-inner" ref={innerRef}>
         {loaded && nextBefore && (
           <div className="feed-more" ref={sentinelRef}>

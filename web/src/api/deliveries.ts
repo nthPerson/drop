@@ -1,5 +1,5 @@
 import { RequestTimeoutError, SignedOutError } from "./client";
-import { ApiError, type Delivery } from "./types";
+import { ApiError, type Delivery, type DeliveryResult } from "./types";
 
 export type ReceiptState = "progress" | "queued" | "delivered" | "notified" | "failed" | "cancelled" | "expired";
 
@@ -39,6 +39,9 @@ export function receiptText(d: Delivery, targetOnline: boolean | null): { state:
   }
 }
 
+/** A request given up after `ACTION_TIMEOUT_MS`; the server may have acted on it all the same. */
+const TOO_LONG = "The Drop server took too long to answer.";
+
 /** The owner's requests about deliveries: sending an item to a machine, and the C4 actions. */
 export type DeliveryAction = "send" | "retry" | "cancel" | "dismiss";
 
@@ -53,9 +56,7 @@ export function deliveryErrorText(
 ): string {
   const failed = `Couldn't ${action}`;
   // The server may have acted on it after all: the receipt or the notice will say so.
-  if (e instanceof RequestTimeoutError) {
-    return "The Drop server took too long to answer. If nothing changes here, try again.";
-  }
+  if (e instanceof RequestTimeoutError) return `${TOO_LONG} If nothing changes here, try again.`;
   if (e instanceof SignedOutError) return `${failed}: you're signed out. Sign in again, then try once more.`;
   if (!(e instanceof ApiError)) return `${failed}: can't reach the Drop server.`;
   // A server failure, or an answer without Drop's error body (a proxy's page): nothing to quote.
@@ -82,4 +83,34 @@ export function deliveryErrorText(
       return `${failed}: the delivery has not finished yet.`;
   }
   return e.message ? `${failed}: ${e.message}` : `${failed}. Try again.`;
+}
+
+/** Why deleting an item failed, as a sentence; `null` when signed out (the app-wide banner says so). */
+export function deleteErrorText(e: unknown): string | null {
+  if (e instanceof SignedOutError) return null;
+  if (e instanceof RequestTimeoutError) {
+    return "Couldn't delete: the Drop server took too long to answer. If the item is still here, try again.";
+  }
+  if (e instanceof ApiError) return `Couldn't delete: ${e.message}`;
+  return "Couldn't delete.";
+}
+
+/** The notice above the feed for an expired delivery the owner has not dismissed. */
+export function noticeText(d: Delivery): string {
+  return `Not delivered: “${d.item_label}” expired before ${d.target.name} came online.`;
+}
+
+/** How many names the agent changed on arrival (a delivered folder's `result.renames`). */
+export function renamesText(count: number): string {
+  return count === 1 ? "1 name changed on arrival" : `${count} names changed on arrival`;
+}
+
+/** One change: the name as sent, then the name it was given. */
+export function renameText(r: DeliveryResult["renames"][number]): string {
+  return `${r.from} → ${r.to}`;
+}
+
+/** What a shortened list leaves out. */
+export function moreText(count: number): string {
+  return `and ${count} more`;
 }

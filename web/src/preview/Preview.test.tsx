@@ -306,3 +306,18 @@ test("Retry in the preview shows the answered state at once", async () => {
   await act(async () => fireEvent.click(within(section).getByRole("button", { name: "Retry" })));
   expect(within(section).getByRole("listitem")).toHaveTextContent("Queued for thinkpad:inbox — thinkpad is offline");
 });
+
+test("a delivered receipt in the preview counts the names changed on arrival", async () => {
+  serve({
+    ...file("report.pdf", "application/pdf"),
+    deliveries: [
+      sentTo("01JF8Z3Q4X5Y6Z7A8B9C0DEL01", {
+        status: "delivered",
+        result: { path: "/home/o/Drop/report.pdf", placed: ["report.pdf"], renames: [{ from: "CON.pdf", to: "_CON.pdf" }] },
+      }),
+    ],
+  });
+  open();
+  const section = await screen.findByRole("region", { name: "Deliveries" });
+  expect(within(section).getByText("1 name changed on arrival")).toBeVisible();
+});

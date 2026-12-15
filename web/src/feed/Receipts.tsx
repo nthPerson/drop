@@ -1,14 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ACTION_TIMEOUT_MS, api } from "../api/client";
-import { deliveryErrorText, receiptText, type ReceiptState } from "../api/deliveries";
-import type { Delivery, DeviceInfo, Item } from "../api/types";
+import { deliveryErrorText, moreText, receiptText, renamesText, renameText, type ReceiptState } from "../api/deliveries";
+import { ApiError, type Delivery, type DeliveryResult, type DeviceInfo, type Item } from "../api/types";
 import { ignoreRepeatedPress } from "../picker/ToPicker";
 import { CheckIcon, ClockIcon, RingIcon, TriangleIcon, XCircleIcon } from "../ui/icons";
 import { COPIED_MS } from "./ItemActions";
 
 /** A card shows this many receipts, the newest; the rest wait behind "and N more". */
 const SHOWN = 3;
+/** The preview lists this many renames of a delivery; a count says how many more there are. */
+const RENAMES_SHOWN = 100;
 
 interface Props {
   item: Item;
@@ -18,6 +20,11 @@ interface Props {
   onChanged?: (item: Item) => void;
   /** Every receipt, never collapsed (the preview's Deliveries). */
   all?: boolean;
+  /**
+   * Under a delivered line, the names the agent changed on arrival (the preview, which reads the
+   * item whole; list pages cut `renames` to 100).
+   */
+  renames?: boolean;
 }
 
 /** The state's icon (UI §5.4); its colour comes from the line's `data-state`. */
@@ -46,7 +53,7 @@ function StateIcon({ state }: { state: ReceiptState }) {
  * Retry, a pending or claimed one Cancel. Past three, a card shows the newest three and "and N
  * more". Results in list pages carry at most 100 renames; no line reads them.
  */
-export function Receipts({ item, devices, onChanged, all = false }: Props) {
+export function Receipts({ item, devices, onChanged, all = false, renames = false }: Props) {
   const [expanded, setExpanded] = useState(false);
   const listRef = useRef<HTMLUListElement>(null);
   // The newest copy, for merging an answer that arrives after the item has changed again.
@@ -76,12 +83,12 @@ export function Receipts({ item, devices, onChanged, all = false }: Props) {
       <ul className="receipt-list" aria-label="Deliveries" ref={listRef}>
         {shown.map((d) => {
           const online = devices?.find((x) => x.id === d.target.id)?.online ?? null;
-          return <ReceiptLine key={d.id} delivery={d} online={online} onUpdated={updated} />;
+          return <ReceiptLine key={d.id} delivery={d} online={online} renames={renames} onUpdated={updated} />;
         })}
       </ul>
       {hidden > 0 && (
         <button type="button" className="text-btn receipts-more" onClick={expand}>
-          and {hidden} more
+          {moreText(hidden)}
         </button>
       )}
     </div>
@@ -91,13 +98,16 @@ export function Receipts({ item, devices, onChanged, all = false }: Props) {
 interface LineProps {
   delivery: Delivery;
   online: boolean | null;
+  renames: boolean;
   onUpdated: (d: Delivery) => void;
 }
 
-function ReceiptLine({ delivery: d, online, onUpdated }: LineProps) {
+function ReceiptLine({ delivery: d, online, renames, onUpdated }: LineProps) {
   const { state, text } = receiptText(d, online);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // A sentence about the state it was written in: it goes once the delivery moves on (`stateKey`).
+  const [error, setError] = useState<{ text: string; about: string } | null>(null);
+  const stateKey = `${d.status}/${d.attempt}`;
   const [copied, setCopied] = useState(false);
   // Set at once, before the re-render that shows `busy`: a second press in the same frame sees it.
   const inFlight = useRef(false);
@@ -109,24 +119,32 @@ function ReceiptLine({ delivery: d, online, onUpdated }: LineProps) {
     return () => clearTimeout(t);
   }, [copied]);
 
+  /** The line from the server's copy; when its button went with the old state, the line takes the focus. */
+  const show = (next: Delivery) => {
+    flushSync(() => onUpdated(next));
+    // Unless the reader has moved the focus elsewhere meanwhile.
+    const active = document.activeElement;
+    if (active === null || active === document.body || lineRef.current?.contains(active)) lineRef.current?.focus();
+  };
+
   const act = async (action: "retry" | "cancel") => {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     setError(null);
     try {
-      const next = await api<Delivery>(`/deliveries/${d.id}/${action}`, {
-        method: "POST",
-        body: {},
-        timeoutMs: ACTION_TIMEOUT_MS,
-      });
-      flushSync(() => onUpdated(next));
-      // Its button went with the old state: the line, now saying the new one, takes the focus,
-      // unless the reader has moved it elsewhere meanwhile.
-      const active = document.activeElement;
-      if (active === null || active === document.body || lineRef.current?.contains(active)) lineRef.current?.focus();
+      show(await api<Delivery>(`/deliveries/${d.id}/${action}`, { method: "POST", body: {}, timeoutMs: ACTION_TIMEOUT_MS }));
     } catch (e) {
-      setError(deliveryErrorText(e, action));
+      setError({ text: deliveryErrorText(e, action), about: stateKey });
+      // Refused because the delivery has moved on (delivered meanwhile, say): show where it is now,
+      // which takes away the button that no longer applies.
+      if (e instanceof ApiError && e.status === 409) {
+        try {
+          show(await api<Delivery>(`/deliveries/${d.id}`, { timeoutMs: ACTION_TIMEOUT_MS }));
+        } catch {
+          // The sentence stands; the next event brings the line up to date.
+        }
+      }
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -182,11 +200,36 @@ function ReceiptLine({ delivery: d, online, onUpdated }: LineProps) {
           </button>
         )}
       </span>
-      {error && (
+      {renames && state === "delivered" && d.result && d.result.renames.length > 0 && (
+        <Renames renames={d.result.renames} />
+      )}
+      {error?.about === stateKey && (
         <p className="card-error" role="alert">
-          {error}
+          {error.text}
         </p>
       )}
     </li>
+  );
+}
+
+/**
+ * What the agent renamed on arrival: a count (`renamesText`), then, opened by the reader (a
+ * native disclosure), the first `RENAMES_SHOWN` pairs (`renameText`) and how many are left out
+ * (`moreText`). Names are text, never markup.
+ */
+function Renames({ renames }: { renames: DeliveryResult["renames"] }) {
+  const rest = renames.length - RENAMES_SHOWN;
+  return (
+    <details className="receipt-renames">
+      <summary>{renamesText(renames.length)}</summary>
+      <ul className="rename-list">
+        {renames.slice(0, RENAMES_SHOWN).map((r, i) => (
+          <li key={i} className="rename">
+            {renameText(r)}
+          </li>
+        ))}
+      </ul>
+      {rest > 0 && <p className="rename-more">{moreText(rest)}</p>}
+    </details>
   );
 }

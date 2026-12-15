@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ACTION_TIMEOUT_MS, api } from "../api/client";
-import { deliveryErrorText } from "../api/deliveries";
+import { deliveryErrorText, noticeText } from "../api/deliveries";
 import type { Delivery } from "../api/types";
 import { useRefreshed } from "../machines/useDevices";
 import { ignoreRepeatedPress } from "../picker/ToPicker";
@@ -13,14 +13,17 @@ const EXPIRED = "/deliveries?status=expired&dismissed=false";
 interface Props {
   /** Goes up on every `delivery.expired` event (and stream reopen); the list is fetched again after it. */
   refreshKey: number;
+  /** The last notice was dismissed while focus was on it: the caller places the focus next. */
+  onEmptied?: () => void;
 }
 
 /**
- * Above the feed: one line per expired delivery not yet dismissed, naming the item and the machine
- * that never came online for it, each with Dismiss (`PUT /deliveries/{id}/dismissed`). A dismissed
- * line goes at once; focus moves to the next line's Dismiss, else the previous one's.
+ * Above the feed: one line per expired delivery not yet dismissed (`noticeText`), naming the item and
+ * the machine it waited for, each with Dismiss (`PUT /deliveries/{id}/dismissed`). A dismissed
+ * line goes at once; focus moves to the next line's Dismiss, else the previous one's, else
+ * `onEmptied` places it.
  */
-export function Notices({ refreshKey }: Props) {
+export function Notices({ refreshKey, onEmptied }: Props) {
   const { data } = useRefreshed<{ deliveries?: Delivery[] }>(EXPIRED, refreshKey);
   // Dismissed here: gone at once, before the list is fetched again.
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
@@ -36,6 +39,7 @@ export function Notices({ refreshKey }: Props) {
     if (!hadFocus) return;
     const buttons = listRef.current?.querySelectorAll<HTMLElement>(".notice-dismiss");
     if (buttons && buttons.length > 0) buttons[Math.min(at, buttons.length - 1)].focus();
+    else onEmptied?.();
   };
 
   return (
@@ -75,9 +79,7 @@ function Notice({ delivery: d, onDismissed }: { delivery: Delivery; onDismissed:
     <li className="notice">
       <span className="notice-line">
         <XCircleIcon className="notice-icon" />
-        <span className="notice-text">
-          Not delivered: “{d.item_label}” expired before {d.target.name} came online.
-        </span>
+        <span className="notice-text">{noticeText(d)}</span>
         <button
           type="button"
           className="text-btn notice-dismiss"

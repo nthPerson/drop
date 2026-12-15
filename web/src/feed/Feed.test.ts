@@ -247,3 +247,28 @@ test("neighboursOf names the cards below and above, null at the ends, undefined 
   expect(neighboursOf(s, "C")).toEqual({ after: null, before: "B" });
   expect(neighboursOf(s, "Z")).toBeUndefined();
 });
+
+test("dismissing the feed's last notice moves the focus to the first card, as a delete from the preview does", async () => {
+  const notice = {
+    id: "01JF8Z3Q4X5Y6Z7A8B9C0DEL01", item_id: null, item_label: "report.pdf",
+    target: { id: "01JF0000000000000000THINKP", name: "thinkpad", kind: "machine" },
+    mode: "folder", root: "inbox", sub: "", status: "expired", attempt: 1, requested_via: "web", requested_by: null,
+    created_at: "2026-12-14T10:40:00Z", updated_at: "2027-01-13T10:40:00Z", result: null,
+    error: { code: "expired", message: "Expired." }, dismissed: false,
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.startsWith("/api/v1/deliveries?")) return new Response(JSON.stringify({ deliveries: [notice], next_before: null }));
+      if (init?.method === "PUT") return new Response(JSON.stringify({ ...notice, dismissed: true }));
+      return new Response(JSON.stringify(page(["B", "A"], null)));
+    }),
+  );
+  render(createElement(Feed, { devices: null, thisDeviceId: "01JF0000000000000000000ME0", wide: true, onOpen: () => {} }));
+  const dismiss = await screen.findByRole("button", { name: "Dismiss" });
+  dismiss.focus();
+  await act(async () => dismiss.click());
+  const first = document.querySelector('[data-item-id="A"]') as HTMLElement;
+  expect(first.querySelector(".action-row button")).toHaveFocus();
+  vi.unstubAllGlobals();
+});

@@ -774,6 +774,15 @@ a.text-btn:hover,
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* The sticky notices' tallest: their top padding and their list's cap (three lines, then it
+     scrolls). Bounded here, not measured, because a style attribute is not allowed (CSP). */
+  --notices-pad: 12px;
+  --notice-list-max: calc(3 * var(--control-height) + 10px);
+}
+
+/* While notices show, a card scrolled into view (by focus included) stops below them. */
+.feed:has(> .notices) {
+  scroll-padding-top: calc(var(--notices-pad) + var(--notice-list-max) + 8px);
 }
 
 .feed-inner {
@@ -1344,6 +1353,43 @@ a.text-btn:hover,
   margin-left: -10px;
 }
 
+/* The names changed on arrival (preview only): a disclosure under the delivered line's words. */
+.receipt-renames {
+  margin: 0 0 4px 26px;
+  font-size: 13px;
+}
+
+.receipt-renames > summary {
+  box-sizing: border-box;
+  width: fit-content;
+  min-height: var(--control-height);
+  margin-left: -6px;
+  padding: 9px 6px;
+  border-radius: var(--control-radius);
+  color: var(--primary);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.receipt-renames > summary:hover {
+  background: var(--selected);
+}
+
+.rename-list {
+  margin: 2px 0;
+  padding-left: 1.2em;
+}
+
+.rename {
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.rename-more {
+  margin: 0;
+  color: var(--muted);
+}
+
 /* ---- Notices: expired deliveries, above the feed until dismissed ---- */
 
 /* Stays at the top while the feed scrolls under it; as wide as the cards (the feed's padding). */
@@ -1353,12 +1399,13 @@ a.text-btn:hover,
   z-index: 2;
   max-width: 780px;
   margin: 0 auto;
-  padding: 12px 12px 0;
+  padding: var(--notices-pad) 12px 0;
   background: var(--canvas);
 }
 
 .notice-list {
-  max-height: 40vh;
+  box-sizing: border-box;
+  max-height: var(--notice-list-max);
   margin: 0;
   padding: 4px 12px;
   overflow-y: auto;
@@ -1774,8 +1821,12 @@ audio.preview-media {
     padding: 16px 24px 20px;
   }
 
+  .feed {
+    --notices-pad: 16px;
+  }
+
   .notices {
-    padding: 16px 24px 0;
+    padding: var(--notices-pad) 24px 0;
   }
 
   .settings-inner,

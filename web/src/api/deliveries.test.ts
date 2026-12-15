@@ -1,5 +1,14 @@
 import { RequestTimeoutError, SignedOutError } from "./client";
-import { deliveryErrorText, destinationText, receiptText } from "./deliveries";
+import {
+  deleteErrorText,
+  deliveryErrorText,
+  destinationText,
+  moreText,
+  noticeText,
+  receiptText,
+  renamesText,
+  renameText,
+} from "./deliveries";
 import { ApiError, type Delivery, type DeliveryResult, type Device } from "./types";
 
 const thinkpad: Device = { id: "01JF0000000000000000THINKP", name: "thinkpad", kind: "machine" };
@@ -82,4 +91,28 @@ test.each([
   ["send", new RequestTimeoutError(), "The Drop server took too long to answer. If nothing changes here, try again."],
 ] as const)("a failed %s is reported in a sentence: %s", (action, error, text) => {
   expect(deliveryErrorText(error, action)).toBe(text);
+});
+
+test("an expired delivery's notice names the item and the machine", () => {
+  expect(noticeText(d({ status: "expired", item_label: "report.pdf" }))).toBe(
+    "Not delivered: “report.pdf” expired before thinkpad came online.",
+  );
+});
+
+test.each([
+  [new RequestTimeoutError(), "Couldn't delete: the Drop server took too long to answer. If the item is still here, try again."],
+  [new ApiError(404, { code: "not_found", message: "Not found." }), "Couldn't delete: Not found."],
+  [new TypeError("Failed to fetch"), "Couldn't delete."],
+  [new SignedOutError(), null], // the app-wide banner says it
+] as const)("a failed delete: %s", (error, text) => {
+  expect(deleteErrorText(error)).toBe(text);
+});
+
+test("renames: a count, each pair, and the rest", () => {
+  expect(renamesText(1)).toBe("1 name changed on arrival");
+  expect(renamesText(3)).toBe("3 names changed on arrival");
+  expect(renameText({ from: "build-output/CON.txt", to: "build-output/_CON.txt" })).toBe(
+    "build-output/CON.txt → build-output/_CON.txt",
+  );
+  expect(moreText(150)).toBe("and 150 more");
 });
