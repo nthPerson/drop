@@ -1,0 +1,351 @@
+"""`drop enroll`, `doctor`, `machines`, `ls` and `show`."""
+
+import argparse
+import json
+import platform
+import socket
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from typing import Any
+from urllib.parse import urlsplit
+
+from drop.cli.api import ApiClient, response_json
+from drop.cli.config import ClientConfig, load_config, save_config
+from drop.cli.errors import (
+    ENROLL_HINT,
+    EXIT_AUTH,
+    EXIT_NOT_FOUND,
+    EXIT_REFUSED,
+    EXIT_USAGE,
+    CliError,
+    error_from_response,
+)
+from drop.cli.output import Context, Result
+from drop.cli.refs import KINDS, parse_since, resolve_ref
+from drop.common.envelope import wrap_untrusted
+from drop.common.timeutil import from_iso
+from drop.common.version import VERSION, parse_version
+
+LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
+PREVIEW_CHARS = 200
+HUMAN_PREVIEW_CHARS = 60
+MAX_CLOCK_SKEW_S = 300
+DOCTOR_CHECKS = ("config", "server", "token", "version", "clock")
+
+
+def register(subparsers: Any) -> None:
+    p = subparsers.add_parser("enroll", help="enrol this machine with a one-time code")
+    p.add_argument("code", metavar="CODE", help="the code from the web app (Settings)")
+    p.add_argument("--server", metavar="URL",
+                   help="the server's tailnet address, such as https://host.example.ts.net:8443 "
+                        "(needed the first time)")
+    p.add_argument("--name", help="this machine's name (default: its host name)")
+    p.set_defaults(func=enroll)
+
+    p = subparsers.add_parser("doctor", help="check the configuration, server, token and clock")
+    p.set_defaults(func=doctor)
+
+    p = subparsers.add_parser("machines", help="list the devices that use this feed")
+    p.set_defaults(func=machines)
+
+    p = subparsers.add_parser("ls", help="list feed items, newest first")
+    p.add_argument("--limit", type=_limit, default=20, metavar="N", help="1 to 100 (default 20)")
+    p.add_argument("--kind", metavar="K", help=f"a comma list of {', '.join(KINDS)}")
+    p.add_argument("--from", dest="sender", metavar="M", help="a device name or id")
+    p.add_argument("--since", metavar="T", help="30m, 2h, 3d, 2w, 2026-12-14 or a time")
+    p.add_argument("--pinned", action="store_true", help="pinned items only")
+    p.set_defaults(func=ls)
+
+    p = subparsers.add_parser("show", help="show one item and its text")
+    p.add_argument("ref", metavar="ID|latest[:kind]")
+    p.set_defaults(func=show)
+
+
+def _limit(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError:
+        n = 0
+    if not 1 <= n <= 100:
+        raise argparse.ArgumentTypeError("the limit is a whole number from 1 to 100")
+    return n
+
+
+# --- enroll ---------------------------------------------------------------------------------
+
+
+def _server_url(raw: str) -> str:
+    """`https://HOST[:PORT]`, or `http://` to this machine only (the token would otherwise
+    cross the network in the clear)."""
+    bad = CliError("bad_server", f"{raw!r} is not a server address Drop can use.",
+                   exit_code=EXIT_USAGE,
+                   hint="Use https://HOST:PORT (plain http:// only to 127.0.0.1 or localhost).")
+    parts = urlsplit(raw)
+    try:
+        host, _ = parts.hostname, parts.port  # .port raises ValueError for a bad port
+    except ValueError:
+        raise bad from None
+    if not host or "@" in parts.netloc or parts.path not in ("", "/") or parts.query \
+            or parts.fragment:
+        raise bad
+    if parts.scheme != "https" and not (parts.scheme == "http" and host in LOOPBACK):
+        raise bad
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def _host_name() -> str:
+    return socket.gethostname().split(".")[0].lower()
+
+
+def enroll(args: argparse.Namespace, ctx: Context) -> Result:
+    directory = ctx.config_dir()
+    if args.server is not None:
+        server = _server_url(args.server)
+        try:
+            old = load_config(directory)
+        except CliError:  # damaged: this enrolment replaces it
+            old = None
+    else:
+        old = load_config(directory)
+        if old is None:
+            raise CliError("no_server", "This machine has no server yet.", exit_code=EXIT_USAGE,
+                           hint="Run: drop enroll CODE --server https://HOST:PORT")
+        server = old.server_url
+    body = ctx.client(server, None).post_json("/api/v1/enroll", {
+        "code": args.code,
+        "name": args.name if args.name is not None else _host_name(),
+        "platform": platform.system().lower() or "unknown",
+    })
+    device = body["device"]
+    if old is not None and old.server_url != server:
+        ctx.token_store().delete()  # the keyring holds one entry per server
+    save_config(directory, ClientConfig(server, device["id"], device["name"]))
+    ctx.token_store().set(body["token"])
+    replaced = bool(body["replaced"])
+    line = f"Enrolled this machine as {device['name']} with {server}"
+    line += f", replacing the earlier enrolment of {device['name']}." if replaced else "."
+    return Result({"device": {k: device[k] for k in ("id", "name", "kind")},
+                   "server_url": server, "replaced": replaced}, [line])
+
+
+# --- doctor ---------------------------------------------------------------------------------
+
+
+class _NotChecked(Exception):
+    pass
+
+
+class _Doctor:
+    """The checks in order; each needs what the ones before it found."""
+
+    def __init__(self, ctx: Context) -> None:
+        self.ctx = ctx
+        self.cfg: ClientConfig | None = None
+        self.api: ApiClient | None = None
+        self.server_ok = False
+        self.date: str | None = None  # the server's Date header
+        self.me: dict[str, Any] | None = None
+
+    def config(self) -> str:
+        cfg = self.ctx.config()
+        token = self.ctx.token_store().get()
+        if token is None:
+            raise CliError("not_enrolled", "This machine has no device token.",
+                           exit_code=EXIT_AUTH, hint=ENROLL_HINT)
+        self.cfg, self.api = cfg, self.ctx.client(cfg.server_url, token)
+        return f"Enrolled as {cfg.device_name} with {cfg.server_url}."
+
+    def server(self) -> str:
+        if self.api is None:
+            raise _NotChecked
+        try:
+            r = self.api.request("GET", "/client/", versioned=False)
+        except CliError as e:
+            raise CliError(e.code, e.message, exit_code=e.exit_code,
+                           hint="Check that the server runs and that this machine is on the "
+                                "tailnet.") from None
+        body = response_json(r)
+        error = body.get("error") if isinstance(body, dict) else None
+        offered = r.status_code == 200 and isinstance(body, dict)
+        if not offered and not (r.status_code == 404 and isinstance(error, dict)
+                                and error.get("code") == "no_client"):
+            raise error_from_response(r.status_code, body)
+        self.server_ok, self.date = True, r.headers.get("date")
+        if offered:
+            return f"{self.api.base_url} answers and offers client {body.get('version')}."
+        return f"{self.api.base_url} answers (it offers no client to install)."
+
+    def token(self) -> str:
+        if not self.server_ok or self.api is None or self.cfg is None:
+            raise _NotChecked
+        # Without Drop-Client-Version, so a client too old is reported by the version check.
+        self.me = self.api.get_json("/api/v1/me", versioned=False)
+        device = self.me["device"]
+        if device["id"] != self.cfg.device_id:
+            raise CliError("wrong_device",
+                           f"The token is {device['name']}'s, not {self.cfg.device_name}'s.",
+                           exit_code=EXIT_AUTH, hint=ENROLL_HINT)
+        return f"The server knows this machine as {device['name']}."
+
+    def version(self) -> str:
+        if self.me is None or self.api is None:
+            raise _NotChecked
+        server = self.me["server"]
+        ours, theirs = parse_version(VERSION), parse_version(server.get("version"))
+        lowest = parse_version(server.get("min_client_version"))
+        if ours is not None and lowest is not None and ours < lowest:
+            raise self.api.too_old(server["min_client_version"])
+        if ours is not None and theirs is not None and theirs > ours:
+            return (f"drop {VERSION}; the server runs {server['version']}, so a newer client may "
+                    "be available.")
+        return f"drop {VERSION}; the server runs {server.get('version')}."
+
+    def clock(self) -> str:
+        if not self.server_ok:
+            raise _NotChecked
+        if self.date is None:
+            return "The server sent no Date header, so the clock was not checked."
+        try:
+            theirs = parsedate_to_datetime(self.date)
+        except (TypeError, ValueError):
+            return "The server's Date header could not be read, so the clock was not checked."
+        if theirs.tzinfo is None:  # "-0000": UTC, says RFC 5322
+            theirs = theirs.replace(tzinfo=UTC)
+        skew = abs((datetime.now(UTC) - theirs).total_seconds())
+        if skew > MAX_CLOCK_SKEW_S:
+            raise CliError("clock_skew",
+                           f"This machine's clock is {round(skew)} s away from the server's.",
+                           exit_code=EXIT_REFUSED,
+                           hint="Set this machine's clock, ideally from network time.")
+        return f"Within {round(skew)} s of the server's clock."
+
+
+def doctor(args: argparse.Namespace, ctx: Context) -> Result:
+    state = _Doctor(ctx)
+    checks: list[dict[str, Any]] = []
+    first: CliError | None = None
+    for name in DOCTOR_CHECKS:
+        try:
+            detail, ok = getattr(state, name)(), True
+        except _NotChecked:
+            detail, ok = "Not checked: an earlier check failed.", False
+        except CliError as e:
+            detail, ok = e.message, False
+            first = first or e
+        checks.append({"name": name, "ok": ok, "detail": detail})
+    lines = [f"{'ok' if c['ok'] else 'FAIL':<4}  {c['name']:<7}  {c['detail']}" for c in checks]
+    if first is None:
+        return Result({"checks": checks}, lines)
+    if first.hint:
+        lines.append(f"hint: {first.hint}")
+    return Result({"ok": False, "checks": checks, "error": first.as_json()}, lines,
+                  exit_code=first.exit_code)
+
+
+# --- machines, ls, show ---------------------------------------------------------------------
+
+
+def _age(iso: str | None, now: datetime) -> str:
+    if iso is None:
+        return "never"
+    seconds = max(0, int((now - from_iso(iso)).total_seconds()))
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds >= size:
+            return f"{seconds // size}{unit}"
+    return "now"
+
+
+def machines(args: argparse.Namespace, ctx: Context) -> Result:
+    this = ctx.config().device_id
+    devices = [
+        {"id": d["id"], "name": d["name"], "kind": d["kind"], "platform": d["platform"],
+         "last_seen_at": d["last_seen_at"], "this_device": d["id"] == this}
+        for d in ctx.api().get_json("/api/v1/devices")["devices"]
+    ]
+    now = datetime.now(UTC)
+    lines = [f"{d['name']}  {d['kind']}  {d['platform'] or '-'}  seen "
+             f"{_age(d['last_seen_at'], now)}{'  (this machine)' if d['this_device'] else ''}"
+             for d in devices]
+    return Result({"devices": devices}, lines)
+
+
+def _device_id(api: ApiClient, value: str) -> str:
+    devices = api.get_json("/api/v1/devices")["devices"]
+    for d in devices:
+        if d["id"] == value.upper() or d["name"].lower() == value.lower():
+            return d["id"]
+    names = ", ".join(d["name"] for d in devices)
+    raise CliError("unknown_device", f"No device is named {value!r}.", exit_code=EXIT_NOT_FOUND,
+                   hint=f"The devices are: {names}.")
+
+
+def _summary(item: dict[str, Any]) -> dict[str, Any]:
+    """The fields `ls` shows for an item; `preview` wraps the start of a text or link."""
+    entries = item.get("entries") or []
+    sender = item["sender"]["name"] if item["sender"] else None
+    text = item["text"] if item["kind"] in ("text", "link") else None
+    return {
+        "id": item["id"],
+        "kind": item["kind"],
+        "name": item["title"] or (entries[0]["path"] if entries else None),
+        "sender": sender,
+        "created_at": item["created_at"],
+        "expires_at": item["expires_at"],
+        "pinned": item["pinned"],
+        "total_bytes": item["total_bytes"],
+        "file_count": item["file_count"],
+        "preview": None if text is None else _wrap(text[:PREVIEW_CHARS], item),
+    }
+
+
+def _wrap(text: str, item: dict[str, Any]) -> str:
+    sender = item["sender"]["name"] if item["sender"] else "unknown"
+    return wrap_untrusted(text, item_id=item["id"], sender=sender)
+
+
+def ls(args: argparse.Namespace, ctx: Context) -> Result:
+    api = ctx.api()
+    params: dict[str, Any] = {"limit": args.limit}
+    if args.kind is not None:
+        params["kind"] = args.kind
+    if args.sender is not None:
+        params["from"] = _device_id(api, args.sender)
+    if args.since is not None:
+        params["since"] = parse_since(args.since, datetime.now(UTC))
+    if args.pinned:
+        params["pinned"] = "true"
+    page = api.get_json("/api/v1/items", params)
+    now = datetime.now(UTC)
+    lines = []
+    for item in page["items"]:
+        text = item["text"] if item["kind"] in ("text", "link") else None
+        quoted = "" if text is None else json.dumps(text[:HUMAN_PREVIEW_CHARS], ensure_ascii=False)
+        sender = item["sender"]["name"] if item["sender"] else "-"
+        name = _summary(item)["name"] or ""
+        lines.append(f"{item['id']}  {item['kind']:<5}  {sender}  "
+                     f"{_age(item['created_at'], now):>4}  {name}  {quoted}".rstrip())
+    return Result({"items": [_summary(i) for i in page["items"]],
+                   "next_before": page["next_before"]}, lines)
+
+
+def show(args: argparse.Namespace, ctx: Context) -> Result:
+    item = resolve_ref(ctx.api(), args.ref)
+    text = item["text"] if item["kind"] in ("text", "link") else None
+    content = None if text is None else _wrap(text, item)
+    entries = [{k: e[k] for k in ("path", "type", "size", "mime")} for e in item["entries"]]
+    summary = _summary(item)
+    lines = [
+        f"id       {item['id']}",
+        f"kind     {item['kind']}",
+        f"name     {summary['name'] or '-'}",
+        f"from     {summary['sender'] or '-'}",
+        f"created  {item['created_at']}",
+        f"expires  {item['expires_at']}{'  (pinned)' if item['pinned'] else ''}",
+    ]
+    if entries:
+        lines.append(f"size     {item['total_bytes']} bytes in {item['file_count']} files")
+        lines += [f"  {e['path']}{'/' if e['type'] == 'dir' else ''}"
+                  f"{'' if e['size'] is None else '  ' + str(e['size'])}" for e in entries]
+    if content is not None:
+        lines.append(content)
+    return Result({"item": {**summary, "content": content, "entries": entries}}, lines)

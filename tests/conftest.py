@@ -1,3 +1,9 @@
+import io
+import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
 import pytest
 from starlette.testclient import TestClient
 
@@ -39,8 +45,9 @@ def tailnet_settings(settings):
 
 
 @pytest.fixture
-def tailnet_app(tailnet_settings, app):
-    """Listener T over `app`'s broker and blob store, so W and T see one database."""
+def tailnet_app(tailnet_settings, app, conn):
+    """Listener T over `app`'s broker and blob store, so W and T see one database (migrated:
+    `conn` creates the schema, as `main` does before either listener starts)."""
     from drop.server.app_tailnet import build_tailnet_app
 
     return build_tailnet_app(tailnet_settings, broker=app.state.broker, blobs=app.state.blobs)
@@ -69,6 +76,60 @@ def mclient(tailnet_app, machine):
                     headers={"Authorization": f"Bearer {machine.token}",
                              "Drop-Client-Version": "0.2.0"}) as c:
         yield c
+
+
+@dataclass
+class CliRun:
+    code: int
+    out: dict | str  # parsed JSON when `--json` was among the arguments
+    err: str
+
+
+@pytest.fixture
+def make_cli(tailnet_app):
+    """`make_cli(cfg_dir)` is a function that runs `drop` against listener T in-process, with its
+    configuration and token (in a file) under `cfg_dir`."""
+    from drop.cli.main import main
+
+    opened: list[TestClient] = []
+
+    def make(cfg_dir: Path) -> Callable[..., CliRun]:
+        http = TestClient(tailnet_app, base_url="http://127.0.0.1:8761")
+        opened.append(http)
+
+        def run(*argv: str, stdin: str | None = None) -> CliRun:
+            out, err = io.StringIO(), io.StringIO()
+            code = main(list(argv), http=http,
+                        environ={"DROP_CONFIG_DIR": str(cfg_dir), "DROP_TOKEN_STORE": "file"},
+                        stdin=io.StringIO(stdin or ""), stdout=out, stderr=err)
+            text = out.getvalue()
+            return CliRun(code, json.loads(text) if "--json" in argv else text, err.getvalue())
+
+        return run
+
+    yield make
+    for http in opened:
+        http.close()
+
+
+@pytest.fixture
+def cli(make_cli, tmp_path):
+    return make_cli(tmp_path / "cfg")
+
+
+@pytest.fixture
+def enrolled_cli(cli, conn, mclient, tmp_path):
+    """`cli` enrolled as `lark-dev`. That is `machine`'s name, so the enrolment gives `machine` a
+    new token; `mclient` is switched to it, so the two act as the one machine they are."""
+    from drop.common.timeutil import now_utc
+    from drop.server import enrollment
+
+    code = enrollment.mint_code(conn, now_utc()).code
+    r = cli("enroll", code, "--server", "http://127.0.0.1:8761", "--name", "lark-dev", "--json")
+    assert r.code == 0, r
+    token = (tmp_path / "cfg" / "token").read_text(encoding="utf-8").strip()
+    mclient.headers["Authorization"] = f"Bearer {token}"
+    return cli
 
 
 @pytest.fixture
