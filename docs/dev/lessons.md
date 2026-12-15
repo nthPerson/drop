@@ -16,6 +16,14 @@ lives here.
 - `tests/test_events.py::test_stream_ends_at_cut_off_despite_a_steady_flow_of_events` is
   timing-sensitive: on a busy machine it can fail with `assert 481 > 481`. Run it alone
   before investigating.
+- On this WSL machine something listens on 127.0.0.1:9 and never answers, so "connect to
+  port 9" is a 30-second timeout, not a refusal. For an unreachable server in a test, bind
+  port 0, close it and use that port.
+- Agents' file-writing tools can turn `\u200b`-style escapes into the literal, invisible
+  characters; ruff flags them (PLE25xx). After writing a test with zero-width, combining
+  or bidi characters, check the file for the raw characters and re-escape them.
+- ruff 0.17 enables `BLE001` by default: a deliberate catch-all `except Exception` needs
+  `# noqa: BLE001` and a reason.
 
 ## Windows
 
@@ -28,6 +36,13 @@ lives here.
   root must refuse `:` in every segment. Linux CI can guard this with `PureWindowsPath`.
 - WSL's `/mnt/c` (drvfs) answers `EINVAL` to `renameat2(RENAME_NOREPLACE)` but supports
   `os.link`, so the writer's link-then-unlink fallback is what runs there.
+- `DirEntry.is_symlink()` is false for a Windows junction. A walk that must not follow
+  links checks `is_junction()` as well, before `is_dir(follow_symlinks=False)`.
+- A piped stdin on Windows is decoded with the ANSI code page, not UTF-8. `main`
+  reconfigures stdin, stdout and stderr itself.
+- Windows Credential Manager calls can fail in a session without an interactive logon
+  (Win32 error 1312 over OpenSSH). The CLI reports `token_store_unavailable`;
+  `DROP_TOKEN_STORE=file` keeps the token in a file instead.
 
 ## Web app and API
 
@@ -46,6 +61,8 @@ lives here.
   passes a "does not contain" check for the wrong reason.
 - A Playwright screenshot taken straight after opening an animated sheet can catch its
   first, invisible frame.
+- `@testing-library`: `getAllByRole(/button|link/)` never matches, because roles are
+  compared exactly. `web/src/test/controls.ts` collects buttons and links in order.
 
 ## Server
 
@@ -62,6 +79,9 @@ lives here.
 - `docker compose exec` allocates a terminal by default: stderr is merged into stdout
   and lines end `\r\n`. Use `exec -T` whenever the output is captured (for example the
   enrolment code from `python -m drop.server.admin enroll-code`).
+- Starlette's `TestClient` responses carry no `Date` header (uvicorn adds it when really
+  serving). `client.event_hooks = {...}` works after construction although the
+  constructor takes no such argument.
 
 ## Hosts
 
@@ -71,3 +91,18 @@ lives here.
   thinkpad's WSL, and its Windows side is reached the same way from there.
 - `tailscale serve status` works on lark-server without `sudo`. `uv` was not installed
   there or in thinkpad's WSL as of 2026-12-14.
+
+## Command-line client
+
+- Every human-mode line and every error message goes through `terminal_safe` in `main`
+  (control and bidi characters are escaped). Names from other devices and local file
+  names both reach the terminal; do not print around it.
+- Text from the feed is shown inside `<drop-item-BOUNDARY ...>` ... `</drop-item-BOUNDARY>`
+  with a random 16-hex boundary per call. Do not go back to recognising look-alike
+  closing tags: the reader is a language model, and the first attempt at that was a
+  quadratic regex that hung on `<` followed by a megabyte of spaces. In general, two
+  adjacent `*` runs over the same character class are quadratic.
+- A dataclass method named like an imported module (`config`) shadows the module inside
+  the class body, where annotations are evaluated. Import the module under another name.
+- A path named on the command line is matched against the default excludes like anything
+  inside a folder, so `drop send *` cannot ship `.git` or `.venv`.
