@@ -519,3 +519,18 @@ def test_a_path_that_is_not_utf8_is_bad_path(agent_cli, agent_environ, argv):
     r = agent_cli("agent", *argv, "--json")
     assert (r.code, r.out["error"]["code"]) == (1, "bad_path")
     assert (_config(agent_environ) / AGENT_FILE).read_bytes() == before
+
+
+# --- deny-list round 3, Minor 1: a root spelled with a Windows short name ----------------------
+
+
+def test_a_root_with_a_short_name_is_unusable_off_windows(tmp_path, agent_home):
+    (agent_home / "PROGRA~1").mkdir()
+    (agent_home / "Programs").mkdir()
+    save_config(tmp_path / "cfg", {"inbox": "~/Programs", "short": "~/PROGRA~1"}, [], [])
+    policy = load_policy(tmp_path / "cfg", environ={}, platform="linux", home=agent_home)
+    assert list(policy.roots) == ["inbox"]
+    (problem,) = policy.problems
+    assert "short" in problem and "short name" in problem and "long name" in problem
+    on_windows = load_policy(tmp_path / "cfg", environ={}, platform="win32", home=agent_home)
+    assert "short" in on_windows.roots

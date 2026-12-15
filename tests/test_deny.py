@@ -29,9 +29,15 @@ def covered(path, denied):
 
 
 def refused(target, rels, denied=(), **kw):
+    kw.setdefault("root", target)  # these tests write straight into the root unless they say
     with pytest.raises(WriteRefused) as e:
         deny.check(target, rels, denied, **kw)
     return e.value
+
+
+def allowed(target, rels, denied=(), **kw):
+    kw.setdefault("root", target)
+    deny.check(target, rels, denied, **kw)
 
 
 @pytest.mark.parametrize("rel,denied", [
@@ -45,7 +51,7 @@ def test_tool_names_are_refused_only_at_the_top(tmp_path, rel, denied):
         e = refused(tmp_path, ["a.txt", rel])
         assert (e.code, e.detail) == ("denied", "tool_name")
     else:
-        deny.check(tmp_path, ["a.txt", rel], ())
+        allowed(tmp_path, ["a.txt", rel], ())
 
 
 @pytest.mark.parametrize("allow", [False, True])
@@ -56,7 +62,7 @@ def test_a_tool_folder_as_destination_is_refused(tmp_path, sub, allow):
 
 
 def test_allow_tool_files_lifts_the_top_level_half(tmp_path):
-    deny.check(tmp_path, ["CLAUDE.md", ".vscode/tasks.json"], (), allow_tool_files=True)
+    allowed(tmp_path, ["CLAUDE.md", ".vscode/tasks.json"], (), allow_tool_files=True)
 
 
 def test_allow_tool_files_never_lifts_protected_paths(tmp_path):
@@ -71,7 +77,7 @@ def test_allow_tool_files_never_lifts_protected_paths(tmp_path):
 def test_a_protected_file_is_refused_and_its_neighbours_pass(tmp_path):
     denied = [tmp_path / ".bashrc"]
     assert refused(tmp_path, [".BASHRC"], denied).code == "denied"
-    deny.check(tmp_path, [".bashrc.bak", "notes/.bashrc"], denied)
+    allowed(tmp_path, [".bashrc.bak", "notes/.bashrc"], denied)
 
 
 def test_windows_deny_list_on_any_os():
@@ -154,8 +160,8 @@ def test_a_dot_name_straight_into_home_is_refused(tmp_path, rel):
 
 
 def test_dot_names_below_home_or_inside_an_item_pass(tmp_path):
-    deny.check(tmp_path, ["notes/.hidden", "a.txt"], (), homes=[tmp_path])
-    deny.check(tmp_path / "Downloads", [".hidden"], (), homes=[tmp_path])
+    allowed(tmp_path, ["notes/.hidden", "a.txt"], (), homes=[tmp_path])
+    allowed(tmp_path / "Downloads", [".hidden"], (), homes=[tmp_path])
 
 
 @pytest.mark.parametrize("rels,existing", [
@@ -167,7 +173,7 @@ def test_dot_names_below_home_or_inside_an_item_pass(tmp_path):
 def test_a_bare_repository_layout_is_refused(tmp_path, rels, existing):
     e = refused(tmp_path, rels, existing=existing)
     assert (e.code, e.detail) == ("denied", "git_layout")
-    deny.check(tmp_path, rels, (), existing=existing, allow_tool_files=True)
+    allowed(tmp_path, rels, (), existing=existing, allow_tool_files=True)
 
 
 @pytest.mark.parametrize("rels,existing", [
@@ -176,7 +182,7 @@ def test_a_bare_repository_layout_is_refused(tmp_path, rels, existing):
     (["repo/HEAD", "repo/objects/x", "repo/refs/y"], ()),  # inside a folder item
 ])
 def test_part_of_a_repository_layout_passes(tmp_path, rels, existing):
-    deny.check(tmp_path, rels, (), existing=existing)
+    allowed(tmp_path, rels, (), existing=existing)
 
 
 def test_protected_paths_match_as_tool_names_do(tmp_path):
@@ -232,8 +238,8 @@ def test_worktree_root_is_the_last_claude_worktrees_name_run(base, root):
 
 def test_a_worktree_is_a_destination_like_any_checkout(tmp_path):
     wt = tmp_path / ".claude" / "worktrees" / "wt"
-    deny.check(wt, ["a.txt", "proj/CLAUDE.md"], (), worktree=wt)
-    deny.check(wt / "src", ["a.txt"], (), worktree=wt)
+    allowed(wt, ["a.txt", "proj/CLAUDE.md"], (), worktree=wt)
+    allowed(wt / "src", ["a.txt"], (), worktree=wt)
 
 
 @pytest.mark.parametrize("below", [".claude/commands", ".vscode", ".git", ".claude/worktrees/x",
@@ -257,9 +263,9 @@ def test_claude_folders_without_the_exemption_are_refused(tmp_path, target):
 
 
 def test_a_tool_folder_in_the_real_target_is_refused(tmp_path):
-    e = refused(tmp_path / "STARTU~1", ["a.txt"], real_target=tmp_path / ".vscode")
+    e = refused(tmp_path / "alias", ["a.txt"], real_target=tmp_path / ".vscode")
     assert e.detail == "tool_folder"
-    e = refused(tmp_path / "STARTU~1", ["a.txt"], [tmp_path / "Startup"],
+    e = refused(tmp_path / "alias", ["a.txt"], [tmp_path / "Startup"],
                 real_target=tmp_path / "Startup")
     assert e.detail == "protected"
 
@@ -275,7 +281,7 @@ def test_a_tool_folder_in_the_real_target_is_refused(tmp_path):
 def test_a_commondir_repository_layout_is_refused(tmp_path, rels, existing):
     e = refused(tmp_path, rels, existing=existing)
     assert (e.code, e.detail) == ("denied", "git_layout")
-    deny.check(tmp_path, rels, (), existing=existing, allow_tool_files=True)
+    allowed(tmp_path, rels, (), existing=existing, allow_tool_files=True)
 
 
 @pytest.mark.parametrize("rels,existing", [
@@ -284,7 +290,7 @@ def test_a_commondir_repository_layout_is_refused(tmp_path, rels, existing):
     (["repo/HEAD", "repo/commondir"], ()),        # inside a folder item
 ])
 def test_part_of_a_commondir_layout_passes(tmp_path, rels, existing):
-    deny.check(tmp_path, rels, (), existing=existing)
+    allowed(tmp_path, rels, (), existing=existing)
 
 
 class _Recording(dict):
@@ -350,7 +356,7 @@ def test_dot_folders_below_home_are_judged_below_the_root(tmp_path, root, sub, r
     base = home.joinpath(*root.split("/")) if root else home
     target = base.joinpath(*sub.split("/")) if sub else base
     if reason is None:
-        deny.check(target, rels, home_rows(home), homes=[home], root=base)
+        allowed(target, rels, home_rows(home), homes=[home], root=base)
     else:
         assert refused(target, rels, home_rows(home), homes=[home], root=base).detail == reason
 
@@ -360,7 +366,7 @@ def test_a_root_above_home_is_judged_from_home_down(tmp_path):
     e = refused(tmp_path / "home" / ".vim", ["evil.vim"], homes=[home], root=tmp_path)
     assert e.detail == "home_dotfile"
     assert refused(tmp_path, ["home/.vim/evil.vim"], homes=[home]).detail == "home_dotfile"
-    deny.check(tmp_path, ["home/notes/.x", "other/.vim/a"], (), homes=[home])
+    allowed(tmp_path, ["home/notes/.x", "other/.vim/a"], (), homes=[home])
 
 
 def test_both_spellings_of_a_linked_home_are_home(tmp_path):
@@ -379,7 +385,7 @@ def test_home_matches_in_another_case(tmp_path):
 def test_without_a_root_the_target_is_the_root(tmp_path):
     home = tmp_path / "home"
     assert refused(home, [".x"], homes=[home]).detail == "home_dotfile"
-    deny.check(home / ".vim", ["a"], (), homes=[home])  # as before: the target is the root
+    allowed(home / ".vim", ["a"], (), homes=[home])  # as before: the target is the root
 
 
 # --- security fix after push: F2, Windows autostart folders reached off Windows --------------
@@ -417,12 +423,12 @@ def test_a_run_split_across_root_sub_and_item_is_protected(tmp_path):
     ("Users/o", ["Start Menu/a.txt", "SendTo/b.txt"]),
 ])
 def test_paths_that_merely_hold_those_words_pass(tmp_path, target, rels):
-    deny.check(tmp_path.joinpath(*target.split("/")), rels, (), platform="linux")
+    allowed(tmp_path.joinpath(*target.split("/")), rels, (), platform="linux")
 
 
 def test_windows_itself_is_unchanged(tmp_path):
     target = tmp_path / "Users" / "o" / "AppData" / "Roaming" / "Microsoft" / "Windows"
-    deny.check(target, ["Start Menu/Programs/Startup/x.lnk"], (), platform="win32")
+    allowed(target, ["Start Menu/Programs/Startup/x.lnk"], (), platform="win32")
 
 
 def test_every_windows_only_entry_is_a_run_off_windows(tmp_path):
@@ -455,26 +461,35 @@ def test_short_name_spellings_from_the_sender_are_protected_off_windows(tmp_path
     root = tmp_path / "Users" / "o" / "AppData"
     target = root.joinpath(*sub.split("/")) if sub else root
     assert refused(target, rels, root=root, platform="linux").detail == "protected"
-    deny.check(target, rels, (), root=root, platform="win32")  # Windows resolves real paths
+    allowed(target, rels, (), root=root, platform="win32")  # Windows resolves real paths
 
 
 @pytest.mark.parametrize("rels", [["notes~draft.txt"], ["a~b"], ["~1"], ["abcdefg~1"],
                                   ["a~1.text"], ["dir~x/b.txt"]])
 def test_names_not_shaped_like_short_names_pass(tmp_path, rels):
-    deny.check(tmp_path, rels, (), root=tmp_path, platform="linux")
+    allowed(tmp_path, rels, (), root=tmp_path, platform="linux")
 
 
-def test_a_short_name_in_the_owners_root_is_the_owners_choice(tmp_path):
+def test_a_root_with_a_short_name_is_unusable_off_windows(tmp_path):
+    # Round 3, Minor 1: a run hidden behind a short name in the root cannot be seen.
     root = tmp_path / "PROGRA~1" / "inbox"
-    deny.check(root, ["a.txt"], (), root=root, platform="linux")
-    deny.check(root / "sub", ["a.txt"], (), root=root, platform="linux")
-    deny.check(root, ["a.txt"], (), platform="linux")  # no root given: the target is the root
+    assert refused(root, ["a.txt"], platform="linux").detail == "protected"
+    assert refused(root / "sub", ["a.txt"], root=root, platform="linux").detail == "protected"
+    assert refused(root, [], platform="linux").detail == "protected"
+    hidden = tmp_path / "Users" / "o" / "AppData" / "Roaming" / "MICROS~1"
+    assert refused(hidden / "Windows" / "Start Menu", ["x.lnk"], root=hidden,
+                   platform="linux").detail == "protected"
+    allowed(root, ["a.txt"], platform="win32")  # Windows resolves real paths itself
+
+
+def test_root_is_required(tmp_path):
+    with pytest.raises(TypeError):
+        deny.check(tmp_path, ["a.txt"], ())
 
 
 @pytest.fixture
-def mnt(tmp_path, monkeypatch):
+def mnt(tmp_path):
     """A stand-in for WSL's `/mnt`."""
-    monkeypatch.setattr(deny, "WSL_MOUNT_ROOT", tmp_path / "mnt")
     return tmp_path / "mnt"
 
 
@@ -501,10 +516,10 @@ def test_a_windows_profile_on_a_mount_is_a_home(mnt, root, sub, rels, reason):
     base = mnt.joinpath(*root.split("/"))
     target = base.joinpath(*sub.split("/")) if sub else base
     if reason is None:
-        deny.check(target, rels, (), root=base, platform="linux")
+        allowed(target, rels, (), root=base, platform="linux")
     else:
         assert refused(target, rels, root=base, platform="linux").detail == reason
-        deny.check(target, rels, (), root=base, platform="win32")
+        allowed(target, rels, (), root=base, platform="win32")
 
 
 def test_a_root_inside_a_profiles_protected_folder_is_refused(mnt):
@@ -518,3 +533,66 @@ def test_the_profile_entries_are_the_home_entries():
                                         config_dir=home / "cfg"):
             if entry.is_relative_to(home) and entry != home / "cfg":
                 assert entry.relative_to(home).as_posix() in deny.PROFILE_ENTRIES, entry
+
+
+# --- security fix after push, round 3: F5, F6, every entry ----------------------------------
+
+
+@pytest.mark.parametrize("prefix", ["mnt/c", "c", "windows/c", "mnt/C", "media/x/d"])
+def test_a_windows_profile_is_found_below_any_mount(tmp_path, prefix):
+    profile = tmp_path.joinpath(*prefix.split("/"), "Users", "o")
+    for sub, reason in ((".ssh", "protected"), (".x", "home_dotfile")):
+        assert refused(profile / sub, ["a"], root=profile, platform="linux").detail == reason
+    allowed(profile / "Documents" / "notes", ["a.txt"], root=profile, platform="linux")
+
+
+@pytest.mark.parametrize("path", ["home/o/.ssh", "cd/Users/o/.ssh", "c/Usersx/o/.ssh",
+                                  "c/Users", "data/USERS/o/.x"])
+def test_an_ordinary_path_is_not_a_profile(tmp_path, path):
+    target = tmp_path.joinpath(*path.split("/"))
+    allowed(target, ["a.txt"], root=target, platform="linux")
+    allowed(target.parent, [f"{target.name}/a.txt"], root=target.parent, platform="linux")
+
+
+@pytest.mark.parametrize("root,sub,rels", [
+    ("c/Users/o", "AppData/Roaming/Drop", ["agent.toml"]),
+    ("c/Users/o", "", ["AppData/Roaming/Drop/token"]),
+    ("c", "Users/o/AppData/Roaming/Drop", ["config.json"]),
+    ("c/Users/o/AppData/Roaming/Drop", "", ["agent.toml"]),  # the root itself is unusable
+    ("c/Users/o/appdata/ROAMING/drop", "", ["agent.toml"]),
+])
+def test_windows_drops_own_config_below_a_mounted_profile_is_protected(tmp_path, root, sub,
+                                                                        rels):
+    base = tmp_path.joinpath(*root.split("/"))
+    target = base.joinpath(*sub.split("/")) if sub else base
+    assert refused(target, rels, root=base, platform="linux").detail == "protected"
+
+
+def test_the_windows_config_folder_comes_from_the_cli_config():
+    from drop.cli import config
+
+    windows = config.config_dir({"APPDATA": r"C:\Users\o\AppData\Roaming"}, platform="win32")
+    assert PurePosixPath(*PureWindowsPath(windows).parts[-3:]).as_posix() in deny.PROFILE_ENTRIES
+
+
+# Entries of the Windows list that cannot be reached below a mounted drive, with the reason.
+# Empty today: every entry is a folder or file on a drive. A new entry that cannot be mapped
+# must be listed here, or the test below fails.
+UNMAPPED: dict[str, str] = {}
+
+
+def test_every_windows_entry_is_refused_below_a_mount_by_every_route(tmp_path):
+    drive = tmp_path / "mnt" / "c"
+    for entry in windows_paths():
+        if str(entry) in UNMAPPED:
+            continue
+        assert entry.drive.upper() == "C:", f"cannot map {entry}: list it in UNMAPPED"
+        rel = PurePosixPath(*entry.parts[1:]).as_posix()
+        mounted = drive.joinpath(*rel.split("/"))
+        routes = {
+            "sub-path": refused(mounted, ["x"], root=drive, platform="linux"),
+            "item": refused(drive, [rel], root=drive, platform="linux"),
+            "root": refused(mounted, [], root=mounted, platform="linux"),
+        }
+        for route, e in routes.items():
+            assert e.detail == "protected", (entry, route, e.detail)

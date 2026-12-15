@@ -919,10 +919,10 @@ def test_a_short_name_spelling_of_a_startup_folder_is_refused(tmp_path, sub, ite
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the rule for mounted Windows drives")
-def test_an_owners_root_with_a_tilde_digit_name_still_works(tmp_path):
+def test_a_root_with_a_short_name_is_refused_off_windows(tmp_path):
     root = tmp_path / "PROGRA~1"; root.mkdir()
-    write(root, {"a.txt": b"a"}, sub="x")
-    assert after(root) == ["x", "x/a.txt"]
+    assert refused_write(root, {"a.txt": b"a"}, sub="x") == "protected"
+    assert after(root) == []
 
 
 @windows_only
@@ -941,10 +941,7 @@ def test_a_real_short_name_of_a_protected_folder_is_refused_on_windows(root):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the rule for mounted Windows drives")
-def test_a_windows_profile_on_a_mount_keeps_its_home_rules(tmp_path, monkeypatch):
-    from drop.common import deny
-
-    monkeypatch.setattr(deny, "WSL_MOUNT_ROOT", tmp_path / "mnt")
+def test_a_windows_profile_on_a_mount_keeps_its_home_rules(tmp_path):
     profile = tmp_path / "mnt" / "c" / "Users" / "o"
     (profile / "Downloads").mkdir(parents=True)
     assert refused_write(profile, {"authorized_keys": b"k"}, sub=".ssh") == "protected"
@@ -954,3 +951,11 @@ def test_a_windows_profile_on_a_mount_keeps_its_home_rules(tmp_path, monkeypatch
     write(profile, {"a.txt": b"a"}, sub="Documents/notes")
     assert sorted(after(profile)) == ["Documents", "Documents/notes", "Documents/notes/a.txt",
                                       "Downloads", "Downloads/.x", "Downloads/.x/a.txt"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the rule for mounted Windows drives")
+def test_windows_drops_config_on_a_mounted_profile_is_refused(tmp_path):
+    profile = tmp_path / "c" / "Users" / "o"; profile.mkdir(parents=True)
+    assert refused_write(profile, {"agent.toml": b"x"}, sub="AppData/Roaming/Drop") == "protected"
+    assert refused_write(profile, {"AppData/Roaming/Drop/agent.toml": b"x"}) == "protected"
+    assert after(profile) == []
