@@ -14,7 +14,7 @@ import httpx
 import pytest
 
 # The browser tests use these, and port 9 hangs on some machines.
-TAKEN_PORTS = {9, 8760, 8761, 8770, 8771, 8780, 8781}
+TAKEN_PORTS = {9, 8760, 8761, 8762, 8770, 8771, 8772, 8780, 8781, 8782}
 START_TIMEOUT_S = 30
 CLI_TIMEOUT_S = 120
 
@@ -35,20 +35,24 @@ def _python(isolate: bool) -> list[str]:
 
 
 class Server:
-    """`python -m drop.server.main` on two free ports. `cwd` and `isolate` (`-P`) apply to it and
-    to `enroll_code`; by default it runs from this process's working folder, without `-P`."""
+    """`python -m drop.server.main` on three free ports (W, T and M). `cwd` and `isolate` (`-P`)
+    apply to it and to `enroll_code`; by default it runs from this process's working folder,
+    without `-P`."""
 
     def __init__(self, tmp_path: Path, *, cwd: Path | None = None, isolate: bool = False) -> None:
         self.cwd, self.isolate = cwd, isolate
-        self.web = self.tail = _free_port()
+        self.web = self.tail = self.mcp = _free_port()
         while self.tail == self.web:
             self.tail = _free_port()
+        while self.mcp in (self.web, self.tail):
+            self.mcp = _free_port()
         self.log = tmp_path / "server.log"
         self.env = {**os.environ, "DROP_ENV": "test", "DROP_AUTH_MODE": "dev",
                     "DROP_OWNER_EMAILS": "owner@example.com",
                     "DROP_TAILNET_USERS": "owner@example.com",
                     "DROP_DATA_DIR": str(tmp_path / "data"),
-                    "DROP_WEB_PORT": str(self.web), "DROP_TAILNET_PORT": str(self.tail)}
+                    "DROP_WEB_PORT": str(self.web), "DROP_TAILNET_PORT": str(self.tail),
+                    "DROP_MCP_PORT": str(self.mcp)}
         for name in ("DROP_WEB_DIST", "DROP_TAILNET_URL", "DROP_CLIENT_DIR"):
             self.env.pop(name, None)
         self.http = httpx.Client(trust_env=False, timeout=5)
@@ -71,7 +75,8 @@ class Server:
         # No Tailscale-User-Login header: listener T allows a request without one (a tagged node
         # has none), and the CLI cannot add headers.
         while not (self._answers(f"http://127.0.0.1:{self.web}/healthz", (200,))
-                   and self._answers(f"http://127.0.0.1:{self.tail}/client/", (200, 404))):
+                   and self._answers(f"http://127.0.0.1:{self.tail}/client/", (200, 404))
+                   and self._answers(f"http://127.0.0.1:{self.mcp}/healthz", (200,))):
             if self.proc.poll() is not None:
                 pytest.fail(f"the server exited ({self.proc.returncode}):\n{self.output()}")
             if time.monotonic() > deadline:

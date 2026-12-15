@@ -18,7 +18,6 @@ import sqlite3
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, FastAPI, Request
-from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException
 from starlette.responses import FileResponse, JSONResponse, Response
@@ -44,6 +43,7 @@ from drop.server.guards import (
     _is_api,
     content_type_refusal,
     internal_error_response,
+    unrouted_response,
 )
 from drop.server.presence import Presence
 
@@ -201,23 +201,6 @@ def client_wheel(request: Request, filename: str) -> Response:
     )
 
 
-_UNROUTED = {
-    404: ("not_found", "There is nothing here."),
-    405: ("method_not_allowed", "This address does not take this method."),
-}
-
-
-async def _unrouted_response(request: Request, exc: Exception) -> Response:
-    """No route for this path (404) or this method (405): the error envelope, never stored.
-    Any other HTTPException keeps FastAPI's own answer."""
-    assert isinstance(exc, HTTPException)
-    if exc.status_code not in _UNROUTED:
-        return await http_exception_handler(request, exc)
-    code, message = _UNROUTED[exc.status_code]
-    return JSONResponse({"error": {"code": code, "message": message}},
-                        status_code=exc.status_code, headers={**(exc.headers or {}), **_NO_STORE})
-
-
 def build_tailnet_app(
     settings: Settings, *, broker: Broker, blobs: BlobStore, presence: Presence | None = None
 ) -> FastAPI:
@@ -237,7 +220,7 @@ def build_tailnet_app(
     app.add_exception_handler(Exception, internal_error_response)
     app.add_exception_handler(ApiError, api_error_response)
     app.add_exception_handler(RequestValidationError, validation_error_response)
-    app.add_exception_handler(HTTPException, _unrouted_response)
+    app.add_exception_handler(HTTPException, unrouted_response)
     app.add_middleware(JsonBodyLimit)  # inside TailnetGuard: a refused request is never read
     app.add_middleware(TailnetGuard, tailnet_users=settings.tailnet_users)
     app.include_router(api)

@@ -37,8 +37,8 @@ export default defineConfig({
   webServer: {
     // Run from the repository root, so the server finds `web/dist` as the brief names it.
     cwd: "..",
-    // Both listeners, as in production: `main` binds loopback outside prod. Its access log (paths and
-    // ids only) is on outside prod and lands in the piped output.
+    // All three listeners, as in production (M on the web port + 2): `main` binds loopback outside
+    // prod. Its access log (paths and ids only) is on outside prod and lands in the piped output.
     command: `${build}uv run python -m drop.server.main`,
     url: `${origin}/healthz`,
     reuseExistingServer: false,
@@ -55,6 +55,7 @@ export default defineConfig({
       DROP_DATA_DIR: process.env.DROP_E2E_DATA_DIR,
       DROP_WEB_PORT: String(port),
       DROP_TAILNET_PORT: String(tailnetPort),
+      DROP_MCP_PORT: String(port + 2),
       DROP_TAILNET_USERS: "owner@example.com",
       DROP_LOG_LEVEL: "WARNING",
     },

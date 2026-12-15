@@ -48,34 +48,42 @@ def started(monkeypatch, tmp_path):
 def test_binds_all_interfaces_only_in_prod(started):
     prod = started(DROP_ENV="prod", DROP_ACCESS_TEAM_DOMAIN="t.example", DROP_ACCESS_AUD="a",
                    DROP_OWNER_EMAILS="o@example.com")
-    assert [s.config.host for s in prod["servers"]] == ["0.0.0.0", "0.0.0.0"]
-    assert [s.config.access_log for s in prod["servers"]] == [False, False]
+    assert [s.config.host for s in prod["servers"]] == ["0.0.0.0"] * 3
+    assert [s.config.access_log for s in prod["servers"]] == [False] * 3
 
 
 @pytest.mark.parametrize("env", ["dev", "test"])
 def test_binds_loopback_outside_prod(started, env):
-    assert [s.config.host for s in started(DROP_ENV=env)["servers"]] == ["127.0.0.1"] * 2
+    servers = started(DROP_ENV=env)["servers"]
+    assert [s.config.host for s in servers] == ["127.0.0.1"] * 3
+    assert [s.config.access_log for s in servers] == [True] * 3
 
 
-def test_two_listeners_share_one_broker_after_migrating(started):
+def test_three_listeners_share_one_broker_after_migrating(started):
+    from drop.server.app_mcp import _McpApp
+
     seen = started(DROP_ENV="dev")
-    web, tailnet = seen["servers"]
-    assert (web.config.port, tailnet.config.port) == (8760, 8761)
-    assert web.config.workers == tailnet.config.workers == 1
+    web, tailnet, mcp = seen["servers"]
+    assert (web.config.port, tailnet.config.port, mcp.config.port) == (8760, 8761, 8762)
+    assert web.config.workers == tailnet.config.workers == mcp.config.workers == 1
     assert getattr(web.config.app.state, "item_origin", "web") == "web"
     assert tailnet.config.app.state.item_origin == "cli"
+    assert isinstance(mcp.config.app, _McpApp) and mcp.config.app.state.tools_factory
     broker = web.config.app.state.broker
-    assert tailnet.config.app.state.broker is broker
-    assert tailnet.config.app.state.blobs is web.config.app.state.blobs
-    assert tailnet.config.app.state.presence is web.config.app.state.presence
+    for other in (tailnet, mcp):
+        assert other.config.app.state.broker is broker
+        assert other.config.app.state.blobs is web.config.app.state.blobs
+        assert other.config.app.state.presence is web.config.app.state.presence
+        assert other.config.app.state.settings is web.config.app.state.settings
     newest = max(int(p.name.split("_", 1)[0])
                  for p in (Path(db.__file__).parent / "migrations").glob("*.sql"))
     assert seen["schema"] == newest  # applied before either listener starts
 
 
 def test_ports_come_from_the_environment(started):
-    seen = started(DROP_ENV="dev", DROP_WEB_PORT="9100", DROP_TAILNET_PORT="9101")
-    assert [s.config.port for s in seen["servers"]] == [9100, 9101]
+    seen = started(DROP_ENV="dev", DROP_WEB_PORT="9100", DROP_TAILNET_PORT="9101",
+                   DROP_MCP_PORT="9102")
+    assert [s.config.port for s in seen["servers"]] == [9100, 9101, 9102]
 
 
 def test_listeners_run_on_uvicorns_event_loop(started):
@@ -88,7 +96,7 @@ def test_listeners_run_on_uvicorns_event_loop(started):
         loop.close()
 
 
-def test_one_signal_stops_both_listeners(started):
+def test_one_signal_stops_all_listeners(started):
     servers = started(DROP_ENV="dev")["servers"]
     assert not any(s.should_exit for s in servers)
     servers[0].handle_exit(signal.SIGTERM, None)
@@ -146,21 +154,23 @@ def _accepts(port: int) -> bool:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
-def test_sigterm_stops_both_listeners(tmp_path):
-    web_port = tailnet_port = _free_port()
-    while tailnet_port == web_port:
-        tailnet_port = _free_port()
+def test_sigterm_stops_all_listeners(tmp_path):
+    ports: list[int] = []
+    while len(ports) < 3:
+        port = _free_port()
+        if port not in ports:
+            ports.append(port)
     env = {**os.environ, "DROP_ENV": "test", "DROP_AUTH_MODE": "dev",
            "DROP_OWNER_EMAILS": "owner@example.com", "DROP_TAILNET_USERS": "owner@example.com",
-           "DROP_DATA_DIR": str(tmp_path), "DROP_WEB_PORT": str(web_port),
-           "DROP_TAILNET_PORT": str(tailnet_port)}
+           "DROP_DATA_DIR": str(tmp_path), "DROP_WEB_PORT": str(ports[0]),
+           "DROP_TAILNET_PORT": str(ports[1]), "DROP_MCP_PORT": str(ports[2])}
     env.pop("DROP_WEB_DIST", None)
     with open(tmp_path / "server.log", "wb") as log:
         proc = subprocess.Popen([sys.executable, "-m", "drop.server.main"], env=env,
                                 stdout=log, stderr=subprocess.STDOUT)
     try:
         deadline = time.monotonic() + 30
-        while not (_accepts(web_port) and _accepts(tailnet_port)):
+        while not all(_accepts(port) for port in ports):
             assert proc.poll() is None, (tmp_path / "server.log").read_text()
             assert time.monotonic() < deadline, "the listeners did not start"
             time.sleep(0.1)
@@ -171,4 +181,4 @@ def test_sigterm_stops_both_listeners(tmp_path):
         if proc.poll() is None:
             proc.kill()
             proc.wait()
-    assert not _accepts(web_port) and not _accepts(tailnet_port)
+    assert not any(_accepts(port) for port in ports)

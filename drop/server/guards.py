@@ -6,8 +6,11 @@ Both are plain ASGI (not BaseHTTPMiddleware) so that streamed responses pass str
 
 import logging
 import re
+from collections.abc import Callable
 
+from fastapi.exception_handlers import http_exception_handler
 from starlette.datastructures import MutableHeaders
+from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -99,25 +102,31 @@ def content_type_refusal(scope: Scope) -> tuple[int, str, str] | None:
 
 
 class JsonBodyLimit:
-    """Answers 413 `body_too_large` to a JSON request on /api/ whose body is larger than
-    `MAX_JSON_BODY_BYTES`, before the app parses it: at once when Content-Length says so,
-    otherwise as soon as the bytes read pass the bound. It holds at most that many bytes. Chunk
-    uploads (application/octet-stream) are not JSON and stream through untouched."""
+    """Answers 413 `body_too_large` to a JSON request whose body is larger than `limit`, before
+    the app parses it: at once when Content-Length says so, otherwise as soon as the bytes read
+    pass the bound. It holds at most that many bytes. It looks only at requests for which
+    `applies(scope)` is true (by default those on /api/). Chunk uploads
+    (application/octet-stream) are not JSON and stream through untouched.
 
-    def __init__(self, app: ASGIApp) -> None:
+    `limit=None` means `MAX_JSON_BODY_BYTES`, read at each request (W and T use it)."""
+
+    def __init__(self, app: ASGIApp, *, limit: int | None = None,
+                 applies: Callable[[Scope], bool] = _is_api) -> None:
         self.app = app
+        self.limit = limit
+        self.applies = applies
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if not (
             scope["type"] == "http"
             and scope["method"] in _BODY_METHODS
-            and _is_api(scope)
+            and self.applies(scope)
             and [_media_type(v) for v in _header_values(scope, b"content-type")]
             == ["application/json"]
         ):
             await self.app(scope, receive, send)
             return
-        limit = MAX_JSON_BODY_BYTES
+        limit = MAX_JSON_BODY_BYTES if self.limit is None else self.limit
         if any(v.strip().isdigit() and int(v) > limit
                for v in _header_values(scope, b"content-length")):
             await self._refuse(scope, receive, send)
@@ -180,6 +189,24 @@ class ResponseHeaders:
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
+
+
+_NO_STORE = {"Cache-Control": "no-store"}
+_UNROUTED = {
+    404: ("not_found", "There is nothing here."),
+    405: ("method_not_allowed", "This address does not take this method."),
+}
+
+
+async def unrouted_response(request: Request, exc: Exception) -> Response:
+    """No route for this path (404) or this method (405): the error envelope, never stored.
+    Any other HTTPException keeps FastAPI's own answer. Used by listeners T and M."""
+    assert isinstance(exc, HTTPException)
+    if exc.status_code not in _UNROUTED:
+        return await http_exception_handler(request, exc)
+    code, message = _UNROUTED[exc.status_code]
+    return JSONResponse({"error": {"code": code, "message": message}},
+                        status_code=exc.status_code, headers={**(exc.headers or {}), **_NO_STORE})
 
 
 def internal_error_response(request: Request, exc: Exception) -> Response:

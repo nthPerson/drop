@@ -9,6 +9,7 @@ import uvicorn
 from fastapi import FastAPI
 
 from drop.server import db
+from drop.server.app_mcp import build_mcp_app
 from drop.server.app_tailnet import build_tailnet_app
 from drop.server.app_web import build_web_app
 from drop.server.config import Settings
@@ -50,7 +51,7 @@ class _Server(uvicorn.Server):
     def capture_signals(self) -> Iterator[None]:
         # serve_all captures signals once for the group. uvicorn's own capture, per server,
         # would restore the default handler and re-raise the signal as soon as the first
-        # listener had stopped, killing the process while the other was still shutting down.
+        # listener had stopped, killing the process while the others were still shutting down.
         yield
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
@@ -71,15 +72,18 @@ def main() -> None:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     conn = db.connect(settings.data_dir / "drop.db")
     try:
-        db.migrate(conn)  # once, before either listener takes a request
+        db.migrate(conn)  # once, before any listener takes a request
     finally:
         conn.close()
     web = build_web_app(settings)
-    # T shares W's broker, blob store and presence: one process, one feed, one device list.
+    # T and M share W's broker, blob store and presence: one process, one feed, one device list.
     tailnet = build_tailnet_app(settings, broker=web.state.broker, blobs=web.state.blobs,
                                 presence=web.state.presence)
+    mcp = build_mcp_app(settings, broker=web.state.broker, blobs=web.state.blobs,
+                        presence=web.state.presence)
     group: list[_Server] = []
-    for app, port in ((web, settings.web_port), (tailnet, settings.tailnet_port)):
+    for app, port in ((web, settings.web_port), (tailnet, settings.tailnet_port),
+                      (mcp, settings.mcp_port)):
         config = uvicorn.Config(
             app,
             host=bind_host(settings.env),

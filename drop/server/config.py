@@ -1,9 +1,11 @@
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 NON_PRODUCTION_ENVS = frozenset({"dev", "test"})
 KNOWN_ENVS = NON_PRODUCTION_ENVS | {"prod"}
+_PORT = re.compile(r"[0-9]{1,5}")
 
 
 @dataclass(frozen=True)
@@ -25,6 +27,7 @@ class Settings:
     tailnet_users: frozenset[str] = frozenset()  # Tailscale logins allowed on listener T
     web_port: int = 8760  # listener W
     tailnet_port: int = 8761  # listener T
+    mcp_port: int = 8762  # listener M (the Claude connector)
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "Settings":
@@ -66,9 +69,22 @@ class Settings:
             tailnet_url=tailnet_url,
             client_dir=Path(client_dir) if client_dir else None,
             tailnet_users=tailnet_users,
-            web_port=int(environ.get("DROP_WEB_PORT", "8760")),
-            tailnet_port=int(environ.get("DROP_TAILNET_PORT", "8761")),
+            web_port=_port(environ, "DROP_WEB_PORT", 8760),
+            tailnet_port=_port(environ, "DROP_TAILNET_PORT", 8761),
+            mcp_port=_port(environ, "DROP_MCP_PORT", 8762),
         )
+
+
+def _port(environ: Mapping[str, str], name: str, default: int) -> int:
+    """The port in variable `name`, or `default` when it is unset. Only ASCII digits are taken
+    (no sign, space or underscore, which `int` would allow), and the error names the variable."""
+    raw = environ.get(name)
+    if raw is None:
+        return default
+    port = int(raw) if _PORT.fullmatch(raw) else 0
+    if not 1 <= port <= 65535:
+        raise ValueError(f"{name} must be a port number (1-65535)")
+    return port
 
 
 def _lower_set(comma_list: str) -> frozenset[str]:

@@ -1,9 +1,11 @@
+import base64
 import io
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
 import pytest
 from starlette.testclient import TestClient
 
@@ -86,6 +88,110 @@ def mclient(tailnet_app, machine):
                     headers={"Authorization": f"Bearer {machine.token}",
                              "Drop-Client-Version": "0.2.0"}) as c:
         yield c
+
+
+MCP_MODERN = "2026-07-28"
+MCP_LEGACY = "2025-11-25"
+
+
+class McpSession:
+    """A Claude-like client of listener M over `client` (which carries the connector token).
+    Each request gets its own id; the modern era fills `_meta`, `Mcp-Method`, `Mcp-Name` and the
+    version header, the legacy era sends `MCP-Protocol-Version: 2025-11-25` and no `_meta`."""
+
+    def __init__(self, client: TestClient) -> None:
+        self.client = client
+        self._next_id = 0
+
+    def request(self, method: str, params: dict | None = None, *, era: str = "modern",
+                headers: dict | None = None) -> httpx.Response:
+        params = dict(params or {})
+        sent = {}
+        if era == "modern":
+            params.setdefault("_meta", {
+                "io.modelcontextprotocol/protocolVersion": MCP_MODERN,
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "0"},
+            })
+            sent = {"MCP-Protocol-Version": MCP_MODERN, "Mcp-Method": method}
+            if method == "tools/call":
+                name = params.get("name", "")
+                sent["Mcp-Name"] = name if name.isascii() and name.isprintable() else (
+                    "=?base64?" + base64.b64encode(name.encode()).decode() + "?=")
+        else:
+            assert era == "legacy", era
+            sent = {"MCP-Protocol-Version": MCP_LEGACY}
+        self._next_id += 1
+        message = {"jsonrpc": "2.0", "id": self._next_id, "method": method}
+        if params:
+            message["params"] = params
+        return self.client.post("/mcp", json=message, headers={**sent, **(headers or {})})
+
+    def result(self, method: str, params: dict | None = None, *, era: str = "modern") -> dict:
+        r = self.request(method, params, era=era)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert "error" not in body, body
+        return body["result"]
+
+    def call_list(self) -> list[dict]:
+        return self.result("tools/list")["tools"]
+
+    def tool(self, name: str, **arguments) -> dict:
+        return self.result("tools/call", {"name": name, "arguments": arguments})
+
+    def tool_text(self, name: str, **arguments) -> str:
+        return self.tool(name, **arguments)["content"][0]["text"]
+
+    def tool_meta(self, name: str, **arguments) -> dict:
+        result = self.tool(name, **arguments)
+        assert result["isError"] is False, result
+        return json.loads(result["content"][0]["text"].split("\n\n", 1)[0])
+
+    def tool_error(self, name: str, **arguments) -> dict:
+        result = self.tool(name, **arguments)
+        assert result["isError"] is True, result
+        return json.loads(result["content"][0]["text"])["error"]
+
+
+@pytest.fixture
+def connector(conn):
+    """The `Minted` of a fresh connector token (its row created)."""
+    from drop.common.timeutil import now_utc
+    from drop.server import connector as connector_module
+    from drop.server.events import EventLog
+
+    return connector_module.mint(conn, EventLog(conn), now_utc())
+
+
+@pytest.fixture
+def mcp_app(settings, app, conn):
+    """Listener M over `app`'s broker, blob store and presence, as `tailnet_app` is (the database
+    migrated by `conn`)."""
+    from drop.server.app_mcp import build_mcp_app
+
+    return build_mcp_app(settings, broker=app.state.broker, blobs=app.state.blobs,
+                         presence=app.state.presence)
+
+
+@pytest.fixture
+def mcp_client(mcp_app, connector):
+    """A client of listener M holding the connector's token."""
+    with TestClient(mcp_app, base_url="http://127.0.0.1:8762",
+                    headers={"Authorization": f"Bearer {connector.token}"}) as c:
+        yield c
+
+
+@pytest.fixture
+def mcp_anon(mcp_app):
+    """A client of listener M without a token."""
+    with TestClient(mcp_app, base_url="http://127.0.0.1:8762") as c:
+        yield c
+
+
+@pytest.fixture
+def mcp(mcp_client):
+    return McpSession(mcp_client)
 
 
 @dataclass
