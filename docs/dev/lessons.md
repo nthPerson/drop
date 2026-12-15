@@ -18,8 +18,9 @@ lives here.
   `tests/test_smoke_script.py::test_refused_cookie_that_expired_says_so` failed once in a full
   run and passed alone: run a failing timing test alone before investigating.
 - On this WSL machine something listens on 127.0.0.1:9 and never answers, so "connect to
-  port 9" is a 30-second timeout, not a refusal. For an unreachable server in a test, bind
-  port 0, close it and use that port.
+  port 9" is a 30-second timeout, not a refusal; `https://127.0.0.1:1` hangs the same way. For
+  an unreachable server in a test, bind port 0 and keep the socket bound, without `listen()`,
+  while the test runs: a port closed again can be taken by a parallel run.
 - Agents' file-writing tools can turn `\u200b`-style escapes into the literal, invisible
   characters; ruff flags them (PLE25xx). After writing a test with zero-width, combining
   or bidi characters, check the file for the raw characters and re-escape them.
@@ -38,6 +39,12 @@ lives here.
   the backticked text as a command and leaves a hole in the string.
 - Killing a command that had swapped a file for a RED check skips its restore step. Restore in
   a separate command, or check `git status` right after stopping it.
+- `uv run --python 3.x` inside the project replaces the project's `.venv`. To try another
+  interpreter, set `UV_PROJECT_ENVIRONMENT` to a scratch folder.
+- `uv pip compile` leaves pre-releases out unless asked (`--prerelease=allow`), which changes
+  what a package resolves to: `mcp>=2` pulls `httpx2`, while `mcp==2.0.0b1` does not.
+- `uv version X` updates `pyproject.toml` and `uv.lock` together and re-syncs the environment, so
+  `drop.common.version.VERSION` (read from the installed metadata) follows at once.
 
 ## Windows
 
@@ -126,6 +133,26 @@ lives here.
   and run no `findBy` or `waitFor` while they are fake.
 - W's `POST /items` answers 428 `device_required` without `X-Drop-Device`, in dev sign-in too:
   an end-to-end test registers a browser device first.
+- `GET /api/v1/items/{id}` answers the item object itself; only `POST /items/{id}/deliveries`
+  wraps it (`{"delivery", "item"}`).
+- `tsc -p tsconfig.test.json` runs in `pnpm -C web build`, not in vitest: a test can pass in
+  vitest and still break the build (an optional `init` in a mock's call made `init.body`
+  possibly undefined). Run the build before calling web tests green.
+- Move focus after a state change in `useLayoutEffect`. With a plain `useEffect`, a press that
+  comes before the previous commit's effects have run loses the focus move (React 19 flushes
+  them at the start of the press's render). A test can force that order by pressing from a
+  `MutationObserver` callback.
+- Unkeyed sibling branches of a ternary reuse DOM elements, so a focused button can silently
+  become a different control (and a focus test pass by accident). Key such branches.
+- A screen reader reads out whatever receives focus. After a secret is shown (the connector's
+  token), focus goes to its **Copy** button, never to the field holding it.
+- Playwright's `request` fixture prints every request header, `Authorization` included, in the
+  error it throws. Send a credential through Node's `http` module (`web/e2e/agent.ts`).
+- On failure Playwright writes `error-context.md` with an aria snapshot, input values included,
+  and CI uploads `web/test-results/`: a secret on screen when a test fails lands in a public
+  artifact.
+- `--repeat-each` reuses one server, and device names are unique: name a test's device with
+  `test.info().repeatEachIndex` in it.
 
 ## Server
 
@@ -157,7 +184,9 @@ lives here.
 - `asyncio.Event.set` through `call_soon_threadsafe` is not visible at once to another thread;
   a check that must not race a kick needs a plain flag set under a lock.
 - `json.loads` raises `RecursionError`, not `ValueError`, on deeply nested input such as
-  `b"[" * 10000`.
+  `b"[" * 10000`. That is no limit to rely on: from Python 3.14 the budget follows the real
+  stack (`ulimit -s`, the thread), and CI's runner parsed 50,000 levels that Python 3.12 here
+  refused. Check depth before parsing, as listener M does (`mcp_protocol.MAX_JSON_DEPTH`, 32).
 - A test client cannot send a lone surrogate with `json=` (httpx encodes strictly): send
   `content=json.dumps(body)` with a JSON content type.
 - Measure a size cap on what is stored: results are stored as UTF-8 (`ensure_ascii=False`),
@@ -174,7 +203,31 @@ lives here.
 - Two `new_id()` calls in one millisecond differ only in their last characters: a helper that
   cuts ids to 22 characters can make the same id twice.
 - `kind: "dir"` items get their top folder as `title`; a `files` item with one entry is refused
-  (`bad_entries`), so a one-file test item is `kind: "file"`.
+  (`bad_entries`), so a one-file test item is `kind: "file"`. A dir item's entries must share
+  one top folder.
+- `EventLog.tx()` does not nest. A check that must share a write's transaction is passed in as
+  `guard=`.
+- A listener the internet reaches without Access in front (M) reads no byte of a body before
+  the token is checked: no `JsonBodyLimit` there; the body is bounded after
+  `require_connector`.
+- Starlette's `ServerErrorMiddleware` raises the exception again after the 500 has been sent,
+  and uvicorn then logs `Exception in ASGI application` with the whole traceback, message
+  included. Only a test of the real process's log shows it, never `TestClient`. A listener whose
+  log must not hold content stops the exception in its outermost ASGI layer (`McpHeaders`).
+- Exception messages quote what failed to parse (`datetime.strptime`: `time data '…' does not
+  match`), so a logged traceback can carry stored or sent text.
+- `json.loads` lets `1e999` through as `inf`: `parse_constant` sees only `NaN`, `Infinity` and
+  `-Infinity`. Refuse it in `parse_float`.
+- FastAPI's `redirect_slashes` (on by default) answers `/mcp/` with a 307 to `/mcp`; a listener
+  that must answer 404 to every unrouted path sets `redirect_slashes=False`.
+- When several routes share a path and none takes the method, Starlette's 405 carries the
+  `Allow` of the route registered **first** on that path.
+- A plain `def` handler cannot `await request.body()`; an `async def` dependency can read the
+  body, so the handler stays in the thread pool.
+- `before` cursors here are exclusive (`id < ?`): a cursor that points at the first item not
+  shown loses that item.
+- `deliveries.item_id` is `ON DELETE SET NULL`: after a purge a delivery's item is gone. Code
+  that shows a delivery to anyone but the owner checks its item; `delivery_json` does not.
 
 ## Hosts
 
@@ -259,6 +312,8 @@ lives here.
   a fake clock without touching `time.sleep`, which an agent thread in the same test uses.
 - A dataclass or instance attribute named like a method replaces the method on that instance
   ("'Event' object is not callable").
+- `--no-default-excludes`'s help is built from `DEFAULT_EXCLUDES` (`drop/cli/walk.py`) in
+  `drop/cli/cmd_send.py`: changing the tuple changes the help.
 
 ## Tests
 
@@ -289,6 +344,34 @@ lives here.
 - A helper that pads a payload to an exact size by re-serialising after each append is
   quadratic, and one that drops a whole entry when the gap is bigger than one pad loops for
   ever with multi-byte entries. Compute the count first.
+- M's port must be set in every harness that starts a real server (Playwright,
+  `test_e2e_cli.Server`, and so `test_agent_e2e.py`'s `server`), or lanes collide on 8762.
+- A keyword default such as `limit=MAX_JSON_BODY_BYTES` is fixed when the module loads, and
+  silently disarms tests that monkeypatch the constant. Default to `None` and read the constant
+  at call time.
+- On this WSL machine the wall clock steps back a few seconds now and then: a test certificate
+  (or anything valid "from now") must be backdated.
+- `smoke.sh` is tested against an `https://` origin with a local TLS stub and
+  `CURL_CA_BUNDLE`; the script needs no `-k` or test-only switch. Its MCP checks can still fail
+  under load: run the file again on its own before investigating.
+- `items.pinned_by_device_id` is a foreign key: a test that pins as another device must create
+  that device (a no-op pin or an unpin passes without it, which can hide the mistake).
+- `mcp_types.version` names its tuples `KNOWN_PROTOCOL_VERSIONS`, `HANDSHAKE_PROTOCOL_VERSIONS`,
+  `MODERN_PROTOCOL_VERSIONS` and `LATEST_HANDSHAKE_VERSION`. Its `_v*` wire models ignore extra
+  fields, so validating a reply with them proves the required fields, not the absence of stray
+  ones.
+- A hostile-name test cannot put `</drop-item` inside one path segment or a title (both refuse
+  `/`); it can span a folder boundary (`a<` / `drop-item…`), or be an untitled text, whose
+  label is the start of its text.
+- A "the message names no file" check must look for whole paths and file names: short folder
+  names (`p`, `a`, `tools`) occur in ordinary words.
+- `presence.join(id)` and `presence.leave(ticket)` put a machine online and offline in a test.
+- "Claude" is part of the connector's sender name (`Claude (claude.ai)`): a "no hostile word in
+  the output" check must not list it bare.
+- `HG~1`-style names are refused off Windows before any vet runs (`deny.check`, `protected`),
+  so such rows pass in a RED run already.
+- A backticked `drop …` in `SKILL.md` is a command `tests/test_skill.py` parses, and it must
+  carry `--json`; name a subcommand in prose in plain words.
 
 ## Agent and deliveries
 
@@ -314,5 +397,9 @@ lives here.
   its age limit (one hour): the agent sweeps only at start-up, before any write.
 - `agent_thread` and `agent_thread_refusing` share one journal: a test uses one of them.
 - The official MCP SDK 2.x requires `httpx2`, which this repository does not install; the last
-  SDK on `httpx` (1.30) stops at protocol 2025-11-25. How M3 deals with this is an open owner
-  decision (`backlog.md`).
+  SDK on `httpx` (1.30) stops at protocol 2025-11-25. M3 keeps a hand-rolled dispatcher, checked
+  against `mcp-types` in tests only. To switch to the SDK, read Task 1's docstring in
+  `drop/server/mcp_protocol.py`.
+- The server can see what the agent will write without importing `drop/agent/`:
+  `entries.item_entries` and `names.plan_paths` (in `drop/common/`) are the agent's own reading
+  and naming of an item. A check that mirrors the agent runs on those, not on stored paths.

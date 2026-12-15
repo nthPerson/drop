@@ -6,10 +6,10 @@ folders between the owner's own devices. Single user. `README.md` explains use a
 
 ## Where things stand
 
-- **Built (M0, M1, M2):** the server and the web app; listener T, enrolment, the `drop` CLI
-  and the Claude Code skill; per-machine agents and deliveries into their folders. M0 and M1
-  are deployed and live; M2 is built.
-- **Not built:** Claude connector (M3), phone app (M4), Windows desktop (M5), search (M6).
+- **Built (M0 to M3):** the server and the web app; listener T, enrolment, the `drop` CLI
+  and the Claude Code skill; per-machine agents and deliveries into their folders; the Claude
+  connector (listener M). M0 to M2 are deployed and live; M3 is built.
+- **Not built:** phone app (M4), Windows desktop (M5), search (M6).
 - The spec is the authority: `docs/superpowers/specs/2026-12-14-drop-design.md`. The milestone
   plan is `docs/superpowers/plans/2026-12-14-drop-development-plan.md`. The interface is
   decided in `docs/superpowers/specs/2026-12-14-drop-ui-design.md` (layout, cards, the "To:"
@@ -74,7 +74,8 @@ drop/common/     ids (ULID), time (to_iso), path rules, names.py, fsops.py, safe
 drop/server/     app_web.py (routes, router), app_tailnet.py (listener T), access.py (sign-in),
                  enrollment.py, admin.py, client_dist.py, uploads.py, blobs.py, items.py,
                  routes_items.py, downloads.py, events.py, sweeper.py, db.py, guards.py,
-                 config.py, main.py, migrations/
+                 config.py, main.py, migrations/, app_mcp.py, mcp_protocol.py, mcp_tools.py,
+                 mcp_registry.py, mcp_read.py, mcp_write.py, connector.py
 drop/cli/        the drop command line (main.py, cmd_*.py, api.py, config.py, errors.py)
 drop/agent/      the per-machine agent (policy.py, runner.py, deliver.py, journal.py, service.py)
 skills/drop/     the Claude Code skill (SKILL.md)
@@ -96,6 +97,9 @@ tests/           server tests; tests of the deploy scripts with stubbed docker a
   request and its token, never from a header.
 - **T is published on host loopback only** and reaches the tailnet through `tailscale serve`:
   never Funnel, never a tunnel hostname.
+- **Listener M** (8762) serves only `/mcp` and `/healthz`; every route but health requires the
+  connector token; feed text leaves it only inside the envelope; `drop_deliver` has no
+  destination parameter (inbox only); the connector unpins only its own pins.
 - **CLI output for people goes through `terminal_safe`; feed text through the boundary
   envelope** (`drop/common/envelope.py`).
 - The agent writes only through `drop.common.safewrite.write_item`, with

@@ -9,15 +9,15 @@ built for **one person and their own devices**, not for sharing with other peopl
 
 It goes further than the original. A command line, `drop`, sends and fetches from any terminal,
 and a Claude Code skill lets Claude Code do it for you. Each of your computers can run a small
-agent, so something sent "to thinkpad" lands straight in a folder there. Still to come (see
-[Roadmap](#roadmap)): Claude on the web, desktop and phone.
+agent, so something sent "to thinkpad" lands straight in a folder there. A Claude connector
+lets Claude on the web, desktop and phone use the feed too.
 
 ## Status
 
 | | |
 | --- | --- |
-| **Works today (M0, M1, M2)** | the server; the web app, in any desktop or phone browser; the `drop` command line on Linux and Windows; a Claude Code skill; an agent on each Linux and Windows machine that writes what you send to it into its folders, with a receipt |
-| **Not built yet** | the Claude connector (claude.ai, desktop, phone), phone share sheet and notifications, Windows tray and pop-up notifications, search |
+| **Works today (M0, M1, M2, M3)** | the server; the web app, in any desktop or phone browser; the `drop` command line on Linux and Windows; a Claude Code skill; an agent on each Linux and Windows machine that writes what you send to it into its folders, with a receipt; a Claude connector for claude.ai, desktop and phone |
+| **Not built yet** | phone share sheet and notifications, Windows tray and pop-up notifications, search |
 
 ## Contents
 
@@ -103,6 +103,7 @@ items are removed from the server, not just hidden.
 | --- | --- |
 | **This device** | renames this browser; other devices show the name next to what you send. A machine keeps the name it was enrolled with. Its field **This browser is on** names the machine this browser runs on, if any: items sent to that machine are then marked "for this device" here ([In the web app](#in-the-web-app)) |
 | **Add a machine** | makes a one-time code for enrolling the command line on a computer (see [Command line](#command-line)) |
+| **Claude connector** | creates the token for Claude's connector, replaces it, or turns the connector off (see [Claude on the web and phone](#claude-on-the-web-and-phone-the-connector)) |
 | **Storage** | how much of the storage quota is in use |
 
 Names are unique without regard to case, across browsers, phones and machines.
@@ -130,7 +131,7 @@ of its own.
    (`~/.local/bin`) on `PATH`:
 
    ```bash
-   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.3.0-py3-none-any.whl"
+   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.4.0-py3-none-any.whl"
    ```
 
    ```bash
@@ -223,6 +224,21 @@ Progress and messages for people go to stderr.
 
 [skills/drop/SKILL.md](skills/drop/SKILL.md) is a Claude Code skill that teaches Claude Code to
 use the `drop` commands. To install it, see [docs/SETUP.md](docs/SETUP.md), step G5.
+
+### Claude on the web and phone (the connector)
+
+Claude on claude.ai, in the desktop app and in the phone apps has no `drop` command, so the
+server offers it a connector of its own, on a separate hostname with a token you create in
+**Settings**, **Claude connector**. It has seven tools: `drop_list`, `drop_read`, `drop_status`
+and `drop_machines` read the feed, a delivery's receipt and your machines; `drop_post` posts a
+note or link (with a machine named, that machine is only notified); `drop_deliver` sends an
+item already in the feed to a machine; `drop_pin` pins and unpins. What it cannot do: delete
+anything, fetch a file's original (it reads the text of a note, link or text file and an
+image's small preview, and gets only the details of anything else), or write anywhere but a
+machine's `inbox`; a script, program or shortcut is refused even there. It unpins only what
+Claude pinned, never your pins. Replacing the token or turning the connector off stops it at
+once and cancels its deliveries that have not arrived. Setting it up (a Cloudflare hostname,
+the token, claude.ai's settings) is [docs/SETUP.md](docs/SETUP.md), Part I.
 
 ## Sending to a machine
 
@@ -401,6 +417,7 @@ pnpm -C web dev
 | F | automatic deploys on every green push to `main` |
 | G | the command line: listener T on the tailnet, adding machines, the Claude Code skill |
 | H | the agent on each machine: its folders, its deny list, running it at logon, upgrading |
+| I | the Claude connector: its hostname, its token, adding it in claude.ai |
 
 What you need: a Linux host with Docker, a domain on Cloudflare, a free Cloudflare Zero Trust
 team, and, for the command line, a Tailscale network with the host in it. The host needs no open
@@ -452,7 +469,9 @@ DROP_ACCESS_TEAM_DOMAIN=<team>.cloudflareaccess.com ./deploy/smoke.sh https://dr
 
 It confirms that every path, the health endpoints included, sits behind the login. With a
 signed-in token as a second argument it also checks that responses are private and never cached;
-`docs/SETUP.md` section D2 shows how to get one with `cloudflared`.
+`docs/SETUP.md` section D2 shows how to get one with `cloudflared`. With `DROP_MCP_ORIGIN` set
+to the connector's address (`https://drop-mcp.example.com`), it checks the connector's hostname
+as well.
 
 ### Snapshots and restore
 
@@ -488,13 +507,15 @@ One JSON object per line. Logs carry ids and counts, never file names or content
 
 ```text
 browser ──HTTPS──▶ Cloudflare (Access login) ──tunnel──▶ cloudflared ──▶ app :8760 (W) ──┐
+Claude ──HTTPS──▶ Cloudflare (Bypass; token) ──tunnel──▶ cloudflared ──▶ app :8762 (M) ──┤
 drop ──HTTPS on the tailnet──▶ tailscale serve :8443 ──▶ 127.0.0.1:8761 ──▶ app :8761 (T) ──┤
                                                                      SQLite (WAL) ◀──────┤
                                                     files, stored by content hash ◀──────┘
 ```
 
-- **One Python process** (FastAPI, one uvicorn worker per listener) serves both listeners over
-  one feed: W, the API and the built web app; T, the API for the command line.
+- **One Python process** (FastAPI, one uvicorn worker per listener) serves three listeners over
+  one feed: W, the API and the built web app; T, the API for the command line; M, the Claude
+  connector's `/mcp`, where the connector's token is the only way in.
 - **Sign-in on W is checked twice:** by Cloudflare Access at the edge, and again by the app,
   which verifies the signed token on every API request. Reaching the app directly gets you
   nothing.
@@ -542,6 +563,10 @@ device token (`Authorization: Bearer ...`). Errors look like
 | `POST /uploads/{id}/finish`, `DELETE /uploads/{id}` | finish (hash is verified) or cancel |
 | `GET /events` | the live event stream |
 | `POST /enroll-codes` | W only: a one-time code for enrolling a machine |
+| `GET /connector`, `POST /connector/token`, `DELETE /connector/token` | W only: the Claude connector's state; create or replace its token (shown once); turn it off |
+
+The connector itself is served on its own hostname at `/mcp`, not under `/api/v1`
+([docs/SETUP.md](docs/SETUP.md), Part I).
 
 T serves the item, upload, download, delivery and event routes above, `GET /me` and
 `GET /devices`; the agent's own routes (`/agent/state`, `/agent/deliveries`, `/agent/events`, and
@@ -571,7 +596,7 @@ run after a change takes a couple of minutes; later runs take seconds.
 
 ```text
 drop/common/     shared by server and client: ids, time, path and name rules, the safe writer, the envelope
-drop/server/     the FastAPI app: sign-in, both listeners, enrolment, uploads, items, downloads, events, sweeper
+drop/server/     the FastAPI app: sign-in, the three listeners, the connector, enrolment, uploads, items, downloads, events, sweeper
 drop/cli/        the drop command line
 drop/agent/      the per-machine agent behind drop agent: policy, deliveries, journal, service
 skills/drop/     the Claude Code skill
@@ -591,7 +616,7 @@ checks, then builds the image and deploys.
 | **M0** (done) | server and web feed |
 | **M1** (done) | a command line tool and a Claude Code skill: "send this to the feed" from a terminal |
 | **M2** (done) | agents on each machine: push straight into a folder on a named computer |
-| M3 | a Claude connector, so claude.ai, desktop and mobile can use the feed |
+| **M3** (done) | a Claude connector, so claude.ai, desktop and mobile can use the feed |
 | M4 | phone app: the share sheet and notifications |
 | M5 | Windows desktop: tray icon, toasts, "Send to", a paste hotkey |
 | M6 | search and filters |

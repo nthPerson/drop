@@ -80,11 +80,13 @@ Windows desktop. Each milestone adds its own here as it lands.
 
 - **Blocked file types for Claude's deliveries.** A delivery the connector (M3) asks for refuses
   shortcuts, scripts and programs by a deny list of extensions plus a check of the first bytes
-  (`CONNECTOR_BLOCKED_SUFFIXES` in `drop/agent/policy.py`), as the spec says. The alternative is
-  an allow list of inert types, which would also refuse ordinary files Claude is asked to
-  deliver. Types not on the list today: `.website`, `.hlp`, `.gadget`, `.vb`, `.ocx`, `.sys`,
-  `.cab`, `.xbap`, `.mht`/`.mhtml`, `.cer`/`.crt`, macro-enabled Office files (`.docm`,
-  `.xlsm`, `.pptm`, `.xlam`, `.ppam`), `.dylib`, `.deb`/`.rpm`.
+  (`CONNECTOR_BLOCKED_SUFFIXES` in `drop/agent/policy.py`; since M3 it is defined in
+  `drop/common/connector_rules.py` as `BLOCKED_SUFFIXES`, and `policy.py` re-exports it), as
+  the spec says. The alternative is an allow list of inert types, which would also refuse
+  ordinary files Claude is asked to deliver. Types not on the list today: `.website`, `.hlp`,
+  `.gadget`, `.vb`, `.ocx`, `.sys`, `.cab`, `.xbap`, `.mht`/`.mhtml`, `.cer`/`.crt`,
+  macro-enabled Office files (`.docm`, `.xlsm`, `.pptm`, `.xlam`, `.ppam`), `.dylib`,
+  `.deb`/`.rpm`.
 - **`tailscale serve` on lark-server** needs `sudo`, so only the owner can run it: done on
   2026-12-15 (the first item under "For the owner to do").
 - **The Mark of the Web in Explorer:** the check under "For the owner to do".
@@ -103,19 +105,15 @@ Windows desktop. Each milestone adds its own here as it lands.
 - **Windows `drop agent service stop` ends the agent at once**: a delivery being written is
   reported `interrupted` and needs Retry. The command's help now says so for each system
   (docs/SETUP.md H4 describes both).
-- **M3 and the MCP SDK.** The spec (9.2) names the official SDK, whose current version needs
-  `httpx2`, which this project bans; the last SDK on `httpx` stops at an older protocol.
-  Choose between a hand-written dispatcher, lifting the `httpx2` ban, or the older protocol.
+- **M3 and the MCP SDK.** M3 shipped with a hand-written dispatcher, chosen by default because
+  the owner had not answered when the milestone started. The owner may still choose the SDK (it
+  needs `httpx2`, which `CLAUDE.md` forbids) or the older SDK and protocol; switching redoes the
+  dispatcher and listener M only (lessons, 'Agent and deliveries').
 - **Real names in docs/SETUP.md.** Lines written in M0 carry the live web domain and a real
   user name in an `ssh` example (Task 15's review lists them). The repository is public:
   replace them with `drop.example.com` and `owner@host.example.ts.net`, or keep them.
-- **`.hg` folders.** Mercurial runs hooks and extensions from `.hg/hgrc` on any `hg`
-  command, and a shell prompt that knows Mercurial runs one on `cd`, so a delivered `.hg` is
-  the same risk as a delivered `.git`. Today `.hg` is not a tool name at all: a delivery may
-  carry it at any depth. Proposed: treat `.hg` exactly as `.git` (refused at any depth in a
-  delivery, `drop get` unchanged), before the Claude connector ships in M3. The other tool
-  names (`.envrc`, `.vscode`, `.claude`, `.mcp.json`, `CLAUDE.md`) need the owner to open the
-  folder in that tool behind its own trust prompt, so they stay as they are.
+- **The spec's skip list and `.hg`.** The spec's §5.4 skip list does not name `.hg`; the code,
+  the README and `docs/SETUP.md` do (M3). The spec is not edited without the owner.
 
 ## Deferred from M2
 
@@ -272,10 +270,16 @@ Tests (`tests/`):
 
 For later milestones' plans:
 
-- M3: connector deliveries to a machine are not forced to `notify` by the server; M3's route
-  must enforce it.
 - M4: the `not_connector_safe` sentence says "Requests from Claude…" and is shown for the
   phone's Shortcut deliveries too, which get the connector's rules until M4 decides.
+
+## Deferred from M3
+
+- Check whether claude.ai sends an `Origin` header. If it sends one not in `ALLOWED_ORIGINS`
+  (`drop/server/app_mcp.py`), every call fails with 403 `bad_origin`, logged as a count.
+- Per-connector byte caps (cut by C8 in `docs/research/00-cross-check.md`).
+- `drop_read` for PDFs: the spec gives metadata only.
+- Phones as `drop_post` targets (M4).
 
 ## Small things, no plan yet
 
@@ -293,8 +297,7 @@ For later milestones' plans:
   `parse_version` accepts only `N.N.N`.
 - Windows PowerShell 5.1 shows mojibake when it captures `--json` output with non-ASCII
   text (`$x = drop ls --json`).
-- Server: a bad `DROP_WEB_PORT` or `DROP_TAILNET_PORT` fails without naming the
-  variable; the admin command shows a traceback on an empty database file; `GET /client`
+- Server: the admin command shows a traceback on an empty database file; `GET /client`
   without the final slash redirects to an `http://` address.
 - Tests: no two-connection test of redeeming one code twice; the keyring path has no
   test of enrol, use, re-enrol; symlink tests skip on Windows; `tests/test_compose.py`
@@ -306,7 +309,6 @@ For later milestones' plans:
 
 ## Not started
 
-- M3 Claude connector
 - M4 Phone app
 - M5 Windows desktop
 - M6 Search and filters
