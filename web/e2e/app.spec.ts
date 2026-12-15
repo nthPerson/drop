@@ -133,7 +133,52 @@ test("after browsing and downloading, no cache holds anything under /api/", asyn
   expect(urls.filter((u) => pathOf(u).startsWith("/api"))).toEqual([]);
 });
 
-test("a share posted to /share-target lands in the feed once, whatever To: says", async ({ page, request }) => {
+/** Posts what Android sends to the share target: an ordinary multipart form, as a navigation. */
+async function share(page: Page, text: string, files: { name: string; body: string }[]): Promise<void> {
+  await page.evaluate((text) => {
+    const form = document.createElement("form");
+    form.method = "post";
+    form.action = "/share-target";
+    form.enctype = "multipart/form-data";
+    form.id = "share-form";
+    const field = document.createElement("input");
+    field.name = "text";
+    field.value = text;
+    const input = document.createElement("input");
+    input.type = "file";
+    input.name = "files";
+    input.multiple = true;
+    input.id = "share-files";
+    form.append(field, input);
+    document.body.append(form);
+  }, text);
+  await page.setInputFiles(
+    "#share-files",
+    files.map((f) => ({ name: f.name, mimeType: "text/plain", buffer: Buffer.from(f.body) })),
+  );
+  await page.evaluate(() => (document.getElementById("share-form") as HTMLFormElement).submit());
+  await expect(page).toHaveURL(/\/#\/$/);
+}
+
+/** How many shares wait in the outbox. */
+function waiting(page: Page): Promise<number> {
+  return page.evaluate(
+    () =>
+      new Promise<number>((ok, fail) => {
+        const open = indexedDB.open("drop");
+        open.onerror = () => fail(open.error);
+        open.onsuccess = () => {
+          const count = open.result.transaction("outbox").objectStore("outbox").count();
+          count.onsuccess = () => {
+            ok(count.result);
+            open.result.close();
+          };
+        };
+      }),
+  );
+}
+
+test("a share waits as a card until Add to feed, then lands in the feed once, whatever To: says", async ({ page, request }) => {
   const machine = unique("e2e-share-machine");
   await enrolMachine(request, machine);
   await nameDevice(page, "e2e-share");
@@ -146,62 +191,73 @@ test("a share posted to /share-target lands in the feed once, whatever To: says"
   await expect(page.getByRole("button", { name: /^To: / })).toHaveText(`To: ${machine} › inbox`);
 
   const posted: { kind: string; text?: string; entries?: { path: string }[]; deliver?: unknown }[] = [];
+  const uploads: string[] = [];
   page.on("request", (r) => {
-    if (r.method() === "POST" && pathOf(r.url()) === "/api/v1/items") posted.push(r.postDataJSON());
+    const path = pathOf(r.url());
+    if (r.method() === "POST" && path === "/api/v1/items") posted.push(r.postDataJSON());
+    if (r.method() !== "GET" && (path.startsWith("/api/v1/uploads") || path === "/api/v1/blobs/check")) uploads.push(path);
   });
 
-  // What Android sends: an ordinary multipart form, as a navigation.
   const text = `shared from another app ${test.info().repeatEachIndex}`;
-  await page.evaluate((text) => {
-    const form = document.createElement("form");
-    form.method = "post";
-    form.action = "/share-target";
-    form.enctype = "multipart/form-data";
-    form.id = "share-form";
-    const field = document.createElement("input");
-    field.name = "text";
-    field.value = text;
-    const files = document.createElement("input");
-    files.type = "file";
-    files.name = "files";
-    files.multiple = true;
-    files.id = "share-files";
-    form.append(field, files);
-    document.body.append(form);
-  }, text);
-  await page.setInputFiles("#share-files", [
-    { name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("one") },
-    { name: "two.txt", mimeType: "text/plain", buffer: Buffer.from("two") },
+  await share(page, text, [
+    { name: "one.txt", body: "one" },
+    { name: "two.txt", body: "two" },
   ]);
-  await page.evaluate(() => (document.getElementById("share-form") as HTMLFormElement).submit());
 
-  await expect(page).toHaveURL(/\/#\/$/);
+  // It lands as a card; nothing is sent before the tap.
+  const card = page.getByRole("region", { name: "Shared to Drop" });
+  await expect(card).toHaveCount(1);
+  await expect(card.getByText(text)).toBeVisible();
+  await expect(card.getByText("one.txt")).toBeVisible();
+  await expect(card.getByText("two.txt")).toBeVisible();
+  await expect(page.getByTestId("item-card").filter({ hasText: text })).toHaveCount(0);
+  expect(await waiting(page)).toBe(1);
+  expect(posted).toEqual([]);
+  expect(uploads).toEqual([]);
+
+  await card.getByRole("button", { name: "Add to feed" }).click();
+  await expect(card).toHaveCount(0);
   await expect(page.getByTestId("item-card").filter({ hasText: text })).toHaveCount(1);
   await expect.poll(() => posted.length).toBe(2);
   expect(posted.find((p) => p.kind === "text")).toEqual({ kind: "text", text });
-  const files = posted.find((p) => p.kind === "files");
-  expect(files?.entries?.map((e) => e.path)).toEqual(["one.txt", "two.txt"]);
+  expect(posted.find((p) => p.kind === "files")?.entries?.map((e) => e.path)).toEqual(["one.txt", "two.txt"]);
   expect(posted.filter((p) => p.deliver !== undefined)).toEqual([]);
   // The choice is untouched, and the outbox is empty.
   await expect(page.getByRole("button", { name: /^To: / })).toHaveText(`To: ${machine} › inbox`);
-  const waiting = () =>
-    page.evaluate(
-      () =>
-        new Promise<number>((ok, fail) => {
-          const open = indexedDB.open("drop");
-          open.onerror = () => fail(open.error);
-          open.onsuccess = () => {
-            const count = open.result.transaction("outbox").objectStore("outbox").count();
-            count.onsuccess = () => {
-              ok(count.result);
-              open.result.close();
-            };
-          };
-        }),
-    );
-  await expect.poll(waiting).toBe(0);
-  // Sent once: a reload finds nothing more to send.
+  await expect.poll(() => waiting(page)).toBe(0);
+
+  // A second share, discarded: nothing is sent, and nothing is left.
+  uploads.length = 0;
+  const discarded = `discarded share ${test.info().repeatEachIndex}`;
+  await share(page, discarded, [{ name: "three.txt", body: "three" }]);
+  await expect(card).toHaveCount(1);
+  await expect(card.getByText("three.txt")).toBeVisible();
+  await card.getByRole("button", { name: "Discard" }).click();
+  await expect(card).toHaveCount(0);
+  expect(await waiting(page)).toBe(0);
   await page.reload();
-  await expect(page.getByTestId("item-card").filter({ hasText: text })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: /^To: / })).toBeVisible();
+  await expect(card).toHaveCount(0);
+  await expect(page.getByTestId("item-card").filter({ hasText: discarded })).toHaveCount(0);
   expect(posted).toHaveLength(2);
+  expect(uploads).toEqual([]);
+});
+
+test("a form posted to /share-target from another site is dropped", async ({ page }) => {
+  await nameDevice(page, "e2e-share-foreign");
+  await underWorker(page);
+  // The same form, with a referrer of another origin (what a hostile page sends unless it blanks it).
+  // Plain http like the test server: from https to http a browser sends no referrer at all.
+  await page.route("http://elsewhere.example/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<form id="f" method="post" enctype="multipart/form-data" action="${new URL("/share-target", page.url()).href}"><input name="text" value="planted"></form>`,
+    }),
+  );
+  await page.goto("http://elsewhere.example/page");
+  await page.evaluate(() => (document.getElementById("f") as HTMLFormElement).submit());
+  await expect(page).toHaveURL(/\/#\/$/);
+  await expect(page.getByRole("button", { name: /^To: / })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Shared to Drop" })).toHaveCount(0);
+  expect(await waiting(page)).toBe(0);
 });

@@ -98,11 +98,17 @@ async function cacheFirst(request: Request, deps: SwDeps): Promise<Response> {
 }
 
 /**
- * The Android share target: the form goes into the outbox, which the page empties into the feed,
- * and the app opens. A form that cannot be read or stored leaves a `failed` entry for the page to
- * report. The redirect comes whatever happened.
+ * The Android share target: the form goes into the outbox and the app opens, where the owner adds
+ * it to the feed or discards it (nothing is sent before that tap). A form that cannot be read or
+ * stored leaves a `failed` entry for the page to report. The redirect comes whatever happened.
+ *
+ * Any page can submit a form here. A share from another app has no referrer, and a hostile page can
+ * blank its own, so the owner's tap is the real gate; a form that names another page as its
+ * referrer is dropped unread all the same.
  */
 async function takeShare(request: Request, deps: SwDeps): Promise<Response> {
+  const home = Response.redirect(`${deps.origin}/#/`, 303);
+  if (request.referrer !== "" && !sameOrigin(request.referrer, deps.origin)) return home;
   const id = deps.newId?.() ?? crypto.randomUUID();
   const created_at = deps.now?.() ?? new Date().toISOString();
   try {
@@ -123,7 +129,15 @@ async function takeShare(request: Request, deps: SwDeps): Promise<Response> {
       // Nowhere left to say it; the app still opens.
     }
   }
-  return Response.redirect(`${deps.origin}/#/`, 303);
+  return home;
+}
+
+function sameOrigin(url: string, origin: string): boolean {
+  try {
+    return new URL(url).origin === origin;
+  } catch {
+    return false;
+  }
 }
 
 export interface Shaped {

@@ -283,3 +283,13 @@ export const SHARE_FAILED = "Drop could not take that share. Open Drop and send 
 
 /** Settings → This device, when the browser offers no install button of its own. */
 export const INSTALL_HINT = "On iPhone: Share → Add to Home Screen. On Android: Chrome's menu → Install app.";
+
+/** The card for a share from another app, waiting for the owner's tap (nothing is sent before it). */
+export const SHARE_HEADING = "Shared to Drop";
+export const SHARE_ADD = "Add to feed";
+export const SHARE_DISCARD = "Discard";
+export const SHARE_ADDING = "Adding to the feed…";
+export const SHARE_NOT_SENT = "Not added yet: Drop could not reach the server. Try again.";
+
+/** The signed-out banner in the installed app, which leaves the page to sign in. */
+export const SIGNED_OUT_STANDALONE = "You're signed out. Waiting shares stay; an upload that was running stops and must be sent again.";

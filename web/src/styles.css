@@ -1715,6 +1715,75 @@ audio.preview-media {
   padding: 8px 12px 12px;
 }
 
+/* ---- A share from another app, waiting for "Add to feed" or "Discard" ---- */
+
+.share-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 780px;
+  max-height: 50vh;
+  margin: 0 auto;
+  padding: 8px 12px 0;
+  overflow-y: auto;
+}
+
+.share-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--received);
+  color: var(--text);
+}
+
+.share-card-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* Untrusted text, shown as text: a few lines at most, long words broken. */
+.share-card-text {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+}
+
+.share-card-files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+}
+
+.share-card-name {
+  overflow-wrap: anywhere;
+}
+
+.share-card-size,
+.share-card-status {
+  color: var(--muted);
+}
+
+.share-card-status {
+  margin: 0;
+  font-size: 14px;
+}
+
+.share-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .pending-list {
   display: flex;
   flex-direction: column;

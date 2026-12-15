@@ -1,7 +1,7 @@
 import { SHARE_FAILED } from "../api/deliveries";
 import type { ComposerApi } from "../feed/ComposerContext";
 import type { Target } from "../picker/target";
-import { drainOutbox, feedSink, OUTBOX_LOCK, type Locks, type SendOutcome, type Share, type ShareSink } from "./outbox";
+import { discardShare, feedSink, OUTBOX_LOCK, sendShare, waitingShares, type Locks, type SendOutcome, type Share, type ShareSink } from "./outbox";
 
 function memoryStore(entries: Share[]) {
   const map = new Map(entries.map((e) => [e.id, e]));
@@ -51,6 +51,36 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** Confirms every waiting share in turn, as the owner pressing "Add to feed" on each card. */
+async function confirmAll(store: ReturnType<typeof memoryStore>, s: ShareSink, locks: Locks | undefined = fakeLocks()) {
+  for (const share of await waitingShares(store, s.toast, locks)) await sendShare(store, share.id, s, locks);
+}
+
+test("share_waits_for_confirmation", async () => {
+  const shares = [
+    entry("2", { text: "second", files: [file("b.txt")] }),
+    entry("1", { title: "first", url: "https://example.com/" }),
+  ];
+  const store = memoryStore(shares);
+  const s = sink();
+  const locks = fakeLocks();
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  // Listing what waits sends nothing and changes nothing: oldest first, for the cards.
+  expect((await waitingShares(store, s.toast, locks)).map((e) => e.id)).toEqual(["1", "2"]);
+  expect(s.postText).not.toHaveBeenCalled();
+  expect(s.sendFiles).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+  expect([...store.map.values()]).toEqual(shares);
+  // Only the confirmed one is sent.
+  expect(await sendShare(store, "1", s, locks)).toBe("sent");
+  expect(s.postText.mock.calls.map((c) => c[0])).toEqual(["first\nhttps://example.com/"]);
+  expect(s.sendFiles).not.toHaveBeenCalled();
+  expect([...store.map.keys()]).toEqual(["2"]);
+  expect(locks.names).toEqual([OUTBOX_LOCK]);
+  expect(OUTBOX_LOCK).toBe("drop-outbox");
+});
+
 test("text_and_url_posted_once_as_one_item", async () => {
   const store = memoryStore([
     entry("2", { title: "Status", text: "See https://status.example.com/x", url: "https://status.example.com/x" }),
@@ -58,9 +88,8 @@ test("text_and_url_posted_once_as_one_item", async () => {
     entry("3", { url: "https://only.example.com/" }),
   ]);
   const s = sink();
-  const locks = fakeLocks();
-  await drainOutbox(store, s, locks);
-  // Oldest first; the url once, left out when the text holds it already.
+  await confirmAll(store, s);
+  // The url once, left out when the text holds it already.
   expect(s.postText.mock.calls.map((c) => c[0])).toEqual([
     "Docs\nRead this\nhttps://docs.example.com/",
     "Status\nSee https://status.example.com/x",
@@ -68,8 +97,6 @@ test("text_and_url_posted_once_as_one_item", async () => {
   ]);
   expect(s.sendFiles).not.toHaveBeenCalled();
   expect(store.map.size).toBe(0);
-  expect(locks.names).toEqual([OUTBOX_LOCK]);
-  expect(OUTBOX_LOCK).toBe("drop-outbox");
 });
 
 test("files_sent_to_feed_whatever_the_to_choice", async () => {
@@ -87,7 +114,7 @@ test("files_sent_to_feed_whatever_the_to_choice", async () => {
   );
   const files = [file("a.txt"), file("b.txt")];
   const store = memoryStore([entry("1", { text: "hello", files })]);
-  await drainOutbox(store, feedSink(composer, vi.fn()), fakeLocks());
+  expect(await sendShare(store, "1", feedSink(composer, vi.fn()), fakeLocks())).toBe("sent");
   expect(sendFiles).toHaveBeenCalledTimes(1);
   expect(sendFiles.mock.calls[0][0]).toEqual(files);
   expect(sendFiles.mock.calls[0][1]).toEqual({ kind: "feed" });
@@ -98,82 +125,88 @@ test("files_sent_to_feed_whatever_the_to_choice", async () => {
 test("entry_kept_on_retry_removed_on_sent_or_refused", async () => {
   const shared = entry("1", { files: [file("a.txt")] });
   const store = memoryStore([shared]);
-  await drainOutbox(store, sink({ files: ["retry"] }), fakeLocks());
+  expect(await sendShare(store, "1", sink({ files: ["retry"] }), fakeLocks())).toBe("retry");
   expect([...store.map.values()]).toEqual([shared]);
 
-  await drainOutbox(store, sink({ files: ["refused"] }), fakeLocks());
+  expect(await sendShare(store, "1", sink({ files: ["refused"] }), fakeLocks())).toBe("refused");
   expect(store.map.size).toBe(0);
 
   await store.put(shared);
-  await drainOutbox(store, sink({ files: ["sent"] }), fakeLocks());
+  expect(await sendShare(store, "1", sink({ files: ["sent"] }), fakeLocks())).toBe("sent");
   expect(store.map.size).toBe(0);
 });
 
 test("text_is_not_posted_again_when_its_files_retry", async () => {
   const store = memoryStore([entry("1", { text: "note", files: [file("a.txt")] })]);
   const first = sink({ files: ["retry"] });
-  await drainOutbox(store, first, fakeLocks());
+  expect(await sendShare(store, "1", first, fakeLocks())).toBe("retry");
   expect(first.postText).toHaveBeenCalledTimes(1);
   expect(store.map.get("1")?.text).toBeUndefined();
   expect(store.map.get("1")?.files).toHaveLength(1);
 
   const second = sink();
-  await drainOutbox(store, second, fakeLocks());
+  expect(await sendShare(store, "1", second, fakeLocks())).toBe("sent");
   expect(second.postText).not.toHaveBeenCalled();
   expect(second.sendFiles).toHaveBeenCalledTimes(1);
   expect(store.map.size).toBe(0);
 });
 
-test("a retry stops the drain, so the order is kept for the next one", async () => {
-  const store = memoryStore([entry("1", { text: "first" }), entry("2", { text: "second" })]);
-  const s = sink({ text: ["retry"] });
-  await drainOutbox(store, s, fakeLocks());
-  expect(s.postText.mock.calls.map((c) => c[0])).toEqual(["first"]);
-  expect(store.map.size).toBe(2);
-});
-
 test("refused text says the share was not taken, and is removed", async () => {
   const store = memoryStore([entry("1", { text: "x".repeat(10) })]);
   const s = sink({ text: ["refused"] });
-  await drainOutbox(store, s, fakeLocks());
+  expect(await sendShare(store, "1", s, fakeLocks())).toBe("refused");
   expect(s.toast).toHaveBeenCalledWith(SHARE_FAILED);
   expect(store.map.size).toBe(0);
 });
 
-test("two_drains_at_once_send_once", async () => {
-  const store = memoryStore([entry("1", { text: "once" }), entry("2", { files: [file("a.txt")] })]);
+test("confirm_sends_once_across_two_windows", async () => {
+  // Two windows show the same card and both are confirmed: the lock lets one send, the other finds it gone.
+  const store = memoryStore([entry("1", { text: "once", files: [file("a.txt")] })]);
   const s = sink();
   const locks = fakeLocks();
-  await Promise.all([drainOutbox(store, s, locks), drainOutbox(store, s, locks)]);
+  const results = await Promise.all([sendShare(store, "1", s, locks), sendShare(store, "1", s, locks)]);
+  expect(results.sort()).toEqual(["gone", "sent"]);
   expect(s.postText).toHaveBeenCalledTimes(1);
   expect(s.sendFiles).toHaveBeenCalledTimes(1);
   expect(store.map.size).toBe(0);
 });
 
-test("two drains at once send once without a lock manager too", async () => {
+test("confirming twice at once sends once without a lock manager too", async () => {
   const store = memoryStore([entry("1", { text: "once" })]);
   const s = sink();
-  await Promise.all([drainOutbox(store, s, undefined), drainOutbox(store, s, undefined)]);
+  await Promise.all([sendShare(store, "1", s, undefined), sendShare(store, "1", s, undefined)]);
   expect(s.postText).toHaveBeenCalledTimes(1);
 });
 
-test("failed_entry_toasts_and_is_removed", async () => {
-  const store = memoryStore([entry("1", { failed: true })]);
+test("discard_removes_entry_and_files", async () => {
+  const store = memoryStore([entry("1", { text: "keep out", files: [file("a.txt"), file("b.txt")] }), entry("2", { text: "other" })]);
   const s = sink();
-  await drainOutbox(store, s, fakeLocks());
+  await discardShare(store, "1");
+  expect(store.map.has("1")).toBe(false);
+  expect([...store.map.keys()]).toEqual(["2"]);
+  expect(s.postText).not.toHaveBeenCalled();
+  expect(s.sendFiles).not.toHaveBeenCalled();
+});
+
+test("failed_entry_toasts_and_is_removed", async () => {
+  const store = memoryStore([entry("1", { failed: true }), entry("2", { text: "waits" })]);
+  const s = sink();
+  expect((await waitingShares(store, s.toast, fakeLocks())).map((e) => e.id)).toEqual(["2"]);
+  expect(s.toast).toHaveBeenCalledTimes(1);
   expect(s.toast).toHaveBeenCalledWith(SHARE_FAILED);
   expect(SHARE_FAILED).toBe("Drop could not take that share. Open Drop and send it with +.");
   expect(s.postText).not.toHaveBeenCalled();
-  expect(s.sendFiles).not.toHaveBeenCalled();
-  expect(store.map.size).toBe(0);
+  expect([...store.map.keys()]).toEqual(["2"]);
+  // Another window listing at the same time does not report it again.
+  await waitingShares(store, s.toast, fakeLocks());
+  expect(s.toast).toHaveBeenCalledTimes(1);
 });
 
-test("an empty share is removed without sending anything", async () => {
+test("an empty share is not offered, and is removed", async () => {
   const store = memoryStore([entry("1", { text: "  ", files: [] })]);
   const s = sink();
-  await drainOutbox(store, s, fakeLocks());
-  expect(s.postText).not.toHaveBeenCalled();
-  expect(s.sendFiles).not.toHaveBeenCalled();
+  expect(await waitingShares(store, s.toast, fakeLocks())).toEqual([]);
+  expect(s.toast).not.toHaveBeenCalled();
   expect(store.map.size).toBe(0);
 });
 

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEVICE_KEY, onSignedOut, waitForSignIn } from "./api/client";
+import { SIGNED_OUT_STANDALONE } from "./api/deliveries";
 import type { Device, Item } from "./api/types";
 import { DeviceGate, type RegisteredMe } from "./device/DeviceGate";
 import { Composer } from "./feed/Composer";
@@ -17,7 +18,8 @@ import { Settings } from "./settings/Settings";
 import { MenuSheet } from "./shell/MenuSheet";
 import { PhoneBar } from "./shell/PhoneBar";
 import { Sidebar, VIEW_TITLES, type ShellView } from "./shell/Sidebar";
-import { drainOutbox, feedSink, pageOutbox } from "./share/outbox";
+import { feedSink, pageOutbox } from "./share/outbox";
+import { ShareCards } from "./share/ShareCards";
 import { showToast, Toast } from "./ui/Toast";
 
 const isPinned = (item: Item) => item.pinned;
@@ -56,13 +58,13 @@ export function App() {
 function SignedOutBanner() {
   // In a browser, a new tab keeps this page, and any upload in progress, alive while Access signs
   // in. The installed app signs in in place: a new window would be the browser, with its own
-  // cookies. Shares waiting in the outbox are sent once the app is back.
+  // cookies. Shares waiting in the outbox stay; an upload in the composer is lost with the page.
   const standalone = isStandalone();
   return (
     <div className="banner" role="alert">
       <span>
         {standalone
-          ? "You're signed out. Uploads in progress start again after you sign in."
+          ? SIGNED_OUT_STANDALONE
           : "You're signed out. Uploads pause until you sign in again."}
       </span>
       <button type="button" className="primary-btn" onClick={() => (standalone ? goHome() : window.open("/", "_blank"))}>
@@ -146,22 +148,10 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
     else followDevice();
   }, [devices, me.device, setDevice, followDevice]);
 
-  // Shares from other apps wait in the outbox (the service worker's share target) until a page with a
-  // device sends them, to the feed: now, and whenever the app comes back to the front.
+  // Shares from other apps wait in the outbox (the service worker's share target) for the owner's
+  // "Add to feed", which sends them to the feed through the composer.
   const composerApi = composer.api;
-  useEffect(() => {
-    const sink = feedSink(composerApi, (message) => showToast(message, SHARE_TOAST_MS));
-    const drain = () => {
-      if (document.visibilityState !== "visible") return;
-      pageOutbox().then(
-        (store) => drainOutbox(store, sink).catch(() => {}),
-        () => {}, // no IndexedDB: nothing can have been shared
-      );
-    };
-    drain();
-    document.addEventListener("visibilitychange", drain);
-    return () => document.removeEventListener("visibilitychange", drain);
-  }, [composerApi]);
+  const shareSink = useMemo(() => feedSink(composerApi, (message) => showToast(message, SHARE_TOAST_MS)), [composerApi]);
 
   // An item address keeps the list it was opened from mounted (and scrolled) under the preview.
   const previewId = route.view === "item" ? route.id : null;
@@ -240,6 +230,7 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
           />
           <footer className="composer-slot">
             <Toast />
+            <ShareCards open={pageOutbox} sink={shareSink} />
             <Composer
               limits={me.server}
               signedOut={signedOut}

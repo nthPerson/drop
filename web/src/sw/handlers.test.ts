@@ -44,10 +44,14 @@ function setup(answer: (request: Request) => Promise<Response>) {
   return { ...c, deps, fetch, outbox };
 }
 
-/** A navigation, as the browser makes it (a page cannot construct one with mode `navigate`). */
-function navigation(path: string, method = "GET"): Request {
+/**
+ * A navigation, as the browser makes it (a page cannot construct one with mode `navigate`), with
+ * the referrer the worker sees: `""` when there is none, as for an Android share.
+ */
+function navigation(path: string, method = "GET", referrer = ""): Request {
   const r = new Request(ORIGIN + path, { method });
   Object.defineProperty(r, "mode", { value: "navigate" });
+  Object.defineProperty(r, "referrer", { value: referrer });
   return r;
 }
 
@@ -199,6 +203,37 @@ test("a share the outbox cannot store is recorded as failed, and still redirects
   Object.defineProperty(request, "formData", { value: async () => form });
   expect((await run(request, deps))?.status).toBe(303);
   expect(put.mock.calls.map((c) => c[0].failed)).toEqual([undefined, true]);
+});
+
+/** A share POST with `referrer` and a form holding one text and one file. */
+function sharePost(referrer: string): Request {
+  const form = new FormData();
+  form.append("text", "planted");
+  form.append("files", new File(["x"], "x.exe"));
+  const request = navigation("/share-target", "POST", referrer);
+  Object.defineProperty(request, "formData", { value: async () => form });
+  return request;
+}
+
+test("share_post_with_cross_origin_referrer_is_dropped", async () => {
+  for (const referrer of ["https://evil.example/page", "https://drop.example.com.evil.example/", "http://drop.example.com/", "about:client"]) {
+    const { deps, outbox, fetch } = setup(async () => html());
+    const res = await run(sharePost(referrer), deps);
+    expect(res?.status).toBe(303);
+    expect(res?.headers.get("Location")).toBe(ORIGIN + "/#/");
+    expect(outbox).toEqual([]);
+    expect(deps.outbox.put).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  }
+});
+
+test("share_post_without_referrer_is_taken", async () => {
+  for (const referrer of ["", `${ORIGIN}/#/settings`]) {
+    const { deps, outbox } = setup(async () => html());
+    expect((await run(sharePost(referrer), deps))?.status).toBe(303);
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]).toMatchObject({ text: "planted" });
+  }
 });
 
 test("stale_assets_pruned_after_new_shell", async () => {

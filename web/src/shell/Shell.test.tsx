@@ -1065,7 +1065,9 @@ describe("the installed app", () => {
     await screen.findByRole("complementary");
     await signOut();
     const banner = screen.getByRole("alert");
-    expect(banner).toHaveTextContent("You're signed out. Uploads in progress start again after you sign in.");
+    expect(banner).toHaveTextContent(
+      "You're signed out. Waiting shares stay; an upload that was running stops and must be sent again.",
+    );
     fireEvent.click(within(banner).getByRole("button", { name: "Sign in again" }));
     expect(standalone.goHome).toHaveBeenCalledTimes(1);
     expect(open).not.toHaveBeenCalled();
