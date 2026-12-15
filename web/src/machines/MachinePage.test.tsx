@@ -201,12 +201,19 @@ test("an unknown name says so", () => {
   expect(screen.queryByRole("button", { name: "Send something here" })).toBeNull();
 });
 
+test("the address's name is matched ignoring case, and the machine's own name is shown", async () => {
+  page({ name: "ThinkPad" });
+  expect(screen.queryByText(/No machine is called/)).toBeNull();
+  expect(screen.getByText("Online now")).toBeVisible();
+  expect(await screen.findByText("Nothing has been sent to thinkpad yet.")).toBeVisible();
+});
+
 test("a browser or a phone is not a machine page", () => {
   page({ name: "mf-pc", devices: [makeDevice({ name: "mf-pc", kind: "browser", online: null })] });
   expect(screen.getByText("No machine is called mf-pc.")).toBeVisible();
 });
 
-test("while the devices load it says Loading…; a failed load offers Try again", () => {
+test("while the devices load it says Loading…", () => {
   page({ devices: null });
   expect(screen.getByText("Loading…")).toBeVisible();
 });

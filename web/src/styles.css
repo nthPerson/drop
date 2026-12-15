@@ -485,12 +485,15 @@ a.text-btn:hover,
 }
 
 /* Presence: a filled online dot, a hollow offline circle. Only ever on --surface (sidebar, menu
-   sheet, machine page): --offline is below 3:1 on a tinted card. */
+   sheet, machine page): --offline is below 3:1 on a tinted card or row. A row's selected or hover
+   fill reaches under it, so the dot carries its own --surface ring (UI §5.1: "the presence dot
+   stays separate from both"). */
 .dot {
   flex: none;
   width: 10px;
   height: 10px;
   border-radius: 50%;
+  box-shadow: 0 0 0 3px var(--surface);
 }
 
 .dot-online {
@@ -509,6 +512,11 @@ a.text-btn:hover,
   align-items: center;
   gap: 4px 8px;
   padding: 0 10px;
+}
+
+.settings-form .devices-error,
+.page-inner .devices-error {
+  padding: 0;
 }
 
 .devices-error-text {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { onSignedOut, waitForSignIn } from "./api/client";
+import { DEVICE_KEY, onSignedOut, waitForSignIn } from "./api/client";
 import type { Device, Item } from "./api/types";
 import { DeviceGate, type RegisteredMe } from "./device/DeviceGate";
 import { Composer } from "./feed/Composer";
@@ -38,7 +38,11 @@ export function App() {
   return (
     <div className="app">
       {signedOut && <SignedOutBanner />}
-      <DeviceGate>{(me, setDevice) => <Shell me={me} signedOut={signedOut} setDevice={setDevice} />}</DeviceGate>
+      <DeviceGate>
+        {(me, setDevice, followDevice) => (
+          <Shell me={me} signedOut={signedOut} setDevice={setDevice} followDevice={followDevice} />
+        )}
+      </DeviceGate>
     </div>
   );
 }
@@ -59,9 +63,11 @@ interface ShellProps {
   me: RegisteredMe;
   signedOut: boolean;
   setDevice: (device: Device | null) => void;
+  /** Shows the device this browser's requests now name (another tab may have changed it). */
+  followDevice: () => void;
 }
 
-function Shell({ me, signedOut, setDevice }: ShellProps) {
+function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
   const wide = useWide();
   const { route, base, origin, back, navigate } = useRoute();
   const [activity, setActivity] = useState(0);
@@ -105,11 +111,14 @@ function Shell({ me, signedOut, setDevice }: ShellProps) {
 
   // This browser was on a machine that is no longer live (removed here, in another tab or from the
   // command line): it is its own browser device again, or, if that is gone too, it asks for a name.
+  // Tabs share the stored device: when another tab has already moved on, this one follows it and
+  // touches nothing, or it would undo that tab's fallback.
   useEffect(() => {
     if (me.device.kind !== "machine" || devices === null) return;
     if (devices.some((d) => d.id === me.device.id)) return;
-    setDevice(leaveMachine(devices));
-  }, [devices, me.device, setDevice]);
+    if (localStorage.getItem(DEVICE_KEY) === me.device.id) setDevice(leaveMachine(devices));
+    else followDevice();
+  }, [devices, me.device, setDevice, followDevice]);
 
   // An item address keeps the list it was opened from mounted (and scrolled) under the preview.
   const previewId = route.view === "item" ? route.id : null;
@@ -197,7 +206,14 @@ function Shell({ me, signedOut, setDevice }: ShellProps) {
           />
         )}
         {view === "settings" && (
-          <Settings me={current} devices={devices} onRenamed={onRenamed} onDeviceChanged={setDevice} />
+          <Settings
+            me={current}
+            devices={devices}
+            devicesError={devicesError}
+            onRetryDevices={reloadDevices}
+            onRenamed={onRenamed}
+            onDeviceChanged={setDevice}
+          />
         )}
       </div>
       {previewId !== null && (

@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { api, SignedOutError } from "../api/client";
 import { ApiError, type Device, type DeviceInfo } from "../api/types";
 import type { RegisteredMe } from "../device/DeviceGate";
+import { byName } from "../lib/names";
 import { adoptMachine, leaveMachine } from "../machines/browserOn";
 import { StorageMeter } from "../ui/StorageMeter";
 import { AddMachine } from "./AddMachine";
@@ -10,6 +11,9 @@ interface Props {
   me: RegisteredMe;
   /** The live devices, `null` until the first answer: the machines this browser can be on. */
   devices: DeviceInfo[] | null;
+  /** The last request for the devices failed. */
+  devicesError: boolean;
+  onRetryDevices: () => void;
   /** Called with the server's copy of this device after a rename. */
   onRenamed: (device: Device) => void;
   /** "This browser is on" changed which device this browser is; `null` when it has none left. */
@@ -17,7 +21,7 @@ interface Props {
 }
 
 /** Settings: the sections whose milestones have landed (This device, Add a machine, Storage). */
-export function Settings({ me, devices, onRenamed, onDeviceChanged }: Props) {
+export function Settings({ me, devices, devicesError, onRetryDevices, onRenamed, onDeviceChanged }: Props) {
   const kind = me.device.kind;
   return (
     <main className="view settings">
@@ -32,7 +36,13 @@ export function Settings({ me, devices, onRenamed, onDeviceChanged }: Props) {
             <DeviceName key={me.device.id} me={me} onRenamed={onRenamed} />
           )}
           {(kind === "browser" || kind === "machine") && (
-            <BrowserOn me={me} devices={devices} onDeviceChanged={onDeviceChanged} />
+            <BrowserOn
+              me={me}
+              devices={devices}
+              devicesError={devicesError}
+              onRetryDevices={onRetryDevices}
+              onDeviceChanged={onDeviceChanged}
+            />
           )}
         </section>
         <AddMachine />
@@ -59,13 +69,11 @@ function FixedName({ name }: { name: string }) {
   );
 }
 
-const byName = (a: Device, b: Device) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-
 /**
  * "This browser is on": a browser on an enrolled machine takes the machine's device, so items sent
  * to that machine are for it here. Its own device is kept to switch back (`machines/browserOn.ts`).
  */
-function BrowserOn({ me, devices, onDeviceChanged }: Omit<Props, "onRenamed">) {
+function BrowserOn({ me, devices, devicesError, onRetryDevices, onDeviceChanged }: Omit<Props, "onRenamed">) {
   const machines: Device[] = (devices ?? []).filter((d) => d.kind === "machine").sort(byName);
   const onMachine = me.device.kind === "machine";
   // Until the list has loaded, the machine this browser is on is still the one shown.
@@ -103,6 +111,15 @@ function BrowserOn({ me, devices, onDeviceChanged }: Omit<Props, "onRenamed">) {
           ))}
         </select>
       </div>
+      {/* Without the list there is nothing to choose; on the phone nothing else would say why. */}
+      {devicesError && (
+        <div className="devices-error">
+          <p className="devices-error-text">Could not load devices.</p>
+          <button type="button" className="text-btn" onClick={onRetryDevices}>
+            Try again
+          </button>
+        </div>
+      )}
     </div>
   );
 }

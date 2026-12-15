@@ -78,7 +78,33 @@ beforeEach(() => {
   localStorage.setItem(DEVICE_KEY, THIS.id);
   serve();
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+/**
+ * From here on, `setTimeout` is fake and never advanced, so a refetch that waits out the debounce
+ * never happens. Rendering, promises and fetches still run (React's scheduler uses `setImmediate`).
+ */
+function holdTimers() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+}
+// Node's, which the fake timers leave alone; the test tsconfig has no Node types.
+declare function setImmediate(callback: () => void): unknown;
+/** Lets the fetches in flight answer and React render them, without moving the fake clock. */
+async function settle() {
+  for (let i = 0; i < 20; i++) await act(() => new Promise<void>((done) => setImmediate(done)));
+}
+
+/** Another tab writes `key`: the browser fires `storage` in this one. */
+function otherTabWrites(key: string, value: string | null) {
+  act(() => {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    window.dispatchEvent(new StorageEvent("storage", { key, newValue: value }));
+  });
+}
 
 describe("wide", () => {
   test("the sidebar links Feed, Pinned and Settings and lists the machines, the phones and storage", async () => {
@@ -217,12 +243,13 @@ describe("wide", () => {
     const sidebar = await screen.findByRole("complementary");
     await within(sidebar).findByRole("link", { name: "thinkpad offline" });
     fireEvent.click(await screen.findByRole("button", { name: "Remove this machine" }));
+    holdTimers(); // not after the 500 ms the refetches after events wait
     fireEvent.click(within(screen.getByRole("group")).getByRole("button", { name: "Remove" }));
-    await vi.waitFor(() => expect(location.hash).toBe("#/"));
+    await settle();
+    expect(location.hash).toBe("#/");
     expect(calls(`/api/v1/devices/${THINKPAD.id}`, "DELETE")).toBe(1);
     expect(screen.getByRole("heading", { level: 1, name: "Feed" })).toHaveFocus();
-    // Not after the 500 ms the refetches after events wait.
-    await vi.waitFor(() => expect(within(sidebar).queryByText("thinkpad")).toBeNull(), { timeout: 300 });
+    expect(within(sidebar).queryByText("thinkpad")).toBeNull();
   });
 
   test("renaming this browser refetches the devices at once", async () => {
@@ -231,9 +258,43 @@ describe("wide", () => {
     await screen.findByRole("list", { name: "Machines" });
     expect(calls("/api/v1/devices")).toBe(1);
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "mf-pc-chrome" } });
+    holdTimers(); // not after the 500 ms the refetches after events wait
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(await screen.findByText(/this device:/)).toHaveTextContent("this device: mf-pc-chrome");
-    await vi.waitFor(() => expect(calls("/api/v1/devices")).toBe(2), { timeout: 300 });
+    await settle();
+    expect(screen.getByText(/this device:/)).toHaveTextContent("this device: mf-pc-chrome");
+    expect(calls("/api/v1/devices")).toBe(2);
+  });
+
+  test("a switch made in another tab is followed here: storage events on the device key", async () => {
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: mf-pc");
+
+    otherTabWrites(BROWSER_DEVICE_KEY, THIS.id); // "This browser is on: lark-server" there
+    otherTabWrites(DEVICE_KEY, LARK.id);
+    await vi.waitFor(() => expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: lark-server"));
+
+    otherTabWrites(BROWSER_DEVICE_KEY, null); // and back
+    otherTabWrites(DEVICE_KEY, THIS.id);
+    await vi.waitFor(() => expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: mf-pc"));
+  });
+
+  test("a storage event for another key fetches nothing", async () => {
+    render(<App />);
+    await screen.findByRole("complementary");
+    const before = calls("/api/v1/me");
+    otherTabWrites("drop.to", "x");
+    await settle();
+    expect(calls("/api/v1/me")).toBe(before);
+  });
+
+  test("the storage listener goes with the app", async () => {
+    const { unmount } = render(<App />);
+    await screen.findByRole("complementary");
+    const remove = vi.spyOn(window, "removeEventListener");
+    unmount();
+    expect(remove.mock.calls.map((c) => c[0])).toContain("storage");
+    remove.mockRestore();
   });
 });
 
@@ -285,6 +346,37 @@ describe("a browser on a machine", () => {
     expect(await screen.findByLabelText("Name this device", {}, { timeout: 2000 })).toBeVisible();
     expect(sidebar).not.toBeInTheDocument();
     expect(localStorage.getItem(DEVICE_KEY)).toBeNull();
+  });
+
+  test("when another tab has already fallen back, this one follows it: no name sheet, the device key kept", async () => {
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    await within(sidebar).findByRole("link", { name: "lark-server this device online" });
+    // The other tab learnt first and restored the browser device; its storage event is not here yet.
+    localStorage.setItem(DEVICE_KEY, THIS.id);
+    localStorage.removeItem(BROWSER_DEVICE_KEY);
+    live = live.filter((d) => d.id !== LARK.id);
+    act(() => feedActivity.current?.());
+    await vi.waitFor(() => expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: mf-pc"), {
+      timeout: 2000,
+    });
+    expect(screen.queryByLabelText("Name this device")).toBeNull();
+    expect(localStorage.getItem(DEVICE_KEY)).toBe(THIS.id);
+  });
+
+  test("the other tab's fallback reaching this tab as a storage event is followed too", async () => {
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    await within(sidebar).findByRole("link", { name: "lark-server this device online" });
+    live = live.filter((d) => d.id !== LARK.id);
+    otherTabWrites(BROWSER_DEVICE_KEY, null);
+    otherTabWrites(DEVICE_KEY, THIS.id);
+    await vi.waitFor(() => expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: mf-pc"));
+    // The list catching up later changes nothing.
+    act(() => feedActivity.current?.());
+    await new Promise((done) => setTimeout(done, 700));
+    expect(screen.queryByLabelText("Name this device")).toBeNull();
+    expect(localStorage.getItem(DEVICE_KEY)).toBe(THIS.id);
   });
 
   test("a stored machine that was removed while the page was closed falls back at start", async () => {

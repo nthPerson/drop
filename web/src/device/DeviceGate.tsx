@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, DEVICE_KEY, SignedOutError, waitForSignIn } from "../api/client";
 import { ApiError, type Device, type Me } from "../api/types";
 import { fallBackToBrowser } from "../machines/browserOn";
@@ -54,8 +54,9 @@ interface Props {
   /**
    * `setDevice` replaces this device's record, as after a rename in Settings or a change of
    * "This browser is on"; `null` leaves this browser without a device, and a name is asked for.
+   * `followDevice` asks `/me` which device this browser's requests now name, and shows that one.
    */
-  children: (me: RegisteredMe, setDevice: (device: Device | null) => void) => ReactNode;
+  children: (me: RegisteredMe, setDevice: (device: Device | null) => void, followDevice: () => void) => ReactNode;
 }
 
 /** Loads `/me`; asks for a device name first when this browser is not registered yet. */
@@ -88,6 +89,29 @@ export function DeviceGate({ children }: Props) {
     void load();
   }, [load]);
 
+  // Every request reads the device from `localStorage`, which all tabs share. When another tab
+  // changes it ("This browser is on", its fallback after a removal, naming this browser), this
+  // tab shows what its requests now send.
+  const following = useRef(0);
+  const followDevice = useCallback(() => {
+    const request = ++following.current;
+    api<Me>("/me").then(
+      (fresh) => {
+        if (request === following.current) setMe(fresh);
+      },
+      () => {
+        // Keep what is shown: the feed and the banner report connection problems.
+      },
+    );
+  }, []);
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === DEVICE_KEY || e.key === null) followDevice();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [followDevice]);
+
   const setDevice = useCallback((device: Device | null) => setMe((m) => m && { ...m, device }), []);
 
   if (loadError) {
@@ -104,7 +128,7 @@ export function DeviceGate({ children }: Props) {
   if (!me.device) {
     return <NameDeviceSheet onRegistered={setDevice} />;
   }
-  return <>{children(me as RegisteredMe, setDevice)}</>;
+  return <>{children(me as RegisteredMe, setDevice, followDevice)}</>;
 }
 
 function NameDeviceSheet({ onRegistered }: { onRegistered: (device: Device) => void }) {

@@ -8,6 +8,10 @@ test.each([["", "feed"], ["#/", "feed"], ["#/settings", "settings"], ["#/pinned"
   ["#/machine/a/b", "feed"]])("%s", (h, view) => {
   expect(parseHash(h).view).toBe(view);
 });
+test("a machine address in capitals names the machine in its one spelling (names are lowercase)", () => {
+  expect(parseHash("#/machine/ThinkPad")).toEqual({ view: "machine", name: "thinkpad" });
+  expect(parseHash("#/machine/LARK-SERVER")).toEqual({ view: "machine", name: "lark-server" });
+});
 test("a machine address names the machine", () => {
   expect(parseHash("#/machine/thinkpad")).toEqual({ view: "machine", name: "thinkpad" });
   expect(parseHash(`#/machine/${"a".repeat(63)}`)).toEqual({ view: "machine", name: "a".repeat(63) });

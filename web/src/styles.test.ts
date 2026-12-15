@@ -64,3 +64,8 @@ test("presence: the online dot is filled, the offline one a hollow ring, in the 
   expect(offline).toContain("background: transparent");
   expect(ruleFor(css, ".dot")).toContain("border-radius: 50%");
 });
+
+test("a presence dot keeps a --surface ring, so it never sits on a selected or hovered row's fill", () => {
+  // UI §5.1: dots on --surface only; --offline on --selected is 2.99:1.
+  expect(ruleFor(css, ".dot")).toContain("box-shadow: 0 0 0 3px var(--surface)");
+});

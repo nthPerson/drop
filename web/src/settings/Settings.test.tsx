@@ -40,7 +40,7 @@ test("Save renames this device", async () => {
   const renamed = { ...ME.device, name: "New name" };
   const f = serve(() => json(200, renamed));
   const onRenamed = vi.fn();
-  render(<Settings me={ME} devices={DEVICES} onRenamed={onRenamed} onDeviceChanged={vi.fn()} />);
+  render(<Settings me={ME} devices={DEVICES} onRenamed={onRenamed} onDeviceChanged={vi.fn()} devicesError={false} onRetryDevices={vi.fn()} />);
   expect(screen.getByLabelText("Name")).toHaveValue("mf-pc");
 
   rename("New name");
@@ -54,7 +54,7 @@ test("Save renames this device", async () => {
 test("a name another device has is refused under the field", async () => {
   serve(() => json(409, { error: { code: "name_taken", message: "Another device already has this name." } }));
   const onRenamed = vi.fn();
-  render(<Settings me={ME} devices={DEVICES} onRenamed={onRenamed} onDeviceChanged={vi.fn()} />);
+  render(<Settings me={ME} devices={DEVICES} onRenamed={onRenamed} onDeviceChanged={vi.fn()} devicesError={false} onRetryDevices={vi.fn()} />);
 
   rename("iPhone");
   const error = await screen.findByText("Another device already has this name.");
@@ -65,14 +65,14 @@ test("a name another device has is refused under the field", async () => {
 
 test("Save is off until the name changes", () => {
   serve(() => json(200, ME.device));
-  render(<Settings me={ME} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} />);
+  render(<Settings me={ME} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} devicesError={false} onRetryDevices={vi.fn()} />);
   expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "  mf-pc " } });
   expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
 });
 
 test("Storage shows the meter, the figures and the expiry rule", () => {
-  render(<Settings me={ME} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} />);
+  render(<Settings me={ME} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} devicesError={false} onRetryDevices={vi.fn()} />);
   expect(screen.getByRole("heading", { name: "This device" })).toBeVisible();
   expect(screen.getByRole("heading", { name: "Storage" })).toBeVisible();
   expect(screen.getByRole("meter")).toHaveAttribute("max", "21474836480");
@@ -81,7 +81,7 @@ test("Storage shows the meter, the figures and the expiry rule", () => {
 });
 
 test("Add a machine sits between This device and Storage", () => {
-  render(<Settings me={ME} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} />);
+  render(<Settings me={ME} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} devicesError={false} onRetryDevices={vi.fn()} />);
   const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
   expect(headings).toEqual(["This device", "Add a machine", "Storage"]);
   expect(screen.getByRole("button", { name: "Create a code" })).toBeVisible();
@@ -91,7 +91,7 @@ describe("This browser is on", () => {
   const select = () => screen.getByRole("combobox", { name: "This browser is on" });
 
   test("lists Not on a machine and every machine by name, with the helper line", () => {
-    render(<Settings me={ME} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} />);
+    render(<Settings me={ME} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} devicesError={false} onRetryDevices={vi.fn()} />);
     expect([...select().querySelectorAll("option")].map((o) => o.textContent)).toEqual([
       "Not on a machine",
       "lark-dev",
@@ -106,7 +106,7 @@ describe("This browser is on", () => {
   test("picking lark-dev makes this browser lark-dev and keeps its own id", () => {
     localStorage.setItem(DEVICE_KEY, ME.device.id);
     const onDeviceChanged = vi.fn();
-    render(<Settings me={ME} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={onDeviceChanged} />);
+    render(<Settings me={ME} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={onDeviceChanged} devicesError={false} onRetryDevices={vi.fn()} />);
     fireEvent.change(select(), { target: { value: LARK_DEV.id } });
     expect(localStorage.getItem(DEVICE_KEY)).toBe(LARK_DEV.id);
     expect(localStorage.getItem(BROWSER_DEVICE_KEY)).toBe(ME.device.id);
@@ -117,7 +117,7 @@ describe("This browser is on", () => {
     localStorage.setItem(DEVICE_KEY, LARK_DEV.id);
     localStorage.setItem(BROWSER_DEVICE_KEY, ME.device.id);
     const onDeviceChanged = vi.fn();
-    render(<Settings me={ON_LARK_DEV} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={onDeviceChanged} />);
+    render(<Settings me={ON_LARK_DEV} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={onDeviceChanged} devicesError={false} onRetryDevices={vi.fn()} />);
     expect(select()).toHaveValue(LARK_DEV.id);
     fireEvent.change(select(), { target: { value: "" } });
     expect(localStorage.getItem(DEVICE_KEY)).toBe(ME.device.id);
@@ -129,7 +129,7 @@ describe("This browser is on", () => {
     localStorage.setItem(DEVICE_KEY, LARK_DEV.id);
     localStorage.setItem(BROWSER_DEVICE_KEY, "01JF00000000000000000GONE0");
     const onDeviceChanged = vi.fn();
-    render(<Settings me={ON_LARK_DEV} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={onDeviceChanged} />);
+    render(<Settings me={ON_LARK_DEV} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={onDeviceChanged} devicesError={false} onRetryDevices={vi.fn()} />);
     fireEvent.change(select(), { target: { value: "" } });
     expect(localStorage.getItem(DEVICE_KEY)).toBeNull();
     expect(localStorage.getItem(BROWSER_DEVICE_KEY)).toBeNull();
@@ -139,14 +139,14 @@ describe("This browser is on", () => {
   test("moving from one machine to another keeps the browser's own id", () => {
     localStorage.setItem(DEVICE_KEY, LARK_DEV.id);
     localStorage.setItem(BROWSER_DEVICE_KEY, ME.device.id);
-    render(<Settings me={ON_LARK_DEV} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} />);
+    render(<Settings me={ON_LARK_DEV} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} devicesError={false} onRetryDevices={vi.fn()} />);
     fireEvent.change(select(), { target: { value: THINKPAD.id } });
     expect(localStorage.getItem(DEVICE_KEY)).toBe(THINKPAD.id);
     expect(localStorage.getItem(BROWSER_DEVICE_KEY)).toBe(ME.device.id);
   });
 
   test("on a machine the name field is replaced by the name and the fixed line", () => {
-    render(<Settings me={ON_LARK_DEV} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} />);
+    render(<Settings me={ON_LARK_DEV} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} devicesError={false} onRetryDevices={vi.fn()} />);
     expect(screen.queryByLabelText("Name")).toBeNull();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(screen.getByText("lark-dev", { selector: "p, strong, span" })).toBeVisible();
@@ -155,13 +155,31 @@ describe("This browser is on", () => {
 
   test("a phone has no such choice", () => {
     const phone: RegisteredMe = { ...ME, device: { id: "01JF0000000000000000IPHONE", name: "iPhone", kind: "phone" } };
-    render(<Settings me={phone} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} />);
+    render(<Settings me={phone} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} devicesError={false} onRetryDevices={vi.fn()} />);
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.getByLabelText("Name")).toHaveValue("iPhone");
   });
 
   test("while the devices load, a machine this browser is on is still shown as chosen", () => {
-    render(<Settings me={ON_LARK_DEV} devices={null} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} />);
+    render(<Settings me={ON_LARK_DEV} devices={null} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} devicesError={false} onRetryDevices={vi.fn()} />);
     expect(select()).toHaveValue(LARK_DEV.id);
   });
+});
+
+test("a failed first load of the devices is said under the choice, with Try again", () => {
+  const onRetry = vi.fn();
+  render(
+    <Settings me={ME} devices={null} devicesError={true} onRetryDevices={onRetry} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} />,
+  );
+  expect(screen.getByRole("combobox", { name: "This browser is on" })).toBeDisabled();
+  expect(screen.getByText("Could not load devices.")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(onRetry).toHaveBeenCalledOnce();
+});
+
+test("This browser is on lists the machines by name ignoring case", () => {
+  const devices = [makeDevice({ id: "01JF000000000000000000ZETA", name: "Zeta" }), makeDevice({ id: "01JF00000000000000000ALPHA", name: "alpha" })];
+  render(<Settings me={ME} devices={devices} devicesError={false} onRetryDevices={vi.fn()} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} />);
+  const options = [...screen.getByRole("combobox", { name: "This browser is on" }).querySelectorAll("option")];
+  expect(options.map((o) => o.textContent)).toEqual(["Not on a machine", "alpha", "Zeta"]);
 });

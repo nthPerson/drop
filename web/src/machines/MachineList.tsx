@@ -1,6 +1,7 @@
 import type { HTMLAttributes } from "react";
 import type { DeviceInfo } from "../api/types";
 import type { RegisteredMe } from "../device/DeviceGate";
+import { byName } from "../lib/names";
 import type { Route } from "../lib/route";
 import { RouteLink } from "../shell/RouteLink";
 import { ComputerIcon, PhoneIcon } from "../ui/icons";
@@ -22,8 +23,6 @@ interface Props {
   /** Makes a machine row a drop target (Task 13). */
   dropProps?: (machine: DeviceInfo) => HTMLAttributes<HTMLAnchorElement>;
 }
-
-const byName = (a: DeviceInfo, b: DeviceInfo) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
 /**
  * Machines (each opens its page, with its presence) and Phones and tablets (no page), in the

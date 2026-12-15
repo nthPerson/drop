@@ -4,6 +4,7 @@ import { receiptText } from "../api/deliveries";
 import { ApiError, type AgentInfo, type Delivery, type DeviceInfo } from "../api/types";
 import type { RegisteredMe } from "../device/DeviceGate";
 import { formatAgo } from "../lib/format";
+import { sameName } from "../lib/names";
 import { TrashIcon } from "../ui/icons";
 import { useRefreshed } from "./useDevices";
 
@@ -37,7 +38,7 @@ const RECENT = 20;
 
 /** A machine's page (UI §8): its status, its agent, the folders it accepts, what was sent to it. */
 export function MachinePage({ name, devices, error, onRetry, ...rest }: Props) {
-  const machine = devices?.find((d) => d.kind === "machine" && d.name === name);
+  const machine = devices?.find((d) => d.kind === "machine" && sameName(d.name, name));
   let body;
   if (devices === null) {
     body = error ? <LoadError onRetry={onRetry} /> : <p className="muted">Loading…</p>;

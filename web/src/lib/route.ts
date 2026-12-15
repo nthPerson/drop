@@ -9,8 +9,8 @@ export type RouteOrigin = "app" | "address";
 
 /** 26 Crockford base-32 characters, as the server writes them. */
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-/** A machine name as the server enrols it. */
-const MACHINE_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+/** A machine name as the server enrols it (lowercase); one typed in capitals is read in its spelling. */
+const MACHINE_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 /** `#/`, `#/pinned`, `#/settings`, `#/item/<ULID>` or `#/machine/<name>`; anything else is the feed. */
 export function parseHash(hash: string): Route {
@@ -20,7 +20,7 @@ export function parseHash(hash: string): Route {
   const item = /^\/item\/([^/]+)$/.exec(path);
   if (item && ULID.test(item[1])) return { view: "item", id: item[1] };
   const machine = /^\/machine\/([^/]+)$/.exec(path);
-  if (machine && MACHINE_NAME.test(machine[1])) return { view: "machine", name: machine[1] };
+  if (machine && MACHINE_NAME.test(machine[1])) return { view: "machine", name: machine[1].toLowerCase() };
   return { view: "feed" };
 }
 

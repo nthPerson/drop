@@ -118,3 +118,14 @@ test("a failed refresh keeps the last list and offers Try again under it", () =>
   expect(screen.getByText("Could not load devices.")).toBeVisible();
   expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
 });
+
+test("devices are sorted by name ignoring case (phones may have capitals)", () => {
+  list({
+    devices: [
+      makeDevice({ id: "01JF00000000000000000TAB00", name: "Tab S10", kind: "phone", online: null }),
+      makeDevice({ id: "01JF0000000000000000IPHONE", name: "iPhone", kind: "phone", online: null }),
+    ],
+  });
+  const rows = within(screen.getByRole("list", { name: "Phones and tablets" })).getAllByRole("listitem");
+  expect(rows.map((r) => r.textContent)).toEqual(["iPhone", "Tab S10"]);
+});
