@@ -69,7 +69,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # shellcheck and Docker Compose come with the runner image.
-      - run: shellcheck deploy/*.sh
+      - run: shellcheck deploy/*.sh .github/scripts/*.sh
       # Dummy values for the variables the file requires; config only parses and checks it.
       - run: docker compose -f deploy/compose.yml config -q
         env:
@@ -104,11 +104,34 @@ jobs:
           tags: |
             ${{ env.IMAGE }}:${{ github.sha }}
             ${{ env.IMAGE }}:main
+  # Did this push change the app, or only documentation (docs/ and Markdown files)? A push of
+  # documentation alone still builds its image, and is not deployed.
+  changes:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      deploy: ${{ steps.diff.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Compare with the commit before the push
+        id: diff
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          deploy="$(.github/scripts/needs-deploy.sh "$BEFORE" "$GITHUB_SHA")"
+          echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
+          if [ "$deploy" = true ]; then
+            echo "This push changes the app: it will be deployed." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "This push changes documentation only: no deploy." >> "$GITHUB_STEP_SUMMARY"
+          fi
   # Deploys the image just built. Off until the repository variable DEPLOY_ENABLED is "true"
   # (docs/SETUP.md, Part F); set it to anything else to pause automatic deploys.
   production:
-    needs: [image]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    needs: [image, changes]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true' && needs.changes.outputs.deploy == 'true'
     uses: ./.github/workflows/deploy.yml
     with:
       sha: ${{ github.sha }}
