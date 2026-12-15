@@ -5,7 +5,7 @@ import { expiryLabel, splitName, timeLabel } from "../lib/format";
 import { ClockIcon, FileIcon, FilesIcon, FolderIcon, ImageIcon, LinkIcon, StarIcon } from "../ui/icons";
 import { FileTree } from "./FileTree";
 import { ActionRow } from "./ItemActions";
-import { baseName, fileUrl, INLINE_TYPES, itemName, safeHttpUrl, singleFile, thumbUrl, typeParts } from "./itemInfo";
+import { baseName, fileUrl, INLINE_TYPES, itemName, singleFile, thumbUrl, typeParts } from "./itemInfo";
 
 /** A picture without a thumbnail is shown from the file itself only below this size. */
 const INLINE_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
@@ -128,22 +128,17 @@ function CardBody({ item, onOpen }: { item: Item; onOpen: (id: string) => void }
   if (item.kind === "text") {
     return <p className="card-text">{item.text ?? ""}</p>;
   }
+  const open = () => onOpen(item.id);
   if (item.kind === "link") {
-    const text = item.text ?? "";
-    const href = safeHttpUrl(text);
+    // The name opens the preview like any other; leaving the app is the Open link action.
     return (
       <Tile icon={<LinkIcon />} item={item}>
-        {href ? (
-          <a className="file-name card-link" href={href} target="_blank" rel="noopener noreferrer">
-            {text}
-          </a>
-        ) : (
-          <span className="file-name card-link">{text}</span>
-        )}
+        <button type="button" className="name-btn file-name" onClick={open}>
+          <span className="name-stem">{item.text ?? ""}</span>
+        </button>
       </Tile>
     );
   }
-  const open = () => onOpen(item.id);
   const name = itemName(item);
   const nameButton = (
     <button type="button" className="name-btn file-name" onClick={open}>

@@ -133,6 +133,16 @@ test("the name and the thumbnail open the preview", () => {
   expect(onOpen).toHaveBeenCalledTimes(2);
 });
 
+test("a link card's name is the URL and opens the preview; only Open link leaves the app", () => {
+  const onOpen = vi.fn();
+  render(card(linkItem("https://example.com/drop"), true, { onOpen }));
+  fireEvent.click(screen.getByRole("button", { name: "https://example.com/drop" }));
+  expect(onOpen).toHaveBeenCalledWith("01JFAKEITEM0000000000000000");
+  const links = screen.getAllByRole("link");
+  expect(links.map((a) => a.textContent)).toEqual(["Open link"]);
+  expect(links[0]).toHaveAttribute("href", "https://example.com/drop");
+});
+
 test("a long name keeps its extension apart", () => {
   render(card(baseItem({
     kind: "file",

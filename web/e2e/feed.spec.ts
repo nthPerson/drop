@@ -238,7 +238,9 @@ test("a URL becomes a safe link card; markup is shown as text and never runs", a
 
   await composer(page).fill(url);
   await page.keyboard.press("Enter");
-  const link = card(page, url).getByRole("link", { name: url });
+  // The URL is the card's name, which opens the preview; the site opens only through "Open link".
+  await expect(card(page, url).getByRole("button", { name: url })).toBeVisible();
+  const link = card(page, url).getByRole("link", { name: "Open link" });
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute("href", url);
   await expect(link).toHaveAttribute("target", "_blank");

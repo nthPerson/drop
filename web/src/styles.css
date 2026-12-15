@@ -760,11 +760,6 @@ a.text-btn:hover,
   overflow-wrap: anywhere;
 }
 
-.card-link {
-  color: var(--primary);
-  font-weight: 500;
-}
-
 .file-size {
   color: var(--muted);
   font-size: 14px;
