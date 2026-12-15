@@ -3,7 +3,8 @@ import errno
 import os
 import stat
 import sys
-from pathlib import Path
+from collections.abc import Iterable
+from pathlib import Path, PurePath
 
 from drop.common.names import ZONE_STREAM
 from drop.common.paths import has_unsafe_chars
@@ -96,3 +97,19 @@ def mark_of_the_web(path: Path, host_url: str | None = None) -> None:
         zone += f"HostUrl={host_url}\r\n"
     with open(str(path) + ZONE_STREAM, "wb") as fh:
         fh.write(zone.encode("utf-8"))
+
+
+def with_real_paths(paths: Iterable[PurePath]) -> list[PurePath]:
+    """Each of `paths`, followed by where it really is when that differs (a link on the way, or
+    on Windows an 8.3 short name): a resolved target must still match a protected path reached
+    through a link. A path that cannot be resolved counts as given."""
+    out: list[PurePath] = []
+    for path in paths:
+        out.append(path)
+        try:
+            real = Path(os.path.realpath(path))
+        except (OSError, ValueError):
+            continue
+        if real != path:
+            out.append(real)
+    return out

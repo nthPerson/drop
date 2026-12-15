@@ -1,4 +1,6 @@
-from pathlib import PurePosixPath, PureWindowsPath
+import os
+import sys
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
@@ -17,8 +19,8 @@ def windows_paths(environ=None):
                               config_dir=PureWindowsPath(r"C:\Users\o\AppData\Roaming\Drop"))
 
 
-def linux_paths():
-    return deny.builtin_paths(platform="linux", home=LINUX_HOME, environ={},
+def linux_paths(environ=None):
+    return deny.builtin_paths(platform="linux", home=LINUX_HOME, environ=environ or {},
                               config_dir=PurePosixPath("/home/o/.config/drop"))
 
 
@@ -41,7 +43,7 @@ def refused(target, rels, denied=(), **kw):
 def test_tool_names_are_refused_only_at_the_top(tmp_path, rel, denied):
     if denied:
         e = refused(tmp_path, ["a.txt", rel])
-        assert (e.code, e.detail) == ("denied", rel)
+        assert (e.code, e.detail) == ("denied", "tool_name")
     else:
         deny.check(tmp_path, ["a.txt", rel], ())
 
@@ -50,7 +52,7 @@ def test_tool_names_are_refused_only_at_the_top(tmp_path, rel, denied):
 @pytest.mark.parametrize("sub", [".claude", "proj/.vscode", "repo/.git/hooks"])
 def test_a_tool_folder_as_destination_is_refused(tmp_path, sub, allow):
     e = refused(tmp_path.joinpath(*sub.split("/")), ["a.txt"], allow_tool_files=allow)
-    assert (e.code, e.detail) == ("denied", "a.txt")
+    assert (e.code, e.detail) == ("denied", "tool_folder")
 
 
 def test_allow_tool_files_lifts_the_top_level_half(tmp_path):
@@ -61,9 +63,9 @@ def test_allow_tool_files_never_lifts_protected_paths(tmp_path):
     home = tmp_path / "home"
     denied = [home / ".ssh"]
     e = refused(home, [".ssh/authorized_keys"], denied, allow_tool_files=True)
-    assert (e.code, e.detail) == ("denied", ".ssh/authorized_keys")
+    assert (e.code, e.detail) == ("denied", "protected")
     e = refused(home / ".ssh", ["authorized_keys"], denied, allow_tool_files=True)
-    assert (e.code, e.detail) == ("denied", "authorized_keys")
+    assert (e.code, e.detail) == ("denied", "protected")
 
 
 def test_a_protected_file_is_refused_and_its_neighbours_pass(tmp_path):
@@ -128,3 +130,135 @@ def test_absent_windows_variables_add_nothing():
 def test_windows_variables_are_found_whatever_their_case():
     upper = {k.upper(): v for k, v in WIN_ENV.items()}
     assert windows_paths(environ=upper) == windows_paths()
+
+
+# --- fix round 1 ----------------------------------------------------------------------------
+
+
+def test_more_shell_start_up_files_are_protected_on_linux():
+    for name in (".bash_aliases", ".zlogout"):
+        assert covered(LINUX_HOME / name, linux_paths()), name
+
+
+@pytest.mark.parametrize("name", [".bashrc", ".bash_profile", ".bash_login", ".bash_logout",
+                                  ".bash_aliases", ".profile", ".zshrc", ".zshenv",
+                                  ".zprofile", ".zlogin", ".zlogout"])
+def test_bash_and_zsh_start_up_files_are_protected_on_windows(name):
+    assert covered(WIN_HOME / name, windows_paths()), name
+
+
+@pytest.mark.parametrize("rel", [".anything", ".unlisted/x", ".Profile.d/y"])
+def test_a_dot_name_straight_into_home_is_refused(tmp_path, rel):
+    e = refused(tmp_path, ["a.txt", rel], homes=[tmp_path], allow_tool_files=True)
+    assert (e.code, e.detail) == ("denied", "home_dotfile")
+
+
+def test_dot_names_below_home_or_inside_an_item_pass(tmp_path):
+    deny.check(tmp_path, ["notes/.hidden", "a.txt"], (), homes=[tmp_path])
+    deny.check(tmp_path / "Downloads", [".hidden"], (), homes=[tmp_path])
+
+
+@pytest.mark.parametrize("rels,existing", [
+    (["HEAD", "objects/ab/cd", "refs/heads/main"], ()),
+    (["head", "OBJECTS/ab/cd", "Refs/heads/main"], ()),
+    (["refs/heads/main"], ("HEAD", "objects")),
+    (["HEAD"], ("objects", "refs")),
+])
+def test_a_bare_repository_layout_is_refused(tmp_path, rels, existing):
+    e = refused(tmp_path, rels, existing=existing)
+    assert (e.code, e.detail) == ("denied", "git_layout")
+    deny.check(tmp_path, rels, (), existing=existing, allow_tool_files=True)
+
+
+@pytest.mark.parametrize("rels,existing", [
+    (["HEAD", "objects/x"], ()),                     # two of the three
+    (["notes.txt"], ("HEAD", "objects", "refs")),    # the item adds none of them
+    (["repo/HEAD", "repo/objects/x", "repo/refs/y"], ()),  # inside a folder item
+])
+def test_part_of_a_repository_layout_passes(tmp_path, rels, existing):
+    deny.check(tmp_path, rels, (), existing=existing)
+
+
+def test_protected_paths_match_as_tool_names_do(tmp_path):
+    # NTFS takes the dotless i for an i; and the denied path may come in NFD.
+    assert refused(tmp_path, ["b\u0131n/x"], [tmp_path / "bin"]).detail == "protected"
+    assert refused(tmp_path, ["caf\u00e9/x"], [tmp_path / "cafe\u0301"]).detail == "protected"
+
+
+def test_xdg_and_zdotdir_folders_are_protected_too():
+    env = {"XDG_CONFIG_HOME": "/x/cfg", "XDG_DATA_HOME": "/x/data", "ZDOTDIR": "/x/zsh"}
+    paths = linux_paths(env)
+    for path in ("/x/cfg/autostart/a.desktop", "/x/cfg/systemd/user/s.service",
+                 "/x/cfg/drop/token", "/x/cfg/git/config", "/x/cfg/fish/config.fish",
+                 "/x/cfg/environment.d/e.conf", "/x/cfg/powershell/p.ps1",
+                 "/x/data/systemd/user/s.service", "/x/data/applications/a.desktop",
+                 "/x/zsh/.zshrc", "/x/zsh/.zshenv", "/x/zsh/.zprofile", "/x/zsh/.zlogin",
+                 "/x/zsh/.zlogout",
+                 "/home/o/.config/autostart/a.desktop", "/home/o/.zshrc"):
+        assert covered(PurePosixPath(path), paths), path
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX variables, made absolute natively")
+def test_relative_xdg_values_are_made_absolute():
+    paths = deny.builtin_paths(platform="linux", home=Path("/home/o"),
+                               environ={"XDG_CONFIG_HOME": "cfg"},
+                               config_dir=Path("/home/o/.config/drop"))
+    assert covered(Path(os.path.abspath("cfg")) / "autostart", paths)
+
+
+def test_a_relative_home_or_config_folder_is_made_absolute():
+    paths = deny.builtin_paths(platform=sys.platform, home=Path("rel-home"), environ={},
+                               config_dir=Path("rel-cfg"))
+    assert Path(os.path.abspath("rel-cfg")) in paths
+    assert Path(os.path.abspath("rel-home")) / ".ssh" in paths
+    assert all(p.is_absolute() for p in paths)
+
+
+WT = PurePosixPath("/r/.claude/worktrees/wt")
+
+
+@pytest.mark.parametrize("base,root", [
+    ("/r/.claude/worktrees/wt", WT),
+    ("/r/.claude/worktrees/wt/src/deep", WT),
+    ("/r/.Claude/WORKTREES/wt", PurePosixPath("/r/.Claude/WORKTREES/wt")),
+    ("/r/.claude/worktrees/a/.claude/worktrees/b", PurePosixPath("/r/.claude/worktrees/a/.claude/worktrees/b")),
+    ("/r/.claude/worktrees", None),
+    ("/r/.claude", None),
+    ("/r/.claude/commands/x", None),
+])
+def test_worktree_root_is_the_last_claude_worktrees_name_run(base, root):
+    assert deny.worktree_root(PurePosixPath(base)) == root
+
+
+def test_a_worktree_is_a_destination_like_any_checkout(tmp_path):
+    wt = tmp_path / ".claude" / "worktrees" / "wt"
+    deny.check(wt, ["a.txt", "proj/CLAUDE.md"], (), worktree=wt)
+    deny.check(wt / "src", ["a.txt"], (), worktree=wt)
+
+
+@pytest.mark.parametrize("below", [".claude/commands", ".vscode", ".git", ".claude/worktrees/x",
+                                   "src/.claude"])
+def test_tool_folders_inside_a_worktree_are_refused(tmp_path, below):
+    wt = tmp_path / ".claude" / "worktrees" / "wt"
+    target = wt.joinpath(*below.split("/"))
+    e = refused(target, ["a.txt"], worktree=wt, allow_tool_files=True)
+    assert e.detail == "tool_folder"
+
+
+def test_the_top_level_half_still_applies_in_a_worktree(tmp_path):
+    wt = tmp_path / ".claude" / "worktrees" / "wt"
+    assert refused(wt, ["CLAUDE.md"], worktree=wt).detail == "tool_name"
+
+
+@pytest.mark.parametrize("target", [".claude", ".claude/worktrees", ".claude/commands",
+                                    ".claude/skills/s", ".claude/worktrees/wt"])
+def test_claude_folders_without_the_exemption_are_refused(tmp_path, target):
+    assert refused(tmp_path.joinpath(*target.split("/")), ["a.txt"]).detail == "tool_folder"
+
+
+def test_a_tool_folder_in_the_real_target_is_refused(tmp_path):
+    e = refused(tmp_path / "STARTU~1", ["a.txt"], real_target=tmp_path / ".vscode")
+    assert e.detail == "tool_folder"
+    e = refused(tmp_path / "STARTU~1", ["a.txt"], [tmp_path / "Startup"],
+                real_target=tmp_path / "Startup")
+    assert e.detail == "protected"

@@ -7,6 +7,7 @@ cannot set (before its EARLIEST_MTIME) is not refused: the file is written witho
 """
 
 import argparse
+import os
 import re
 import sys
 from collections.abc import Callable
@@ -51,11 +52,28 @@ _REFUSED = {
     "no_mark_of_the_web": ("This folder cannot hold Windows' mark of a downloaded file",
                            ("Get the item into a folder on an NTFS drive (your Downloads folder, "
                             "say), then copy it where you want it.")),
-    "denied": (("Drop does not write this here: an item named like a file tools load on their own "
-                "(CLAUDE.md, .claude, .mcp.json, .vscode, .envrc, .git) would land straight in "
-                "this folder, or the folder itself is one tools load or is protected"),
-               ("Get it into an empty folder and look at it first. Only you can decide to allow "
-                "it: drop get <id> --out DIR --allow-tool-files.")),
+}
+
+_OTHER_FOLDER = "Choose another folder for --out."
+# `denied` refusal reason (the refusal's detail) -> (message, hint)
+_DENIED = {
+    "tool_name": (("This item's own name is one tools load or run on their own when they open a "
+                   "folder (CLAUDE.md, .claude, .mcp.json, .vscode, .envrc, .git), so Drop does "
+                   "not put it straight into this folder"),
+                  ("If it is your own project's file, write it anyway: "
+                   "drop get <id> --out DIR --allow-tool-files.")),
+    "tool_folder": (("This folder is, or is inside, one that tools load on their own (.claude, "
+                     ".vscode, .git and the like), and Drop never writes there"), _OTHER_FOLDER),
+    "protected": (("This would write into a protected place (~/.ssh, startup folders, shell "
+                   "start-up files, Drop's own settings and the like), and Drop never does"),
+                  _OTHER_FOLDER),
+    "home_dotfile": (("A name starting with a dot would land straight in your home folder, where "
+                      "shells and tools read such files on their own"),
+                     "Choose another folder for --out, such as your Downloads folder."),
+    "git_layout": (("This item would give this folder HEAD, objects and refs, which git takes "
+                    "for a repository and would use on its own"),
+                   ("Choose another folder for --out; if it is your own repository, write it "
+                    "anyway: drop get <id> --out DIR --allow-tool-files.")),
 }
 
 
@@ -66,9 +84,11 @@ def register(subparsers: Any) -> None:
                    help="an existing folder (default: the current directory)")
     p.add_argument("--allow-tool-files", action="store_true",
                    help=("write an item named like a file tools load on their own (CLAUDE.md, "
-                         ".claude, .mcp.json, .vscode, .envrc, .git) straight into --out, for "
-                         "moving your own project; it never allows writing into such a folder or "
-                         "a protected one (~/.ssh, startup folders, shell profiles)"))
+                         ".claude, .mcp.json, .vscode, .envrc, .git) straight into --out, or one "
+                         "that gives --out a git repository's HEAD, objects and refs, for moving "
+                         "your own project; it never allows writing into such a folder or a "
+                         "protected one (~/.ssh, startup folders, shell start-up files), nor a "
+                         "dot name straight into your home folder"))
     p.set_defaults(func=get)
 
     p = subparsers.add_parser("pin", help="keep an item until it is unpinned")
@@ -146,7 +166,10 @@ def _refusal(refused: WriteRefused, out: Path) -> CliError:
                         f"{refused.detail} was not written: it and its numbered names up to "
                         f"({MAX_CLASH_NUMBER}) already exist in {out}.", exit_code=EXIT_REFUSED,
                         hint="Move the earlier copies away, or use another folder for --out.")
-    text, hint = _REFUSED.get(refused.code, ("Drop refused to write this item", None))
+    if refused.code == "denied":
+        text, hint = _DENIED.get(refused.detail, ("Drop does not write this here", _OTHER_FOLDER))
+    else:
+        text, hint = _REFUSED.get(refused.code, ("Drop refused to write this item", None))
     detail = f" ({refused.detail})" if refused.detail else ""
     if refused.placed or refused.partial:
         outcome = "only part of the item was written"
@@ -164,11 +187,15 @@ def _partial_path(refused: WriteRefused, out: Path) -> str | None:
     return str(out.resolve() / refused.partial) if refused.partial else None
 
 
-def _denied_paths(ctx: Context) -> tuple[PurePath, ...]:
+def _home(ctx: Context) -> Path:
+    """The home folder, absolute: a relative HOME must not lose its protection."""
     home_var = ctx.environ.get("USERPROFILE" if sys.platform == "win32" else "HOME")
-    home = Path(home_var) if home_var else Path.home()
-    return deny.builtin_paths(platform=sys.platform, home=home, environ=ctx.environ,
-                              config_dir=ctx.config_dir())
+    return Path(os.path.abspath(home_var if home_var else Path.home()))
+
+
+def _denied_paths(ctx: Context) -> tuple[PurePath, ...]:
+    return deny.builtin_paths(platform=sys.platform, home=_home(ctx), environ=ctx.environ,
+                              config_dir=Path(os.path.abspath(ctx.config_dir())))
 
 
 def get(args: argparse.Namespace, ctx: Context) -> Result:
@@ -200,7 +227,7 @@ def get(args: argparse.Namespace, ctx: Context) -> Result:
         raise bad_response()
     try:
         result = write_item(out, files, dirs, fetch, host_url=api.base_url,
-                            denied_paths=_denied_paths(ctx),
+                            denied_paths=_denied_paths(ctx), home=_home(ctx),
                             allow_tool_files=args.allow_tool_files)
     except WriteRefused as refused:
         error = _refusal(refused, out)

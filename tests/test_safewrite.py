@@ -712,7 +712,7 @@ def test_a_denied_path_is_refused_before_anything_is_created(root):
     with pytest.raises(WriteRefused) as e:
         write(root, {"authorized_keys": b"k"}, sub=".ssh", denied_paths=[root / ".ssh"],
               allow_tool_files=True)
-    assert (e.value.code, e.value.detail) == ("denied", "authorized_keys") and after(root) == []
+    assert (e.value.code, e.value.detail) == ("denied", "protected") and after(root) == []
 
 
 def test_a_tool_folder_sub_is_refused(root):
@@ -734,3 +734,120 @@ def test_a_denied_path_reached_through_a_link_is_refused(tmp_path):
     with pytest.raises(WriteRefused) as e:
         write(home, {".ssh/authorized_keys": b"k"}, denied_paths=[home / ".ssh"])
     assert e.value.code == "denied" and after(real) == [".ssh"]
+
+
+# --- deny list, fix round 1 -----------------------------------------------------------------
+
+
+def refused_write(root, content, **kw):
+    with pytest.raises(WriteRefused) as e:
+        write(root, content, **kw)
+    assert e.value.code == "denied"
+    return e.value.detail
+
+
+@pytest.fixture
+def worktree(tmp_path):
+    wt = tmp_path / "repo" / ".claude" / "worktrees" / "wt"
+    wt.mkdir(parents=True)
+    (wt / ".git").write_text("gitdir: ../../../.git/worktrees/wt\n", encoding="utf-8")
+    return wt
+
+
+def test_a_worktree_with_a_git_entry_is_accepted(worktree):
+    write(worktree, {"a.txt": b"a", "proj/CLAUDE.md": b"x"})
+    (worktree / "src").mkdir()
+    write(worktree / "src", {"b.txt": b"b"})
+    assert (worktree / "a.txt").read_bytes() == b"a" and (worktree / "src" / "b.txt").exists()
+
+
+def test_the_same_layout_without_git_is_refused(worktree):
+    (worktree / ".git").unlink()
+    assert refused_write(worktree, {"a.txt": b"a"}) == "tool_folder"
+    assert after(worktree) == []
+
+
+@pytest.mark.parametrize("below", [".claude/commands", ".vscode", ".git-dir"])
+def test_tool_folders_inside_a_worktree_are_refused(worktree, below):
+    if below == ".git-dir":  # a worktree whose .git is a folder, as a main checkout's is
+        (worktree / ".git").unlink(); (worktree / ".git").mkdir()
+        below = ".git"
+    target = worktree.joinpath(*below.split("/")); target.mkdir(parents=True, exist_ok=True)
+    assert refused_write(target, {"a.txt": b"a"}, allow_tool_files=True) == "tool_folder"
+    assert list(target.iterdir()) == []
+
+
+@pytest.mark.parametrize("out", [".claude", ".claude/worktrees", ".claude/skills/s"])
+def test_claude_folders_of_a_checkout_are_refused(worktree, out):
+    target = worktree.parents[2].joinpath(*out.split("/")); target.mkdir(parents=True, exist_ok=True)
+    assert refused_write(target, {"a.txt": b"a"}, allow_tool_files=True) == "tool_folder"
+
+
+def test_a_worktree_like_sub_is_refused(worktree):
+    assert refused_write(worktree, {"a.txt": b"a"}, sub=".claude/worktrees/x") == "tool_folder"
+    assert refused_write(worktree.parents[2], {"a.txt": b"a"},
+                         sub=".claude/worktrees/wt") == "tool_folder"
+    assert not (worktree / ".claude").exists()
+
+
+def test_a_top_level_tool_name_is_still_refused_in_a_worktree(worktree):
+    assert refused_write(worktree, {"CLAUDE.md": b"x"}) == "tool_name"
+
+
+def test_a_worktree_under_a_protected_folder_is_refused(tmp_path):
+    wt = tmp_path / "home" / ".claude" / "worktrees" / "wt"; wt.mkdir(parents=True)
+    (wt / ".git").write_text("gitdir: x\n", encoding="utf-8")
+    assert refused_write(wt, {"a.txt": b"a"}, denied_paths=[tmp_path / "home" / ".claude"]) \
+        == "protected"
+
+
+def test_a_dot_name_straight_into_home_is_refused(root):
+    assert refused_write(root, {".unlisted": b"x"}, home=root, allow_tool_files=True) \
+        == "home_dotfile"
+    write(root, {"notes/.hidden": b"x"}, home=root)
+    assert (root / "notes" / ".hidden").exists()
+
+
+def test_a_home_reached_through_a_link_is_still_home(tmp_path):
+    real = tmp_path / "real"; real.mkdir()
+    home = tmp_path / "home"
+    symlink(real, home, target_is_directory=True)
+    assert refused_write(real, {".unlisted": b"x"}, home=home) == "home_dotfile"
+
+
+def test_a_repository_layout_completed_across_items_is_refused(root):
+    (root / "HEAD").write_bytes(b"ref: refs/heads/main\n"); (root / "objects").mkdir()
+    assert refused_write(root, {"refs/heads/main": b"0" * 40}) == "git_layout"
+    assert sorted(os.listdir(root)) == ["HEAD", "objects"]
+    write(root, {"refs/heads/main": b"0" * 40}, allow_tool_files=True)
+    assert (root / "refs" / "heads" / "main").exists()
+
+
+def test_a_short_name_alias_of_a_protected_folder_is_refused(root, monkeypatch):
+    # Windows 8.3 names (STARTU~1 for Startup) cannot be made on the CI runners: an existing
+    # folder whose real path the patched realpath reports as the protected one stands in.
+    (root / "Startup").mkdir(); (root / "STARTU~1").mkdir()
+    real_realpath = os.path.realpath
+
+    def realpath(path, *args, **kwargs):
+        if os.fspath(path).endswith("STARTU~1"):
+            return str(root / "Startup")
+        return real_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+    assert refused_write(root, {"a.txt": b"a"}, sub="STARTU~1",
+                         denied_paths=[root / "Startup"]) == "protected"
+    assert refused_write(root, {"a.txt": b"a"}, sub="STARTU~1/more",
+                         denied_paths=[root / "Startup"]) == "protected"
+    monkeypatch.undo()
+    assert after(root) == ["STARTU~1", "Startup"]
+
+
+def test_with_real_paths_adds_where_a_link_leads(tmp_path):
+    from drop.common.fsops import with_real_paths
+
+    real = tmp_path / "real"; real.mkdir()
+    link = tmp_path / "link"
+    symlink(real, link, target_is_directory=True)
+    assert with_real_paths([link / ".ssh"]) == [link / ".ssh", real.resolve() / ".ssh"]
+    assert with_real_paths([real]) == [real]

@@ -384,3 +384,77 @@ def test_get_into_home_never_writes_into_ssh(enrolled_cli, mclient, upload_bytes
     r = enrolled_cli("get", "latest", "--out", str(home), *flag, "--json")
     assert (r.code, r.out["error"]["code"]) == (5, "denied")
     assert list(home.iterdir()) == []
+
+
+# --- deny list, fix round 1: one accurate hint per reason -----------------------------------
+
+
+def _home(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    home = tmp_path / "home"; home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    return home
+
+
+def test_a_top_level_tool_name_offers_the_flag(enrolled_cli, mclient, upload_bytes, tmp_path):
+    _post_dir(mclient, upload_bytes, ["CLAUDE.md"], kind="file")
+    r = enrolled_cli("get", "latest", "--out", str(tmp_path), "--json")
+    error = r.out["error"]
+    assert (r.code, error["code"]) == (5, "denied") and "(tool_name)" in error["message"]
+    assert "--allow-tool-files" in error["hint"] and "empty folder" not in error["hint"]
+
+
+def test_a_protected_folder_does_not_offer_the_flag(enrolled_cli, mclient, upload_bytes, tmp_path,
+                                                    monkeypatch):
+    home = _home(monkeypatch, tmp_path)
+    (home / ".ssh").mkdir()
+    _post_dir(mclient, upload_bytes, ["authorized_keys"], kind="file")
+    r = enrolled_cli("get", "latest", "--out", str(home / ".ssh"), "--json")
+    error = r.out["error"]
+    assert (r.code, error["code"]) == (5, "denied") and "(protected)" in error["message"]
+    assert "--allow-tool-files" not in error["hint"] and "another folder" in error["hint"]
+
+
+def test_a_tool_folder_does_not_offer_the_flag(enrolled_cli, mclient, upload_bytes, tmp_path):
+    out = tmp_path / ".vscode"; out.mkdir()
+    _post_dir(mclient, upload_bytes, ["tasks.json"], kind="file")
+    r = enrolled_cli("get", "latest", "--out", str(out), "--allow-tool-files", "--json")
+    error = r.out["error"]
+    assert (r.code, error["code"]) == (5, "denied") and "(tool_folder)" in error["message"]
+    assert "--allow-tool-files" not in error["hint"] and "another folder" in error["hint"]
+
+
+def test_a_dot_name_into_home_says_why(enrolled_cli, mclient, upload_bytes, tmp_path, monkeypatch):
+    home = _home(monkeypatch, tmp_path)
+    _post_dir(mclient, upload_bytes, [".unlisted"], kind="file")
+    r = enrolled_cli("get", "latest", "--out", str(home), "--allow-tool-files", "--json")
+    error = r.out["error"]
+    assert (r.code, error["code"]) == (5, "denied") and "(home_dotfile)" in error["message"]
+    assert "home folder" in error["message"] and "--allow-tool-files" not in error["hint"]
+    assert list(home.iterdir()) == []
+
+
+def test_a_repository_layout_says_why(enrolled_cli, mclient, upload_bytes, tmp_path):
+    out = tmp_path / "out"; out.mkdir()
+    (out / "HEAD").write_bytes(b"ref: refs/heads/main\n"); (out / "objects").mkdir()
+    _post_dir(mclient, upload_bytes, ["refs/heads/main"])
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    error = r.out["error"]
+    assert (r.code, error["code"]) == (5, "denied") and "(git_layout)" in error["message"]
+    assert "git" in error["message"] and "--allow-tool-files" in error["hint"]
+    assert enrolled_cli("get", "latest", "--out", str(out), "--allow-tool-files").code == 0
+
+
+def test_relative_config_and_home_folders_keep_their_protection(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from drop.cli import cmd_get, config
+
+    monkeypatch.chdir(tmp_path)
+    environ = {"DROP_CONFIG_DIR": "cfg", "HOME": "h", "USERPROFILE": "h"}
+    ctx = SimpleNamespace(environ=environ, config_dir=lambda: config.config_dir(environ))
+    paths = cmd_get._denied_paths(ctx)
+    assert (tmp_path / "cfg").resolve() in [p for p in paths]
+    assert (tmp_path / "h" / ".ssh").resolve() in [p for p in paths]
+    assert cmd_get._home(ctx) == (tmp_path / "h").resolve()

@@ -18,7 +18,13 @@ from pathlib import Path, PurePath
 from typing import Any
 
 from drop.common import deny
-from drop.common.fsops import PartialMove, is_link_like, mark_of_the_web, no_replace_rename
+from drop.common.fsops import (
+    PartialMove,
+    is_link_like,
+    mark_of_the_web,
+    no_replace_rename,
+    with_real_paths,
+)
 from drop.common.ids import is_id, new_id, ulid_ms
 from drop.common.names import (
     WINDOWS_MAX_DIR,
@@ -100,8 +106,8 @@ VetHead = Callable[[str, bytes], None]
 def write_item(root: Path, files: list[ManifestFile], empty_dirs: list[str], fetch: Fetch, *,
                sub: str = "", host_url: str | None = None, restore_exec: bool = False,
                vet: Vet | None = None, vet_head: VetHead | None = None,
-               denied_paths: Sequence[PurePath] = (), allow_tool_files: bool = False
-               ) -> WriteResult:
+               denied_paths: Sequence[PurePath] = (), allow_tool_files: bool = False,
+               home: PurePath | None = None) -> WriteResult:
     """Write one item below `root`/`sub`, or raise `WriteRefused`.
 
     `fetch(file, sink)` passes the file's bytes to `sink`, in order, in as many calls as it likes.
@@ -109,8 +115,9 @@ def write_item(root: Path, files: list[ManifestFile], empty_dirs: list[str], fet
     anything is created. A failure while fetching or checking places nothing and removes the
     staging folder and the `sub` folders this call made. Only a failure while moving the
     top-level names into place leaves the earlier names placed, and says so in the refusal's
-    `placed`. The deny list (`deny.check`) always applies, with `denied_paths` added to it and
-    `allow_tool_files` passed on. The executable bit is set only with `restore_exec` on a
+    `placed`. The deny list (`deny.check`) always applies, with `denied_paths` added to it,
+    `allow_tool_files` passed on and `home` the folder no dot name goes straight into; each of
+    them is matched where it really is as well as as given. The executable bit is set only with `restore_exec` on a
     `mode_exec` file (POSIX).
     `placed` in the result holds absolute resolved paths.
     """
@@ -139,7 +146,8 @@ def write_item(root: Path, files: list[ManifestFile], empty_dirs: list[str], fet
         if problem is not None:
             raise WriteRefused("path_too_long", problem)
     target = base.joinpath(*segments)
-    deny.check(target, planned, _with_real_paths(denied_paths), allow_tool_files=allow_tool_files)
+    _check_deny(base, segments, planned, denied_paths, allow_tool_files=allow_tool_files,
+                home=home)
     if vet is not None:
         vet(target, list(planned))  # a copy: nothing a vet does to it changes what is placed
 
@@ -173,17 +181,33 @@ def write_item(root: Path, files: list[ManifestFile], empty_dirs: list[str], fet
     return result
 
 
-def _with_real_paths(denied_paths: Sequence[PurePath]) -> list[PurePath]:
-    """Each denied path, and also where it really is when a link leads there: the target is a
-    resolved path, so `~/.ssh` must match it even when the home folder is reached through a link."""
-    out: list[PurePath] = []
-    for path in denied_paths:
-        out.append(path)
-        try:
-            out.append(Path(os.path.realpath(path)))
-        except (OSError, ValueError):
-            pass  # cannot be resolved: the path as given still counts
-    return out
+def _check_deny(base: Path, segments: list[str], planned: list[str],
+                denied_paths: Sequence[PurePath], *, allow_tool_files: bool,
+                home: PurePath | None) -> None:
+    """`deny.check`, given what only the disk can tell: where the target really is, whether its
+    worktree is one, and the names already in it."""
+    target = base.joinpath(*segments)
+    worktree = deny.worktree_root(base)  # never from `sub`: only an existing base folder
+    if worktree is not None and not os.path.lexists(Path(worktree) / ".git"):
+        worktree = None
+    try:
+        existing = os.listdir(target)
+    except OSError:  # not there yet, or not a folder: nothing in it to count
+        existing = []
+    deny.check(target, planned, with_real_paths(denied_paths), allow_tool_files=allow_tool_files,
+               real_target=_real_target(base, segments), worktree=worktree,
+               homes=with_real_paths([home]) if home is not None else (), existing=existing)
+
+
+def _real_target(base: Path, segments: list[str]) -> Path:
+    """`base`/`segments` with the part that exists resolved (an 8.3 short name such as
+    `STARTU~1` becomes the folder it names) and the rest appended as given."""
+    cur, depth = base, 0
+    for segment in segments:
+        if not os.path.lexists(cur / segment):
+            break
+        cur, depth = cur / segment, depth + 1
+    return Path(os.path.realpath(cur)).joinpath(*segments[depth:])
 
 
 def sub_segments(sub: str) -> list[str]:

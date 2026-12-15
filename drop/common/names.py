@@ -45,7 +45,7 @@ def utf16_units(s: str) -> int:
     return sum(2 if ord(c) > 0xFFFF else 1 for c in s)
 
 
-def _keys(segment: str) -> tuple[str, str]:
+def name_keys(segment: str) -> tuple[str, str]:
     """Two names in one directory collide when either key matches: the NFC casefold one, or the
     per-character simple uppercase one NTFS compares through its upcase table (which makes `ı`
     and `I` one name although casefold tells them apart). Over-numbering where only one rule
@@ -60,7 +60,7 @@ def plan_paths(paths: list[str], *, dir_count: int = 0) -> tuple[list[str], list
 
     The last `dir_count` paths are empty directories, so their last segment is numbered as a
     directory. Every segment goes through `safe_segment`; two names in one directory that differ
-    only in case (see `_keys`) or that sanitise to the same name are told apart by numbering
+    only in case (see `name_keys`) or that sanitise to the same name are told apart by numbering
     the later one, in manifest order. A renamed directory is renamed for everything beneath it.
     Raises `PathError` for a path that `validate_manifest` refuses.
     """
@@ -83,7 +83,7 @@ def plan_paths(paths: list[str], *, dir_count: int = 0) -> tuple[list[str], list
             folded, upper = taken.setdefault(parent, (set(), set()))
             base = safe_segment(segment)
             name, n = base, 0
-            while (keys := _keys(name))[0] in folded or keys[1] in upper:
+            while (keys := name_keys(name))[0] in folded or keys[1] in upper:
                 n += 1
                 name = numbered(base, n, is_dir=is_dir)
             folded.add(keys[0])
