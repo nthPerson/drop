@@ -80,6 +80,13 @@ MAX_METHOD_CHARS = 128
 MAX_ID_CHARS = 128
 MAX_TOOL_NAME_CHARS = 64
 MAX_REQUESTED_CHARS = 64
+# How deep a message may nest: arrays and objects inside one another, the message itself level 1.
+# The deepest legitimate request is shallow: a tools/call is message, params, arguments (3), with
+# scalar arguments; its `_meta` and an initialize's client capabilities reach 5 to 7 levels. 32 is
+# generous for those, and is checked before parsing, so the answer to a deeper body does not
+# depend on the interpreter's recursion limit (3.12 raises RecursionError near 1,000 levels;
+# newer interpreters parse 50,000 levels and would hand them on to tool code).
+MAX_JSON_DEPTH = 32
 
 _META_VERSION = "io.modelcontextprotocol/protocolVersion"
 _META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
@@ -87,6 +94,13 @@ _META_CLIENT = "io.modelcontextprotocol/clientInfo"
 _META_SERVER = "io.modelcontextprotocol/serverInfo"
 
 _MODERN_METHODS = frozenset({"server/discover", "tools/list", "tools/call"})
+# One token of the depth scan: a JSON string (escapes skipped two characters at a time; an
+# unterminated one runs to the end) or a bracket. Every alternative moves forward without
+# backtracking, so `finditer` is one linear pass. It works on the raw bytes: no byte of a
+# multi-byte UTF-8 character is a quote, a backslash or a bracket.
+_DEPTH_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"?|[\[\]{}]', re.DOTALL)
+_OPENERS = frozenset(b"[{")
+_QUOTE = ord('"')
 _ENCODED = re.compile(r"=\?base64\?(.*)\?=", re.DOTALL)
 _INTERNAL_MESSAGE = "Something went wrong on the server."
 _TOOL_INTERNAL = json.dumps({"error": {"code": "internal", "message": _INTERNAL_MESSAGE}})
@@ -198,8 +212,26 @@ def _finite_float(text: str) -> float:
     return value
 
 
+def _nests_too_deep(raw: bytes) -> bool:
+    """True when arrays and objects outside strings nest deeper than `MAX_JSON_DEPTH`. One pass
+    over the bytes, no recursion, stopping at the first bracket over the limit; brackets inside
+    strings, escaped quotes included, do not count. Malformed input is left to the parser."""
+    depth = 0
+    for token in _DEPTH_TOKEN.finditer(raw):
+        first = raw[token.start()]
+        if first in _OPENERS:
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                return True
+        elif first != _QUOTE:
+            depth = max(depth - 1, 0)
+    return False
+
+
 def _parse(raw: bytes) -> Any:
     if not isinstance(raw, bytes | bytearray):
+        raise _Refusal(PARSE_ERROR, "The body is not valid JSON.")
+    if _nests_too_deep(bytes(raw)):
         raise _Refusal(PARSE_ERROR, "The body is not valid JSON.")
     try:
         return json.loads(
@@ -210,7 +242,8 @@ def _parse(raw: bytes) -> Any:
         )
     except _DuplicateKey:
         raise _Refusal(INVALID_REQUEST, "A JSON object names a key twice.") from None
-    except (ValueError, RecursionError):  # not UTF-8, not JSON, too deep, or not finite
+    except (ValueError, RecursionError):  # not UTF-8, not JSON, not finite; or too deep
+        # for this interpreter, the second line behind _nests_too_deep
         raise _Refusal(PARSE_ERROR, "The body is not valid JSON.") from None
 
 

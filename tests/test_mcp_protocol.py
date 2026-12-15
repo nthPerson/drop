@@ -443,6 +443,104 @@ def test_framing_refusals(version):
     assert_error(p.handle(json.dumps(ok).encode(), two, Stub()), 400, p.INVALID_REQUEST, None)
 
 
+def _ping_with(value: bytes) -> bytes:
+    """A valid ping whose params hold `value` under "x": the message is depth 1, params 2."""
+    return b'{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":' + value + b"}}"
+
+
+def _depth(raw: bytes) -> int:
+    """How deep the parsed value nests (the test's own measure, on a body without strings that
+    hold brackets)."""
+    def depth(v) -> int:
+        if isinstance(v, dict):
+            return 1 + max(map(depth, v.values()), default=0)
+        if isinstance(v, list):
+            return 1 + max(map(depth, v), default=0)
+        return 0
+    return depth(json.loads(raw))
+
+
+@pytest.mark.parametrize("version", [None, "2025-11-25", MODERN])
+def test_nesting_deeper_than_the_limit_is_a_parse_error(version):
+    # One level over the limit, which every interpreter parses happily: refused by the check,
+    # not by the interpreter's recursion limit.
+    headers = {} if version is None else modern_headers("ping", version=version)
+    meta = {} if version != MODERN else {"_meta": META}
+
+    def send(raw: bytes) -> p.Reply:
+        return p.handle(raw, headers, Stub())
+
+    def ok(value: bytes) -> bytes:  # a valid ping, of this era, holding `value` under "x"
+        params = json.dumps(meta)[1:-1].encode()
+        return (b'{"jsonrpc":"2.0","id":1,"method":"ping","params":{' + params
+                + (b"," if params else b"") + b'"x":' + value + b"}}")
+
+    limit = p.MAX_JSON_DEPTH
+    assert limit == 32
+    inner = limit - 2  # the message and its params are two levels already
+    shapes = {
+        "arrays": lambda n: b"[" * n + b"]" * n,
+        "objects": lambda n: b'{"a":' * n + b"1" + b"}" * n if n else b"1",
+        "mixed": lambda n: b"".join(b'{"a":' if i % 2 else b"[" for i in range(n)) + b"1"
+        + b"".join(b"}" if i % 2 else b"]" for i in reversed(range(n))),  # one level each
+    }
+    for name, shape in shapes.items():
+        at_limit, over = ok(shape(inner)), ok(shape(inner + 1))
+        assert _depth(at_limit) == limit and _depth(over) == limit + 1, name
+        json.loads(over)  # the interpreter itself takes it
+        reply = send(at_limit)
+        if version == MODERN:  # ping is not a 2026-07-28 method; it got past the parser
+            assert_error(reply, 404, p.METHOD_NOT_FOUND)
+        else:
+            assert (reply.status, reply.body["result"]) == (200, {}), (name, reply)
+        assert_error(send(over), 400, p.PARSE_ERROR, None)
+    # A bare value nested one level over the limit, of each kind.
+    for raw in (b"[" * (limit + 1) + b"]" * (limit + 1),
+                b'{"a":' * (limit + 1) + b"1" + b"}" * (limit + 1)):
+        assert_error(send(raw), 400, p.PARSE_ERROR, None)
+    # The interpreter-sized cases still answer the same.
+    for raw in (b"[" * 50_000, b'{"a":' * 50_000,
+                _ping_with(b"[" * 50_000 + b"]" * 50_000)):
+        assert_error(send(raw), 400, p.PARSE_ERROR, None)
+
+
+def test_brackets_inside_strings_do_not_count():
+    deep = b"[" * 100 + b"{" * 100
+    for value in (
+        b'"' + deep + b'"',  # brackets inside a string
+        b'"\\\\\\"' + deep + b'"',  # an escaped backslash, then an escaped quote: still inside
+        b'["\\\\", "' + deep + b'"]',  # a string ending in an escaped backslash
+        b'"' + b"\\u005b" * 50 + b'"',  # escaped brackets
+        '"é€\U0001f600 \\"[[[["'.encode(),  # multi-byte UTF-8 around it
+    ):
+        reply = legacy(_ping_with(value))
+        assert (reply.status, reply.body["result"]) == (200, {}), (value[:40], reply)
+    # A body that is one string full of brackets is not refused for its depth: it is valid JSON,
+    # refused for not being an object.
+    assert_error(legacy(b'"' + b"[" * 1000 + b'"'), 400, p.INVALID_REQUEST, None)
+    # An unterminated string full of brackets is not valid JSON at all.
+    assert_error(legacy(b'"' + b"[" * 1000), 400, p.PARSE_ERROR, None)
+    # A quote that closes a string, then real nesting over the limit, is refused.
+    over = p.MAX_JSON_DEPTH - 1
+    assert_error(legacy(_ping_with(b'["\\\\",' + b"[" * over + b"]" * over + b"]")),
+                 400, p.PARSE_ERROR, None)
+
+
+def test_the_limit_admits_the_deepest_legitimate_request():
+    # The deepest shapes a client sends: a tools/call with _meta and its arguments (C4's
+    # arguments are scalars), and initialize with nested client capabilities.
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "echo", "arguments": {"text": "x"},
+                       "_meta": {**META, "io.modelcontextprotocol/clientCapabilities": {
+                           "experimental": {"a": {"b": {"c": {"d": {}}}}}}}}}
+    reply = modern("tools/call", call["params"], name="echo")
+    assert reply.status == 200, reply
+    init = {"protocolVersion": "2025-11-25", "clientInfo": {"name": "c", "version": "1"},
+            "capabilities": {"sampling": {"tools": {}}, "elicitation": {"form": {}, "url": {}},
+                             "experimental": {"a": {"b": {"c": {"d": {"e": [[{}]]}}}}}}}
+    assert legacy(body("initialize", init)).status == 200
+
+
 def test_ids_are_echoed():
     for id_ in (0, -5, 2**70, "", "abc", "x" * 128):
         reply = legacy(body("ping", id_=id_))

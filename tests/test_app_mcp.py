@@ -376,6 +376,17 @@ def test_deep_nesting_is_a_parse_error(mcp_client):
         assert r.status_code == 400 and r.json()["error"]["code"] == -32700, r.text
         assert r.json()["id"] is None
     assert _ping(mcp_client).status_code == 200
+    # One level over the explicit limit, which any interpreter parses, is refused the same way;
+    # at the limit it is answered.
+    from drop.server.mcp_protocol import MAX_JSON_DEPTH
+
+    inner = MAX_JSON_DEPTH - 2  # the message and its params
+    for n, status in ((inner, 200), (inner + 1, 400)):
+        r = mcp_client.post("/mcp", json={**PING, "params": {"x": json.loads(
+            b"[" * n + b"]" * n)}})
+        assert r.status_code == status, (n, r.text)
+        if status == 400:
+            assert r.json()["error"]["code"] == -32700 and r.json()["id"] is None
 
 
 def test_healthz_needs_no_token_and_no_database(mcp_anon, monkeypatch):
