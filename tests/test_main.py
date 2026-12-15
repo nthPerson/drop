@@ -67,6 +67,7 @@ def test_two_listeners_share_one_broker_after_migrating(started):
     broker = web.config.app.state.broker
     assert tailnet.config.app.state.broker is broker
     assert tailnet.config.app.state.blobs is web.config.app.state.blobs
+    assert tailnet.config.app.state.presence is web.config.app.state.presence
     newest = max(int(p.name.split("_", 1)[0])
                  for p in (Path(db.__file__).parent / "migrations").glob("*.sql"))
     assert seen["schema"] == newest  # applied before either listener starts

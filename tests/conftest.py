@@ -50,7 +50,8 @@ def tailnet_app(tailnet_settings, app, conn):
     `conn` creates the schema, as `main` does before either listener starts)."""
     from drop.server.app_tailnet import build_tailnet_app
 
-    return build_tailnet_app(tailnet_settings, broker=app.state.broker, blobs=app.state.blobs)
+    return build_tailnet_app(tailnet_settings, broker=app.state.broker, blobs=app.state.blobs,
+                             presence=app.state.presence)
 
 
 @pytest.fixture

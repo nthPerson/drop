@@ -7,31 +7,34 @@ here, and a device token means nothing on W. T serves only the routes below and 
 everything else (no web app, no health checks).
 
 The M0 routers (uploads, items, downloads) each declare `Depends(require_owner)`. On T that
-dependency *is* the device check, so `build_tailnet_app` overrides `require_owner` with
-`require_device` rather than duplicating the routes: they run unchanged and see an `Identity`
-whose `device_id` is the machine's.
+dependency *is* the device check (`device_auth.require_device`, re-exported here), so
+`build_tailnet_app` overrides `require_owner` with `require_device` rather than duplicating the
+routes: they run unchanged and see an `Identity` whose `device_id` is the machine's. The agent's
+routes (`routes_agent`) exist on T alone.
 """
 
 import logging
 import sqlite3
-from datetime import timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from drop.common.timeutil import from_iso, now_utc, to_iso
+from drop.common.timeutil import now_utc
 from drop.common.version import VERSION, parse_version
-from drop.server import db, downloads, routes_deliveries, routes_items, uploads
+from drop.server import db, downloads, routes_agent, routes_deliveries, routes_items, uploads
 from drop.server.access import Identity, SignedOut, require_owner, signed_out_response
 from drop.server.app_web import _DropApp, server_info
 from drop.server.blobs import BlobStore
 from drop.server.client_dist import find_wheel
 from drop.server.config import Settings
+from drop.server.device_auth import require_device
 from drop.server.devices import list_all
-from drop.server.enrollment import TOKEN_SHAPE, FailureLimiter, device_for_token, redeem_code
+from drop.server.enrollment import FailureLimiter, redeem_code
 from drop.server.errors import ApiError, api_error_response, validation_error_response
 from drop.server.events import Broker
 from drop.server.guards import (
@@ -42,52 +45,16 @@ from drop.server.guards import (
     content_type_refusal,
     internal_error_response,
 )
+from drop.server.presence import Presence
 
 log = logging.getLogger(__name__)
 
 MIN_CLIENT_VERSION = "0.2.0"
 _MIN_CLIENT = parse_version(MIN_CLIENT_VERSION)
-_LAST_SEEN_EVERY = timedelta(seconds=60)
 _WHEEL_PREFIX, _WHEEL_SUFFIX = "nth_drop-", "-py3-none-any.whl"
 _NO_STORE = {"Cache-Control": "no-store"}
 
 Conn = Annotated[sqlite3.Connection, Depends(db.get_conn)]
-
-
-def _bad_token() -> ApiError:
-    return ApiError(401, "bad_token", "This machine's token is not valid. Enrol it again.")
-
-
-def _bearer_token(request: Request) -> str:
-    # No database access here: a request without a well-formed token never reaches SQLite.
-    values = request.headers.getlist("authorization")
-    scheme, _, token = values[0].partition(" ") if len(values) == 1 else ("", "", "")
-    if scheme.lower() != "bearer" or not TOKEN_SHAPE.fullmatch(token):
-        log.info("device token refused: malformed")
-        raise _bad_token()
-    return token
-
-
-def require_device(
-    request: Request,
-    token: Annotated[str, Depends(_bearer_token)],
-    conn: Conn,
-) -> Identity:
-    """The machine holding the bearer token. FastAPI resolves `_bearer_token` before `get_conn`
-    opens a connection (pinned by a test). Notes when the machine was last seen, at most once
-    a minute, so each request does not write."""
-    row = device_for_token(conn, token)
-    if row is None:
-        log.info("device token refused: unknown")
-        raise _bad_token()
-    now = now_utc()
-    seen = row["last_seen_at"]
-    if seen is None or now - from_iso(seen) > _LAST_SEEN_EVERY:
-        with db.tx(conn):
-            conn.execute(
-                "UPDATE devices SET last_seen_at = ? WHERE id = ?", (to_iso(now), row["id"])
-            )
-    return Identity(email="", device_id=row["id"])
 
 
 def _versions() -> dict[str, str]:
@@ -163,8 +130,8 @@ def me(
 
 
 @api.get("/devices")
-def devices(conn: Conn) -> dict[str, list[dict[str, Any]]]:
-    return {"devices": list_all(conn)}
+def devices(request: Request, conn: Conn) -> dict[str, list[dict[str, Any]]]:
+    return {"devices": list_all(conn, request.app.state.presence)}
 
 
 # The only routes without a device token: installing the client, and enrolling a machine with
@@ -224,14 +191,35 @@ def client_wheel(request: Request, filename: str) -> Response:
     )
 
 
-def build_tailnet_app(settings: Settings, *, broker: Broker, blobs: BlobStore) -> FastAPI:
-    """Listener T over W's `broker` and `blobs`, so both listeners serve one feed. It has no
+_UNROUTED = {
+    404: ("not_found", "There is nothing here."),
+    405: ("method_not_allowed", "This address does not take this method."),
+}
+
+
+async def _unrouted_response(request: Request, exc: Exception) -> Response:
+    """No route for this path (404) or this method (405): the error envelope, never stored.
+    Any other HTTPException keeps FastAPI's own answer."""
+    assert isinstance(exc, HTTPException)
+    if exc.status_code not in _UNROUTED:
+        return await http_exception_handler(request, exc)
+    code, message = _UNROUTED[exc.status_code]
+    return JSONResponse({"error": {"code": code, "message": message}},
+                        status_code=exc.status_code, headers={**(exc.headers or {}), **_NO_STORE})
+
+
+def build_tailnet_app(
+    settings: Settings, *, broker: Broker, blobs: BlobStore, presence: Presence | None = None
+) -> FastAPI:
+    """Listener T over W's `broker`, `blobs` and `presence`, so both listeners serve one feed
+    and one device list (alone, as in tests, it has a presence of its own). It has no
     lifespan: `main` migrates the database before either listener starts, and the sweeper
     runs in W's."""
     app = _DropApp(title="Drop tailnet", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = settings
     app.state.blobs = blobs
     app.state.broker = broker
+    app.state.presence = Presence() if presence is None else presence
     app.state.item_origin = "cli"
     app.state.enroll_limiter = FailureLimiter()
     app.dependency_overrides[require_owner] = require_device
@@ -239,8 +227,10 @@ def build_tailnet_app(settings: Settings, *, broker: Broker, blobs: BlobStore) -
     app.add_exception_handler(Exception, internal_error_response)
     app.add_exception_handler(ApiError, api_error_response)
     app.add_exception_handler(RequestValidationError, validation_error_response)
+    app.add_exception_handler(HTTPException, _unrouted_response)
     app.add_middleware(JsonBodyLimit)  # inside TailnetGuard: a refused request is never read
     app.add_middleware(TailnetGuard, tailnet_users=settings.tailnet_users)
     app.include_router(api)
+    app.include_router(routes_agent.router)
     app.include_router(token_free)
     return app

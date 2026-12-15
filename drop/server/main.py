@@ -75,8 +75,9 @@ def main() -> None:
     finally:
         conn.close()
     web = build_web_app(settings)
-    # T shares W's broker and blob store: one process, one feed.
-    tailnet = build_tailnet_app(settings, broker=web.state.broker, blobs=web.state.blobs)
+    # T shares W's broker, blob store and presence: one process, one feed, one device list.
+    tailnet = build_tailnet_app(settings, broker=web.state.broker, blobs=web.state.blobs,
+                                presence=web.state.presence)
     group: list[_Server] = []
     for app, port in ((web, settings.web_port), (tailnet, settings.tailnet_port)):
         config = uvicorn.Config(

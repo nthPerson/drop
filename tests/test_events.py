@@ -303,3 +303,27 @@ def test_accept_filters_frames(conn):
         finally:
             await stream.aclose()
     assert asyncio.run(asyncio.wait_for(first_after_skipped(), 2)) == [": ping\n\n"] * 2
+
+
+def test_stop_ends_a_waiting_stream_once_the_broker_is_notified(conn):
+    broker = Broker()
+    log = EventLog(conn, broker)
+    log.append("item.created", item_id="A")
+    stopped = [False]
+
+    async def main():
+        frames = []
+
+        async def read():
+            async for frame in sse_frames(log, 0, max_s=60, stop=lambda: stopped[0]):
+                frames.append(frame)
+
+        reader = asyncio.create_task(read())
+        while not frames:
+            await asyncio.sleep(0.01)
+        stopped[0] = True
+        broker.notify()
+        await asyncio.wait_for(reader, 2)  # long before its 60 s or a ping
+        return frames
+
+    assert _ids(asyncio.run(main())) == [1]

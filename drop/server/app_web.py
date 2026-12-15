@@ -1,7 +1,9 @@
 import asyncio
 import contextlib
+import logging
 import sqlite3
 from collections.abc import AsyncIterator, Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
@@ -39,7 +41,10 @@ from drop.server.guards import (
     ResponseHeaders,
     internal_error_response,
 )
+from drop.server.presence import Presence, record_presence
 from drop.server.static import mount_web
+
+log = logging.getLogger(__name__)
 
 # Every route under /api/v1 belongs on this router: its dependency makes `require_owner` run
 # before any handler. Add routes here, never on the app directly. /healthz is the only exemption.
@@ -95,6 +100,24 @@ class _DropApp(FastAPI):
         return ResponseHeaders(super().build_middleware_stack())
 
 
+def _add_presence(app: FastAPI, settings: Settings) -> None:
+    """The process's presence registry (T is given the same one), and the single thread that
+    records its transitions in order."""
+    presence = Presence()
+    writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="presence")
+    broker = app.state.broker
+
+    def on_change(device_id: str, online: bool) -> None:
+        try:
+            writer.submit(record_presence, settings, broker, device_id, online)
+        except RuntimeError:  # shutting down: the writer takes no more
+            log.info("presence change not recorded: shutting down, device=%s", device_id)
+
+    presence.on_change = on_change
+    app.state.presence = presence
+    app.state.presence_writer = writer
+
+
 def build_web_app(
     settings: Settings, *, fetch_jwks: Callable[[], dict] | None = None
 ) -> FastAPI:
@@ -118,6 +141,7 @@ def build_web_app(
                 sweep_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await sweep_task
+            app.state.presence_writer.shutdown(wait=True)
 
     app = _DropApp(
         title="Drop", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
@@ -125,6 +149,7 @@ def build_web_app(
     app.state.settings = settings
     app.state.blobs = BlobStore(settings.data_dir / "blobs")
     app.state.broker = Broker()
+    _add_presence(app, settings)
     if settings.auth_mode == "access":
         app.state.access_verifier = AccessVerifier(
             settings.access_team_domain,
