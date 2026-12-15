@@ -8,7 +8,6 @@ cannot set (before its EARLIEST_MTIME) is not refused: the file is written witho
 
 import argparse
 import os
-import re
 import sys
 from collections.abc import Callable
 from pathlib import Path, PurePath
@@ -19,6 +18,7 @@ from drop.cli.errors import EXIT_REFUSED, EXIT_USAGE, CliError
 from drop.cli.output import Context, Result
 from drop.cli.refs import resolve_ref
 from drop.common import deny
+from drop.common.entries import BadEntries, item_entries
 from drop.common.ids import is_id
 from drop.common.names import Rename
 from drop.common.paths import has_unsafe_chars
@@ -31,8 +31,6 @@ from drop.common.safewrite import (
     write_item,
 )
 from drop.common.timeutil import from_iso, to_iso
-
-_SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 
 # WriteRefused code -> (message, hint). The message is followed by the refusal's detail.
 _REFUSED = {
@@ -108,42 +106,28 @@ def register(subparsers: Any) -> None:
 # --- get ------------------------------------------------------------------------------------
 
 
-def _is_count(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
-
-
-def _mtime(entry: dict[str, Any]) -> str | None:
-    """The entry's mtime; `bad_response` when it is not in the server's own format."""
-    mtime = entry.get("mtime")
+def _check_mtime(mtime: str | None) -> None:
+    """`bad_response` for an mtime that is not in the server's own format."""
     if mtime is None:
-        return None
+        return
     try:
         well_formed = to_iso(from_iso(mtime)) == mtime
     except (TypeError, ValueError):
         well_formed = False
     if not well_formed:
         raise bad_response()
-    return mtime
 
 
 def _manifest(item: dict[str, Any]) -> tuple[list[ManifestFile], list[str]]:
-    """The item's files and empty folders; `bad_response` for an entry the writer cannot use."""
-    entries = item.get("entries")
-    if not isinstance(entries, list):
-        raise bad_response()
-    files: list[ManifestFile] = []
-    dirs: list[str] = []
-    for e in entries:
-        if not isinstance(e, dict) or not isinstance(e.get("path"), str):
-            raise bad_response()
-        if e.get("type") == "dir":
-            dirs.append(e["path"])
-        elif (e.get("type") == "file" and isinstance(e.get("sha256"), str)
-              and _SHA256.fullmatch(e["sha256"]) and _is_count(e.get("size"))
-              and _is_count(e.get("idx"))):
-            files.append(ManifestFile(e["path"], e["sha256"], e["size"], _mtime(e), key=e["idx"]))
-        else:
-            raise bad_response()
+    """The item's files and empty folders; `bad_response` for an entry the writer cannot use,
+    or an mtime not in the server's own format. (`mode_exec` is read, and has no effect: `drop
+    get` never restores the executable bit.)"""
+    try:
+        files, dirs = item_entries(item)
+    except BadEntries:
+        raise bad_response() from None
+    for f in files:
+        _check_mtime(f.mtime)
     return files, dirs
 
 

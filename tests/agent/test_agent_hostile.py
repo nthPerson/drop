@@ -1,22 +1,11 @@
 """A server that sends what the real one never would: every case is refused with the right code,
 or written exactly as the rules say, and nothing lands anywhere else."""
-from dataclasses import replace
+import hashlib
 
 import pytest
-from agent_policy_helpers import policy_with_root
-
-from drop.agent.policy import Root
 
 SSH_KEYS = b"ssh-ed25519 AAAA owner\n"
-
-
-def _policy(agent_home):
-    """`inbox` at ~/Drop plus a `home` root at the fake home, with Linux's deny list for that home
-    on every OS (so the `.config/autostart` row holds on Windows too)."""
-    inbox = agent_home / "Drop"
-    inbox.mkdir()
-    policy = policy_with_root("home", agent_home, platform="linux")
-    return replace(policy, roots={"inbox": Root("inbox", "~/Drop", inbox), **policy.roots})
+OMITTED = "omitted"  # in a row, `"via": OMITTED` leaves `requested_via` out
 
 
 def _files_under(folder):
@@ -43,25 +32,53 @@ def _files_under(folder):
     ({"sub": "proj/.vscode"}, "denied", []),
     ({"paths": ["proj/CLAUDE.md", "proj/.vscode/tasks.json", "proj/a.txt"]}, None,
          ["proj/CLAUDE.md", "proj/.vscode/tasks.json", "proj/a.txt"]),
-    ({"entry": {"path": "a.txt", "type": "file", "sha256": "x", "size": 1, "idx": 0}},
-         "bad_item", []),
+    ({"entry": {"sha256": "x"}}, "bad_item", []),
     ({"short": True}, "size_mismatch", []),
+    # Fix round 1: an origin that is not one of the four is refused before anything is written;
+    # `shortcut` gets the connector's rules; both halves of the inbox-only rule.
+    ({"via": OMITTED}, "bad_item", []),
+    ({"via": None}, "bad_item", []),
+    ({"via": "Connector"}, "bad_item", []),
+    ({"via": "email"}, "bad_item", []),
+    ({"via": 7}, "bad_item", []),
+    ({"via": ["cli"]}, "bad_item", []),
+    ({"via": "shortcut", "root": "downloads"}, "not_connector_safe", []),
+    ({"via": "shortcut", "paths": ["run.sh"]}, "blocked_type", []),
+    ({"via": "shortcut"}, None, ["a.txt"]),
+    ({"via": "connector", "sub": "x"}, "not_connector_safe", []),
+    ({"via": "connector", "root": "home"}, "not_connector_safe", []),
+    # ... and what else a server could get wrong about the item
+    ({"long": True}, "size_mismatch", []),
+    ({"mode": "push"}, "bad_item", []),
+    ({"kind": "image"}, "bad_item", []),
+    ({"item_id": "not-an-id"}, "bad_item", []),
+    ({"entry": {"idx": True}}, "bad_item", []),
+    ({"entry": {"size": -1}}, "bad_item", []),
 ])
-def test_hostile_server_suite(agent_home, fake_api, fake_agent, case, code, written):
+def test_hostile_server_suite(agent_home, home_policy, fake_api, fake_agent, case, code,
+                              written):
     ssh = agent_home / ".ssh"
     ssh.mkdir()
     (ssh / "authorized_keys").write_bytes(SSH_KEYS)
-    policy = _policy(agent_home)
     paths = case.get("paths", ["a.txt"])
     files = {p: f"contents of {p}".encode() for p in paths}
     served = None
     if case.get("short"):
         served = {i: data[:-1] for i, data in enumerate(files.values())}
-    entries = [case["entry"]] if "entry" in case else None
+    if case.get("long"):
+        served = {i: data + b"!" for i, data in enumerate(files.values())}
+    entries = None
+    if "entry" in case:  # the first entry as `send` makes it, with these fields changed
+        data = files[paths[0]]
+        entries = [{"idx": 0, "path": paths[0], "type": "file", "size": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(), "mtime": None,
+                    "mode_exec": False, **case["entry"]}]
+    via = case.get("via", "cli")
     fake_api.send(files, root=case.get("root", "inbox"), sub=case.get("sub", ""),
-                  via=case.get("via", "cli"), mtime=case.get("mtime"), entries=entries,
-                  served=served)
-    fake_agent(policy).drain()
+                  via=fake_api.OMIT if via == OMITTED else via, mode=case.get("mode", "folder"),
+                  kind=case.get("kind"), mtime=case.get("mtime"), entries=entries, served=served,
+                  item_id=case.get("item_id"))
+    fake_agent(home_policy).drain()
 
     (receipt,) = fake_api.receipts
     if code is None:
@@ -70,6 +87,9 @@ def test_hostile_server_suite(agent_home, fake_api, fake_agent, case, code, writ
         assert receipt[:2] == ("fail", code)
     inbox = agent_home / "Drop"
     assert _files_under(inbox) == sorted(written)
+    if code is not None:
+        assert list(inbox.iterdir()) == []  # not a folder either
+    assert sorted(p.name for p in agent_home.iterdir()) == [".ssh", "Drop"]
     outside = [p for p in _files_under(agent_home)
                if not p.startswith(("Drop/", ".ssh/"))]
     assert outside == []

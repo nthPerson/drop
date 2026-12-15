@@ -6,7 +6,6 @@ it. A refusal is raised: `DeliveryRefused` for what the delivery itself decides,
 from the writer (with what it had already placed). A transport error while fetching is raised as
 `ApiClient` raises it, for the run loop to keep the claim. Nothing here opens or runs a file.
 """
-import re
 import sys
 import time
 from collections.abc import Callable
@@ -18,6 +17,7 @@ from drop.agent.messages import DeliveryRefused
 from drop.agent.model import Claimed, DeliveryResult
 from drop.agent.policy import INBOX, Policy, connector_vet, connector_vet_head
 from drop.common import results
+from drop.common.entries import BadEntries, item_entries
 from drop.common.ids import is_id
 from drop.common.safewrite import (
     Fetch,
@@ -28,7 +28,12 @@ from drop.common.safewrite import (
     write_item,
 )
 
-_SHA256 = re.compile(r"[0-9a-fA-F]{64}")
+# Who asked for a delivery (C1's `requested_via`). The owner's own requests get the owner's rules;
+# the Claude connector's, and the phone shortcut's (M4, until that milestone decides otherwise),
+# the strictest: inbox only, no sub-folder, the connector's vets, no executable bit. Anything else
+# is refused, never guessed.
+OWNER_ORIGINS = frozenset({"web", "cli"})
+STRICT_ORIGINS = frozenset({"connector", "shortcut"})
 _clock = time.monotonic  # when the claim was last renewed (tests replace it)
 
 
@@ -37,6 +42,9 @@ def perform(c: Claimed, policy: Policy, api: AgentApi, *, host_url: str,
     """Writes the claimed delivery and returns its result; None for a notice, which writes
     nothing. While the files download the claim is renewed at most every `progress_every_s`."""
     delivery = c.delivery
+    via = delivery.get("requested_via")
+    if not (isinstance(via, str) and via in OWNER_ORIGINS | STRICT_ORIGINS):
+        raise DeliveryRefused("bad_item")
     mode = delivery.get("mode")
     if mode == "notify":
         return None
@@ -44,16 +52,16 @@ def perform(c: Claimed, policy: Policy, api: AgentApi, *, host_url: str,
     if mode != "folder" or not isinstance(sub, str):
         raise DeliveryRefused("bad_item")
     alias = delivery.get("root")
-    connector = delivery.get("requested_via") == "connector"
-    # Before the root is looked up: a connector delivery anywhere but the inbox is refused as
-    # such, whatever roots this machine has.
-    if connector and (alias != INBOX or sub != ""):
+    strict = via in STRICT_ORIGINS
+    # Before the root is looked up: a strict delivery anywhere but the inbox is refused as such,
+    # whatever roots this machine has.
+    if strict and (alias != INBOX or sub != ""):
         raise DeliveryRefused("not_connector_safe")
     root = policy.roots.get(alias) if isinstance(alias, str) else None
     if root is None:
         raise DeliveryRefused("unknown_root")
     files, empty_dirs, fetch = _contents(c, api, progress_every_s)
-    if connector:
+    if strict:
         rules: dict[str, Any] = {"vet": connector_vet, "vet_head": connector_vet_head,
                                  "restore_exec": False}
     else:
@@ -81,35 +89,13 @@ def _contents(c: Claimed, api: AgentApi,
         return [file], [], lambda f, sink: sink(data)
     if kind not in ("file", "files", "dir"):
         raise DeliveryRefused("bad_item")
-    files, dirs = _manifest(item)
+    try:
+        # The mtime goes to the writer as it came: the writer refuses a malformed one
+        # (`bad_manifest`) and leaves one it cannot set.
+        files, dirs = item_entries(item)
+    except BadEntries:
+        raise DeliveryRefused("bad_item") from None
     return files, dirs, _fetcher(c, api, progress_every_s)
-
-
-def _is_count(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
-
-
-def _manifest(item: dict[str, Any]) -> tuple[list[ManifestFile], list[str]]:
-    """As `drop get` reads entries. The mtime goes to the writer as it came: the writer refuses
-    a malformed one (`bad_manifest`) and leaves one it cannot set."""
-    entries = item.get("entries")
-    if not isinstance(entries, list):
-        raise DeliveryRefused("bad_item")
-    files: list[ManifestFile] = []
-    dirs: list[str] = []
-    for e in entries:
-        if not isinstance(e, dict) or not isinstance(e.get("path"), str):
-            raise DeliveryRefused("bad_item")
-        if e.get("type") == "dir":
-            dirs.append(e["path"])
-        elif (e.get("type") == "file" and isinstance(e.get("sha256"), str)
-              and _SHA256.fullmatch(e["sha256"]) and _is_count(e.get("size"))
-              and _is_count(e.get("idx"))):
-            files.append(ManifestFile(e["path"], e["sha256"], e["size"], e.get("mtime"),
-                                      key=e["idx"], mode_exec=e.get("mode_exec") is True))
-        else:
-            raise DeliveryRefused("bad_item")
-    return files, dirs
 
 
 def _fetcher(c: Claimed, api: AgentApi, every_s: float) -> Fetch:

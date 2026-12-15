@@ -235,9 +235,12 @@ def send_big(send_dir):
 
 class FakeApi:
     """An in-memory stand-in for `AgentApi` that serves claimed deliveries the real server would
-    never accept. `send(...)` queues one; `receipts` records each `complete` and `fail` as
-    `("complete", result)` or `("fail", code, message)`. Once `lost` is set, `progress` answers
-    False and `complete` and `fail` report nothing, as for a claim the server has taken back."""
+    never accept. `send(...)` queues one; `receipts` records every `complete` and `fail` sent,
+    as `("complete", result)` or `("fail", code, message)`. Once `lost` is set, `progress`,
+    `complete` and `fail` answer False, as the server's 409 `not_claimed` does for a claim it has
+    taken back (and record nothing on its side)."""
+
+    OMIT = object()  # `send(via=FakeApi.OMIT)`: a delivery without `requested_via`
 
     def __init__(self):
         self.on_renew = None
@@ -249,15 +252,15 @@ class FakeApi:
         self.chunk = 1 << 20  # bytes per `sink` call
 
     def send(self, files: dict[str, bytes], *, root="inbox", sub="", via="cli", mode="folder",
-             kind=None, executable=(), mtime=None, entries=None, served=None):
+             kind=None, executable=(), mtime=None, entries=None, served=None, item_id=None):
         """Queues a delivery of `files` and returns it. `entries` replaces the entries made from
-        `files`; `served` replaces the bytes served for each index."""
+        `files`; `served` replaces the bytes served for each index; `item_id` the item's id."""
         import hashlib
 
         from drop.agent.model import Claimed
         from drop.common.ids import new_id
 
-        item_id = new_id()
+        item_id = new_id() if item_id is None else item_id
         if entries is None:
             entries = [{"idx": idx, "path": path, "type": "file", "size": len(data),
                         "sha256": hashlib.sha256(data).hexdigest(), "mtime": mtime,
@@ -268,6 +271,8 @@ class FakeApi:
         item = {"id": item_id, "kind": kind, "title": "", "text": None, "entries": entries}
         delivery = {"id": new_id(), "item_id": item_id, "mode": mode, "root": root, "sub": sub,
                     "status": "claimed", "attempt": 1, "requested_via": via}
+        if via is self.OMIT:
+            del delivery["requested_via"]
         self.served[item_id] = dict(enumerate(files.values())) if served is None else served
         self.queued.append(Claimed(delivery, item, new_id()))
         return delivery
@@ -289,16 +294,12 @@ class FakeApi:
         return not self.lost
 
     def complete(self, c, result):
-        if self.lost:
-            return False
         self.receipts.append(("complete", result))
-        return True
+        return not self.lost
 
     def fail(self, c, code, message):
-        if self.lost:
-            return False
         self.receipts.append(("fail", code, message))
-        return True
+        return not self.lost
 
     def fetch_file(self, item_id, idx, sink):
         data = self.served[item_id][idx]
@@ -333,3 +334,25 @@ def fake_agent(fake_api, tmp_path):
                      runs_as="foreground", status_path=files.status, sleep=sleep)
 
     return make
+
+
+@pytest.fixture
+def lark_dev_id(enrolled_cli, conn):
+    """The device id of lark-dev, the machine the agent fixtures run as."""
+    return _lark_dev_id(conn)
+
+
+@pytest.fixture
+def home_policy(agent_home):
+    """The fake home as root `home` (its deny list Linux's on every OS, so rows about
+    `~/.config/autostart` hold on Windows too), with `inbox` at `~/Drop` inside it."""
+    from dataclasses import replace
+
+    from agent_policy_helpers import policy_with_root
+
+    from drop.agent.policy import Root
+
+    inbox = agent_home / "Drop"
+    inbox.mkdir()
+    policy = policy_with_root("home", agent_home, platform="linux")
+    return replace(policy, roots={"inbox": Root("inbox", "~/Drop", inbox), **policy.roots})

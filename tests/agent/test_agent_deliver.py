@@ -2,15 +2,13 @@ import os
 import stat
 import subprocess
 import sys
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from agent_policy_helpers import policy_with_root
 
 from drop.agent import deliver, runner
 from drop.agent.messages import MESSAGES
-from drop.agent.policy import Root, connector_vet, connector_vet_head
+from drop.agent.policy import connector_vet, connector_vet_head
 from drop.common import results
 from drop.common.safewrite import WRITE_REFUSED_CODES
 from drop.common.timeutil import now_utc
@@ -19,14 +17,9 @@ from drop.server import deliveries
 AGENT_URL = "http://127.0.0.1:8761"
 
 
-def _lark_dev(conn):
-    return conn.execute(
-        "SELECT id FROM devices WHERE name = 'lark-dev' AND revoked_at IS NULL").fetchone()["id"]
-
-
-def _via_connector(conn, events, item_id):
+def _via_connector(conn, events, lark_dev_id, item_id):
     """A delivery of the item to lark-dev's inbox as the Claude connector asks for one."""
-    dest = deliveries.Destination(_lark_dev(conn), "folder", "inbox", "")
+    dest = deliveries.Destination(lark_dev_id, "folder", "inbox", "")
     return deliveries.create_delivery(conn, events, item_id=item_id, dest=dest, requested_by=None,
                                       requested_via="connector", now=now_utc())
 
@@ -70,9 +63,9 @@ def test_sending_twice_never_overwrites(real_agent, send_dir, dclient, policy_fi
 
 
 def test_text_to_a_folder_is_a_txt_and_notify_writes_nothing(real_agent, dclient, policy_files,
-                                                            conn):
+                                                            lark_dev_id):
     inbox = policy_files.inbox
-    to = {"to": _lark_dev(conn), "mode": "folder", "root": "inbox", "sub": ""}
+    to = {"to": lark_dev_id, "mode": "folder", "root": "inbox", "sub": ""}
     text = dclient.post("/api/v1/items", json={"kind": "text", "text": "parking 4471#",
                                                "title": "", "deliver": to}).json()
     real_agent.drain()
@@ -100,24 +93,25 @@ def test_text_to_a_folder_is_a_txt_and_notify_writes_nothing(real_agent, dclient
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
 def test_exec_flag_restored_except_for_the_connector(real_agent, conn, events, dclient,
-                                                     policy_files, post_files):
+                                                     policy_files, post_files, lark_dev_id):
     item = post_files({"run.sh": b"echo hi\n"}, executable={"run.sh"}, deliver={})
     real_agent.drain()
     assert _got(dclient, item["deliveries"][0])["status"] == "delivered"
     assert _executable(policy_files.inbox / "run.sh")
 
-    d = _via_connector(conn, events, item["id"])
+    d = _via_connector(conn, events, lark_dev_id, item["id"])
     real_agent.drain()
     got = _got(dclient, d)
     assert (got["status"], got["error"]["code"]) == ("failed", "blocked_type")
     assert sorted(p.name for p in policy_files.inbox.iterdir()) == ["run.sh"]
 
 
-def test_connector_rules(real_agent, conn, events, dclient, policy_files, post_files):
+def test_connector_rules(real_agent, conn, events, dclient, policy_files, post_files,
+                         lark_dev_id):
     inbox = policy_files.inbox
 
     def connector(files, **kw):
-        d = _via_connector(conn, events, post_files(files, **kw)["id"])
+        d = _via_connector(conn, events, lark_dev_id, post_files(files, **kw)["id"])
         real_agent.drain()
         return _got(dclient, d)
 
@@ -205,18 +199,10 @@ def test_several_top_level_names_report_the_target_folder(real_agent, send_dir, 
     assert got["result"]["path"] == str((policy_files.inbox / "two" / "levels").resolve())
 
 
-def _home_policy(agent_home):
-    """The fake home as root `home` (its deny list Linux's on every OS), with `inbox` inside it."""
-    inbox = agent_home / "Drop"
-    inbox.mkdir()
-    policy = policy_with_root("home", agent_home, platform="linux")
-    return replace(policy, roots={"inbox": Root("inbox", "~/Drop", inbox), **policy.roots})
-
-
-def test_an_oversized_result_keeps_only_the_top_level_renames(agent_home, fake_api,
+def test_an_oversized_result_keeps_only_the_top_level_renames(home_policy, fake_api,
                                                               monkeypatch):
-    policy = _home_policy(agent_home)
-    (agent_home / "Drop" / "proj").mkdir()  # the item's folder clashes: "proj (1)"
+    policy = home_policy
+    (policy.roots["inbox"].path / "proj").mkdir()  # the item's folder clashes: "proj (1)"
     files = {"proj/CON.txt": b"1", "proj/a.txt": b"2"}
     fake_api.send(files)
     full = deliver.perform(fake_api.claim(fake_api.pending()[0]["id"]), policy, fake_api,
@@ -268,10 +254,11 @@ def _spied_write(monkeypatch):
 
 
 @pytest.mark.parametrize("platform", ["linux", "win32"])
-def test_the_connector_writes_with_every_rule(agent_home, fake_api, monkeypatch, platform):
-    policy = _home_policy(agent_home)
+@pytest.mark.parametrize("via", ["connector", "shortcut"])
+def test_the_connector_writes_with_every_rule(home_policy, fake_api, monkeypatch, platform, via):
+    policy = home_policy
     calls = _spied_write(monkeypatch)
-    fake_api.send({"a.txt": b"a"}, via="connector")
+    fake_api.send({"a.txt": b"a"}, via=via)
     c = fake_api.claim(fake_api.pending()[0]["id"])
     deliver.perform(c, policy, fake_api, host_url=AGENT_URL, platform=platform)
     (kwargs,) = calls
@@ -283,9 +270,9 @@ def test_the_connector_writes_with_every_rule(agent_home, fake_api, monkeypatch,
 
 @pytest.mark.parametrize("via,platform,restore", [("cli", "linux", True), ("web", "linux", True),
                                                   ("web", "win32", False)])
-def test_other_deliveries_keep_the_deny_list(agent_home, fake_api, monkeypatch, via, platform,
+def test_other_deliveries_keep_the_deny_list(home_policy, fake_api, monkeypatch, via, platform,
                                              restore):
-    policy = _home_policy(agent_home)
+    policy = home_policy
     calls = _spied_write(monkeypatch)
     fake_api.send({"a.txt": b"a"}, via=via)
     c = fake_api.claim(fake_api.pending()[0]["id"])
@@ -296,26 +283,26 @@ def test_other_deliveries_keep_the_deny_list(agent_home, fake_api, monkeypatch, 
     assert kwargs["home"] == policy.home and kwargs["denied_paths"] == policy.deny
 
 
-@pytest.mark.parametrize("files,executable", [
-    ({"repo/.git/HEAD": b"ref: x\n"}, ()),  # a tool name inside the item
-    ({"tool.ps1": b"Write-Host hi"}, ()),  # a blocked suffix
-    ({"tool.bin": b"\x7fELF\x02\x01"}, ()),  # an executable by its first bytes
+@pytest.mark.parametrize("files,code", [
+    ({"repo/.git/HEAD": b"ref: x\n"}, "denied"),  # a tool name inside the item
+    ({"tool.ps1": b"Write-Host hi"}, "blocked_type"),  # a blocked suffix
+    ({"tool.bin": b"\x7fELF\x02\x01"}, "blocked_type"),  # an executable by its first bytes
 ])
-def test_what_the_connector_refuses_other_deliveries_write(agent_home, fake_api, fake_agent,
-                                                           files, executable):
-    policy = _home_policy(agent_home)
-    agent = fake_agent(policy, platform="linux")
+def test_what_the_connector_refuses_other_deliveries_write(home_policy, fake_api, fake_agent,
+                                                           files, code):
+    agent = fake_agent(home_policy, platform="linux")
     fake_api.send(files, via="connector")
     fake_api.send(files, via="cli")
     agent.drain()
     (refused, written) = fake_api.receipts
-    assert refused[0] == "fail" and refused[1] in ("denied", "blocked_type")
+    assert refused[:2] == ("fail", code)
     assert written[0] == "complete"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
-def test_the_executable_bit_only_without_the_connector(agent_home, fake_api, fake_agent):
-    policy = _home_policy(agent_home)
+def test_the_executable_bit_only_without_the_connector(agent_home, home_policy, fake_api,
+                                                       fake_agent):
+    policy = home_policy
     agent = fake_agent(policy)
     fake_api.send({"a/tool.txt": b"x"}, via="cli", executable={"a/tool.txt"})
     fake_api.send({"b/tool.txt": b"x"}, via="connector", executable={"b/tool.txt"})
@@ -328,23 +315,27 @@ def test_the_executable_bit_only_without_the_connector(agent_home, fake_api, fak
 # --- progress: how often, and a claim lost on the way ------------------------------------------
 
 
-def test_progress_at_most_every_interval(agent_home, fake_api, fake_agent, monkeypatch):
+def test_progress_at_most_every_interval(home_policy, fake_api, fake_agent, monkeypatch):
     times = iter([0, 10, 29, 31, 40, 62])  # the start, then once per chunk
     monkeypatch.setattr(deliver, "_clock", lambda: next(times))
     fake_api.chunk = 1
     fake_api.send({"a.txt": b"abcde"})
-    fake_agent(_home_policy(agent_home), progress_every_s=30).drain()
+    fake_agent(home_policy, progress_every_s=30).drain()
     assert fake_api.progress_calls == [3, 5]
     assert fake_api.receipts[0][0] == "complete"
 
 
-def test_a_lost_claim_stops_the_write_and_reports_nothing(agent_home, fake_api, fake_agent):
+def test_a_lost_claim_stops_the_write_and_reports_nothing(agent_home, home_policy, fake_api,
+                                                          fake_agent):
     fake_api.chunk = 1
     fake_api.lost = True
     d = fake_api.send({"proj/a.txt": b"abc"}, sub="x")
-    agent = fake_agent(_home_policy(agent_home), progress_every_s=0)
+    agent = fake_agent(home_policy, progress_every_s=0)
     agent.drain()
-    assert fake_api.progress_calls == [1] and fake_api.receipts == []
+    assert fake_api.progress_calls == [1]
+    # `handle` still sends its failure; the server refuses it (409 `not_claimed`, the fake's
+    # False), so nothing is recorded there and no receipt reaches the owner.
+    assert fake_api.receipts == [("fail", "claim_lost", MESSAGES["claim_lost"])]
     assert agent.journal.lookup(d["id"], 1).state == "writing"
     inbox = agent_home / "Drop"
     assert list(inbox.iterdir()) == []  # neither the staging folder nor the `sub` folder
