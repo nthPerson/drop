@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -41,16 +42,20 @@ def test_the_lock_is_held_until_released_and_releasing_twice_is_harmless(tmp_pat
 
 def test_a_lock_is_freed_when_its_holder_dies(tmp_path):
     path = tmp_path / "agent.lock"
-    hold = ("import sys, time; from pathlib import Path; from drop.agent.lock import AgentLock; "
-            "assert AgentLock(Path(sys.argv[1])).acquire(); print('held', flush=True); "
+    # The holder names its own process id: in a Windows virtual environment `sys.executable` can
+    # be a launcher whose child is the real interpreter, and killing the launcher alone would
+    # leave the lock held.
+    hold = ("import os, sys, time; from pathlib import Path; from drop.agent.lock import AgentLock; "
+            "assert AgentLock(Path(sys.argv[1])).acquire(); print('held', os.getpid(), flush=True); "
             "time.sleep(60)")
     child = subprocess.Popen([sys.executable, "-c", hold, str(path)], stdout=subprocess.PIPE,
                              text=True)
     mine = AgentLock(path)
     try:
-        assert child.stdout.readline().strip() == "held"
+        word, pid = child.stdout.readline().split()
+        assert word == "held"
         assert not mine.acquire()
-        child.kill()
+        os.kill(int(pid), getattr(signal, "SIGKILL", signal.SIGTERM))  # TerminateProcess on Windows
         child.wait(10)
         deadline = time.monotonic() + 10  # Windows may free a dead process's lock a little late
         while not mine.acquire():
@@ -259,3 +264,42 @@ def test_the_agent_log_is_made_once_and_rotates_at_its_size(tmp_path):
     assert handler not in drop_logger.handlers and drop_logger.level == level
     log.info("after the close")  # goes nowhere, and the folder can be removed (Windows)
     shutil.rmtree(files.folder)
+
+
+def test_rotation_that_cannot_rename_keeps_writing_and_tries_again_later(tmp_path, monkeypatch):
+    """On Windows another process holding agent.log open makes the rename fail: no record may be
+    lost, and the old files must stay where they are until a rotation succeeds."""
+    from drop.agent import log as log_module
+
+    files = agent_files(tmp_path / "cfg")
+    handler = open_log(tmp_path / "cfg")
+    try:
+        handler.maxBytes = 2000
+        (files.folder / "agent.log.1").write_text("one\n", encoding="utf-8")
+        (files.folder / "agent.log.2").write_text("two\n", encoding="utf-8")
+        log = logging.getLogger("drop.agent.anything")
+        real_replace, attempts = os.replace, []
+
+        def held_open(src, dst):
+            attempts.append(src)
+            raise PermissionError(13, "The process cannot access the file")
+
+        monkeypatch.setattr(log_module.os, "replace", held_open)
+        for i in range(60):
+            log.info("record %03d %s", i, "x" * 60)
+        monkeypatch.setattr(log_module.os, "replace", real_replace)
+        handler.flush()
+        text = files.log.read_text("utf-8")
+        assert all(f"record {i:03d}" in text for i in range(60))  # nothing was dropped
+        assert len(attempts) > 1  # tried again at a later record
+        assert (files.folder / "agent.log.1").read_text("utf-8") == "one\n"  # nothing shifted
+        assert (files.folder / "agent.log.2").read_text("utf-8") == "two\n"
+        assert not (files.folder / "agent.log.3").exists()
+        log.info("record after")  # the rename works again: this record rotates
+        handler.flush()
+        assert "record 059" in (files.folder / "agent.log.1").read_text("utf-8")
+        assert (files.folder / "agent.log.2").read_text("utf-8") == "one\n"
+        assert (files.folder / "agent.log.3").read_text("utf-8") == "two\n"
+        assert "record after" in files.log.read_text("utf-8")
+    finally:
+        handler.close()

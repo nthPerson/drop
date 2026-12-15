@@ -30,6 +30,37 @@ class AgentLogHandler(RotatingFileHandler):
         return open(os.open(self.baseFilename, flags, 0o600), self.mode, encoding=self.encoding,
                     errors=self.errors)
 
+    def doRollover(self) -> None:
+        """Moves `agent.log` to `agent.log.1`, shifting the older files up, and starts a new one.
+
+        On Windows the rename fails while another process holds `agent.log` open. The current
+        file is moved aside first, before any older file is touched, so such a failure changes
+        nothing: this handler goes on appending to the current file and tries again at the next
+        record."""
+        if self.stream:
+            self.stream.close()
+            self.stream = None  # type: ignore[assignment]
+        try:
+            self._rotate_files()
+        except OSError:
+            pass  # keep the current file; the next record's `shouldRollover` tries again
+        self.stream = self._open()
+
+    def _rotate_files(self) -> None:
+        base = self.baseFilename
+        aside = base + ".rotating"
+        os.replace(base, aside)  # the step another process's open handle makes fail
+        try:
+            for i in range(self.backupCount - 1, 0, -1):
+                older = f"{base}.{i}"
+                if os.path.exists(older):
+                    os.replace(older, f"{base}.{i + 1}")
+            os.replace(aside, base + ".1")
+        except OSError:
+            if not os.path.exists(base):
+                os.replace(aside, base)  # put the current file back and append to it
+            raise
+
     def close(self) -> None:
         logger = logging.getLogger(AGENT_LOGGER)
         if self in logger.handlers:
