@@ -8,21 +8,22 @@ in any browser, drop something in, and it is there on every other device a momen
 built for **one person and their own devices**, not for sharing with other people.
 
 It goes further than the original. A command line, `drop`, sends and fetches from any terminal,
-and a Claude Code skill lets Claude Code do it for you. Still to come (see [Roadmap](#roadmap)):
-pushing things straight into a folder on a named computer, and Claude on the web, desktop and
-phone.
+and a Claude Code skill lets Claude Code do it for you. Each of your computers can run a small
+agent, so something sent "to thinkpad" lands straight in a folder there. Still to come (see
+[Roadmap](#roadmap)): Claude on the web, desktop and phone.
 
 ## Status
 
 | | |
 | --- | --- |
-| **Works today (M0, M1)** | the server; the web app, in any desktop or phone browser; the `drop` command line on Linux and Windows; a Claude Code skill |
-| **Not built yet** | push to a machine, the Claude connector (claude.ai, desktop, phone), phone share sheet, Windows tray, search |
+| **Works today (M0, M1, M2)** | the server; the web app, in any desktop or phone browser; the `drop` command line on Linux and Windows; a Claude Code skill; an agent on each Linux and Windows machine that writes what you send to it into its folders, with a receipt |
+| **Not built yet** | the Claude connector (claude.ai, desktop, phone), phone share sheet and notifications, Windows tray and pop-up notifications, search |
 
 ## Contents
 
 - [Using the feed](#using-the-feed)
 - [Command line](#command-line)
+- [Sending to a machine](#sending-to-a-machine)
 - [Limits and lifetimes](#limits-and-lifetimes)
 - [Run it on your own computer](#run-it-on-your-own-computer)
 - [Host it](#host-it)
@@ -100,9 +101,12 @@ items are removed from the server, not just hidden.
 
 | Section | What it does |
 | --- | --- |
-| **This device** | renames this browser; other devices show the name next to what you send |
+| **This device** | renames this browser; other devices show the name next to what you send. A machine keeps the name it was enrolled with |
+| **This browser is on** | the machine this browser runs on, if any: items sent to that machine are then marked "for this device" here |
 | **Add a machine** | makes a one-time code for enrolling the command line on a computer (see [Command line](#command-line)) |
 | **Storage** | how much of the storage quota is in use |
+
+Names are unique without regard to case, across browsers, phones and machines.
 
 ### If something looks wrong
 
@@ -127,7 +131,7 @@ of its own.
    (`~/.local/bin`) on `PATH`:
 
    ```bash
-   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.2.0-py3-none-any.whl"
+   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.3.0-py3-none-any.whl"
    ```
 
    ```bash
@@ -142,29 +146,37 @@ of its own.
    terminal. [docs/SETUP.md](docs/SETUP.md), step G4, has blocks for Linux and Windows that also
    install uv and work in the same terminal.
 
-`<NAME>` is lower-case letters, digits and hyphens, and no other machine's name: a machine
-enrolled under a name another machine already holds takes that name over, and the other machine
-is signed out. Without `--name` the machine is named after its host name; WSL shares its Windows
-host's name, so inside WSL the default is `<host>-wsl`. On Linux the token is kept in
-a file only you can read; on Windows, in Windows Credential Manager. [docs/SETUP.md](docs/SETUP.md),
-step G4, has the details: per-system install commands, machines reached over SSH, Windows
-sessions where Credential Manager is not available (`DROP_TOKEN_STORE=file`), upgrading, and what
-to do about a lost machine.
+`<NAME>` is lower-case letters, digits and hyphens (at most 63, not starting or ending with a
+hyphen), and must not be another device's name, compared without regard to case. Enrolling
+under a name a machine already holds is refused (`name_taken`) unless you add `--replace`, which
+makes this machine take the other's place and signs the other out: use it when you reinstall a
+machine or replace a lost one, and only after checking which computer holds that name. A
+machine removed in the web app gives its name back: enrolling under it again needs no
+`--replace`. `--replace` needs the 0.3.0 client; upgrade an older one first. A machine cannot be
+renamed: remove it and enrol it under the new name. Without `--name` the machine is named after
+its host name; WSL shares its Windows host's name, so inside WSL the default is `<host>-wsl`. On
+Linux the token is kept in a file only you can read; on Windows, in Windows Credential Manager.
+[docs/SETUP.md](docs/SETUP.md), step G4, has the details: per-system install commands, machines
+reached over SSH, Windows sessions where Credential Manager is not available
+(`DROP_TOKEN_STORE=file`), upgrading, and what to do about a lost machine.
 
 ### Commands
 
 | Command | What it does |
 | --- | --- |
-| `drop send PATH...` | sends files and folders: the loose files named together are one item, and each folder is an item of its own. `--note T` gives each item a title, `--pin` keeps them, `--exclude PATTERN` leaves out matching names |
-| `drop text 'TEXT'` | sends a note or a link; `drop text -` reads it from stdin, which suits any text (single quotes only when it holds no `'`; never double quotes, where the shell expands `$` and backticks). `--pin` keeps it |
+| `drop send PATH...` | sends files and folders: the loose files named together are one item, and each folder is an item of its own. `--note T` gives each item a title, `--pin` keeps them, `--exclude PATTERN` leaves out matching names, `--to DEST` also delivers them to a machine ([Sending to a machine](#sending-to-a-machine)) |
+| `drop text 'TEXT'` | sends a note or a link; `drop text -` reads it from stdin, which suits any text (single quotes only when it holds no `'`; never double quotes, where the shell expands `$` and backticks). `--pin` keeps it, `--to DEST` delivers it |
+| `drop deliver REF --to DEST` | delivers an item already in the feed to a machine |
+| `drop status ID` | shows where an item's deliveries have got to; ID is a delivery id or an item reference |
 | `drop ls` | lists the feed, newest first. `--limit N` (1 to 100, default 20), `--kind text,link,file,files,dir,image`, `--from DEVICE`, `--since 2h` (or `30m`, `3d`, `2w`, a date or a time), `--pinned` |
 | `drop show REF` | shows one item: its details, its files and its text |
-| `drop get REF` | writes an item's files, or its text as a `.txt` file, into the current folder; `--out DIR` names another existing folder |
+| `drop get REF` | writes an item's files, or its text as a `.txt` file, into the current folder; `--out DIR` names another existing folder. `--allow-tool-files` lets an item named `CLAUDE.md`, `.claude`, `.vscode` and the like land directly in the `--out` folder; a project folder holding them never needs it, and it never lifts the protected folders |
 | `drop pin REF`, `drop unpin REF` | keeps an item, or lets it expire again |
 | `drop rm ID` | deletes an item for every device; it takes an id only, never `latest` |
-| `drop machines` | lists the devices that use the feed |
-| `drop doctor` | checks the configuration, the server, the token, the version and the clock |
-| `drop enroll CODE` | enrols this machine, or enrols it again |
+| `drop machines` | lists the devices that use the feed; for a machine, whether its agent is online and the folders it accepts |
+| `drop doctor` | checks the configuration, the server, the token, the version and the clock, and this machine's agent |
+| `drop enroll CODE` | enrols this machine; `--replace` takes the place of the machine already enrolled under that name |
+| `drop agent ...` | this machine's agent: its folders, its deny list, its other names and its service ([docs/SETUP.md](docs/SETUP.md), Part H) |
 
 `REF` is an item id, `latest`, or `latest:KIND` such as `latest:image`.
 
@@ -178,7 +190,11 @@ to do about a lost machine.
   so an item lands with the same names on Linux and Windows. On Windows it marks each file as
   downloaded from the internet (the Mark of the Web). On a drive that cannot hold that mark
   (FAT32, exFAT) it refuses with `no_mark_of_the_web`: get the item into a folder on an NTFS
-  drive, then copy it from there.
+  drive, then copy it from there. It refuses with `denied` to write into a protected folder
+  (`~/.ssh`, shell start-up files, start-up folders, Drop's own configuration) or into a folder
+  tools load on their own (`.claude`, `.git`, `.vscode`), to put a name starting with a dot
+  straight into your home folder, and to drop an item named like such a file (`CLAUDE.md`,
+  `.mcp.json`, `.envrc`, ...) straight into `--out`; the message names the reason.
 - **Text from the feed is fenced off.** In `ls` previews and `show`, the text of an item is
   wrapped as `<drop-item-BOUNDARY id="..." sender="...">` ... `</drop-item-BOUNDARY>`, where
   BOUNDARY is 16 random hexadecimal characters, new each time. Whatever the text says, it cannot
@@ -196,18 +212,95 @@ Progress and messages for people go to stderr.
 | Exit | Meaning |
 | --- | --- |
 | 0 | done |
-| 1 | usage: a wrong argument, a reference that is not one, `--out` that is not a folder, a `--from` name that fits several devices |
+| 1 | usage: a wrong argument, a reference that is not one, `--out` that is not a folder, a `--from` or `--to` name that fits several devices |
 | 2 | not found: no such item or device |
 | 3 | sign-in: not enrolled, the token was refused, or the token cannot be stored |
 | 4 | the server cannot be reached, or failed; also `internal`, a bug in drop |
-| 5 | refused by a rule or a size: too large, no room, client too old, a write `get` will not make |
-| 6 | timed out waiting (reserved; nothing uses it yet) |
+| 5 | refused by a rule or a size: too large, no room, client or server too old, a write `get` will not make (`denied`), a destination or delivery that was refused or failed ([Sending to a machine](#sending-to-a-machine)) |
+| 6 | timed out waiting for a delivery: the machine is online but has not confirmed it yet |
 | 130 | interrupted (Ctrl-C) |
 
 ### Claude Code
 
 [skills/drop/SKILL.md](skills/drop/SKILL.md) is a Claude Code skill that teaches Claude Code to
 use the `drop` commands. To install it, see [docs/SETUP.md](docs/SETUP.md), step G5.
+
+## Sending to a machine
+
+A machine that runs the Drop agent takes deliveries: what you send to it is written into one of
+its folders, and a receipt says where it landed. A machine's folders are set on the machine itself
+(`drop agent roots`, [docs/SETUP.md](docs/SETUP.md), Part H); the web app and `--to` only choose
+among them. Each machine starts with two: `inbox` (`~/Drop` on Linux, `~/Downloads/Drop` on
+Windows) and `downloads` (`~/Downloads`).
+
+### From the command line
+
+`drop send` and `drop text` take `--to DEST`; `drop deliver REF --to DEST` sends an item that is
+already in the feed (`REF` as for `get`).
+
+| `DEST` | Where it goes |
+| --- | --- |
+| `thinkpad` | files and folders into its `inbox`; a text or link becomes a notification, and nothing is written |
+| `thinkpad:downloads` | into that folder |
+| `thinkpad:downloads/receipts/2026` | into a sub-folder of it, made if it is missing |
+| `thinkpad:notify` | a notification only, whatever the item |
+| `thinkpad:~/Downloads/receipts`, `thinkpad:C:\Users\o\Downloads\receipts` | a path inside one of its folders: the folder that holds it, and the rest as the sub-folder |
+
+The machine is named by its name or one of its aliases, without regard to case. A sub-folder is
+plain names joined by `/`: no `..`, drive letters or names Windows reserves.
+
+The command then waits up to 30 seconds for the receipt (`--timeout S` changes that, `--no-wait`
+returns at once) and prints one line per delivery:
+
+```text
+Delivered to thinkpad:inbox/build-output
+Queued for thinkpad:downloads — thinkpad is offline
+Failed on lark-server:inbox — Drop never writes there: a protected folder, or a file tools load on their own.
+```
+
+| Outcome | Exit | What to do |
+| --- | --- | --- |
+| delivered | 0 | `--json` gives the `path` and every rename |
+| queued: the machine is offline | 0 | nothing: it arrives when the machine's agent is back. Do not send it again |
+| the machine is online but has not confirmed it in time | 6 (`timed_out`) | look later with `drop status ID` |
+| failed, cancelled or expired | 5 (`delivery_failed`) | the receipt says why, for example `denied` |
+| refused before anything was sent: `unknown_root` (the hint lists the folders the machine accepts), `bad_sub`, or a server older than 0.3.0 (`server_too_old`) | 5 | correct the destination; an unknown machine is exit 2 (`unknown_device`) |
+| `delivery_missing`: the item was created, its delivery was not | 5 | the item is in the feed: `drop deliver ID --to DEST`, do not send it again |
+| interrupted while waiting (Ctrl-C) | 130 | the deliveries go on, and every id is printed: check `drop status` before sending again |
+
+In `--json` output each delivery's `status` is `delivered`, `queued` (waiting while its machine
+is offline), `pending` (waiting for an online machine to take it), `claimed` (being written),
+`failed`, `cancelled` or `expired`. `drop status ID` prints the receipts of an item's
+deliveries; ID is a delivery id, an item id, `latest` or `latest:KIND`.
+
+### What a delivery does on the machine
+
+- **It never overwrites.** A name already there gets a number (`report (1).pdf`,
+  `build-output (1)`), and the receipt lists every rename.
+- **A project folder arrives whole,** `CLAUDE.md`, `.vscode/` and the like inside it included
+  (`drop send` itself leaves `.git` out unless you add `--no-default-excludes`). What is refused
+  (`denied`): anything that would land in a protected folder (the same list as `drop get`'s, in
+  [docs/SETUP.md](docs/SETUP.md), Part H), and an item that is itself named like a file tools
+  load on their own (`CLAUDE.md`, `.claude`, `.mcp.json`, `.vscode`, `.envrc`, `.git`). Send the
+  folder that holds it instead, or fetch it on that machine with `drop get --allow-tool-files`.
+- **Every file is checked** against its checksum before it is put in place. On Windows each file
+  gets the Mark of the Web; on Linux a file's executable bit is kept. Nothing is opened or run
+  when it arrives. A text sent to a folder is written as a `.txt` file.
+- **A notification writes nothing.** Until the Windows desktop app (M5) there is no pop-up: the
+  item is marked "for this device" in a browser that is set to that machine (**Settings**,
+  **This browser is on**), and the receipt reads "Shown on mf-pc with a notification".
+- **A queued delivery waits as long as its item lives:** 30 days, or for ever if it is pinned.
+  If the item expires first, the receipt reads "Expired before thinkpad came online". Deleting
+  the item cancels its deliveries that have not arrived; so does removing the machine.
+
+### In the web app
+
+The composer's **To:** button chooses where new things go: the feed alone, or a machine's
+folder. A card's **Send to…** sends an item that is already in the feed. On a desktop you can
+also drag files, or a card, onto a machine in the sidebar to send it to that machine's inbox.
+Each card shows a receipt line per delivery, with **Retry** on a failed one and **Cancel** on
+one that has not arrived. Click a machine in the sidebar for its page: whether it is online, the
+folders it accepts, its recent deliveries, and **Remove this machine**.
 
 ## Limits and lifetimes
 
@@ -286,6 +379,7 @@ pnpm -C web dev
 | E | an acceptance checklist to run once |
 | F | automatic deploys on every green push to `main` |
 | G | the command line: listener T on the tailnet, adding machines, the Claude Code skill |
+| H | the agent on each machine: its folders, its deny list, running it at logon, upgrading |
 
 What you need: a Linux host with Docker, a domain on Cloudflare, a free Cloudflare Zero Trust
 team, and, for the command line, a Tailscale network with the host in it. The host needs no open
@@ -387,6 +481,10 @@ drop ──HTTPS on the tailnet──▶ tailscale serve :8443 ──▶ 127.0.0
   the request and the token presented there, never from a header. Tokens and enrolment codes are
   stored only as their SHA-256. T is published on the host's loopback address alone and reaches
   the tailnet through `tailscale serve`.
+- **Agents** are the `drop` command line running as a per-user service on each machine (a
+  systemd user unit on Linux, a Startup-folder shortcut on Windows). Each keeps a stream open to
+  T, which is how the server knows the machine is online; takes the deliveries meant for it;
+  and writes them through the same checked writer as `drop get`, with the same deny list.
 - **Files are stored once per content** (by SHA-256), so duplicates cost no space.
 - **Live updates** are a server-sent event stream; tabs also re-read the event log, so they
   catch up after a gap.
@@ -404,11 +502,16 @@ device token (`Authorization: Bearer ...`). Errors look like
 | Method and path | Purpose |
 | --- | --- |
 | `GET /me` | who you are, this device, limits and storage in use |
-| `GET /devices`, `POST /devices`, `PATCH /devices/{id}` | list, register and rename devices |
-| `GET /items`, `GET /items/{id}` | the feed, newest first (filters: `kind`, `from`, `since`, `pinned`), and one item |
-| `POST /items` | create a text, file or folder item from uploaded content |
+| `GET /devices`, `POST /devices`, `PATCH /devices/{id}` | list (with each machine's presence and folders), register and rename devices; a machine cannot be renamed |
+| `DELETE /devices/{id}` | W only: remove a machine (its token stops working, its open deliveries are cancelled) |
+| `GET /items`, `GET /items/{id}` | the feed, newest first (filters: `kind`, `from`, `since`, `pinned`), and one item, with its deliveries |
+| `POST /items` | create a text, file or folder item from uploaded content, optionally with a delivery (`deliver`) |
 | `DELETE /items/{id}` | delete an item |
 | `PUT /items/{id}/pin`, `DELETE /items/{id}/pin` | pin and unpin |
+| `PUT /items/{id}/seen` | mark an item for this device as seen |
+| `POST /items/{id}/deliveries` | deliver an item to a machine |
+| `GET /deliveries`, `GET /deliveries/{id}` | deliveries (filters: `target`, `status`, `dismissed`), and one |
+| `POST /deliveries/{id}/retry`, `POST /deliveries/{id}/cancel`, `PUT /deliveries/{id}/dismissed` | retry a failed delivery, cancel an open one, dismiss a finished one's notice |
 | `GET /items/{id}/files/{idx}` | download one file (supports byte ranges) |
 | `GET /items/{id}/files/{idx}/thumb` | its thumbnail |
 | `GET /items/{id}/zip` | a folder as a streamed zip |
@@ -418,8 +521,11 @@ device token (`Authorization: Bearer ...`). Errors look like
 | `GET /events` | the live event stream |
 | `POST /enroll-codes` | W only: a one-time code for enrolling a machine |
 
-T serves the item, upload, download and event routes above, `GET /me` and `GET /devices`, and
-three routes that need no token: `POST /api/v1/enroll` (a code for a device token),
+T serves the item, upload, download, delivery and event routes above, `GET /me` and
+`GET /devices`; the agent's own routes (`/agent/state`, `/agent/deliveries`, `/agent/events`, and
+claim, progress, complete and fail on `/deliveries/{id}/...`), which act only on deliveries to
+the calling machine; and three routes that need no token: `POST /api/v1/enroll` (a code for a
+device token, with `"replace": true` to take a live machine's name),
 `GET /client/` (the client's version and wheel name) and `GET /client/<wheel>` (the wheel). Every
 other path on T answers 404.
 
@@ -445,6 +551,7 @@ run after a change takes a couple of minutes; later runs take seconds.
 drop/common/     shared by server and client: ids, time, path and name rules, the safe writer, the envelope
 drop/server/     the FastAPI app: sign-in, both listeners, enrolment, uploads, items, downloads, events, sweeper
 drop/cli/        the drop command line
+drop/agent/      the per-machine agent behind drop agent: policy, deliveries, journal, service
 skills/drop/     the Claude Code skill
 web/             the React web app, its unit tests and Playwright tests
 deploy/          Dockerfile, compose file, deploy / restore / smoke scripts
@@ -461,7 +568,7 @@ checks, then builds the image and deploys.
 | --- | --- |
 | **M0** (done) | server and web feed |
 | **M1** (done) | a command line tool and a Claude Code skill: "send this to the feed" from a terminal |
-| M2 | agents on each machine: push straight into a folder on a named computer |
+| **M2** (done) | agents on each machine: push straight into a folder on a named computer |
 | M3 | a Claude connector, so claude.ai, desktop and mobile can use the feed |
 | M4 | phone app: the share sheet and notifications |
 | M5 | Windows desktop: tray icon, toasts, "Send to", a paste hotkey |

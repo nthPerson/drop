@@ -50,8 +50,9 @@ jobs:
       - run: pnpm -C web install --frozen-lockfile
       - run: pnpm -C web exec playwright install --with-deps chromium
       - run: pnpm -C web build
-      # Playwright starts the server itself (web/playwright.config.ts): DROP_ENV=test
-      # DROP_AUTH_MODE=dev DROP_PUBLIC_ORIGIN=http://127.0.0.1:8760 DROP_WEB_DIST=web/dist.
+      # Playwright starts the server itself (web/playwright.config.ts sets its environment:
+      # DROP_ENV=test, dev sign-in, a fresh data folder): both listeners, W on DROP_E2E_PORT
+      # (8760 unless set) and T on the next port, so specs can enrol a machine and act as its agent.
       # DROP_E2E_WEB_BUILT tells it the build above is done, so the server start is not timed with it.
       - run: pnpm -C web exec playwright test
         env:

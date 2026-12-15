@@ -11,7 +11,8 @@ The server has two listeners. W, on port 8760, serves the web app and is reachab
 Compose network: Cloudflare Access sits in front of `drop.nthperson.dev` and the server checks the
 Access login again on every request. T, on port 8761, serves the `drop` command line: Compose
 publishes it on the host's loopback address only, and `tailscale serve` makes it reachable from
-your tailnet (Part G). Parts A to F set up W; Part G adds T.
+your tailnet (Part G). Parts A to F set up W; Part G adds T; Part H adds the agent that
+receives deliveries on each machine.
 
 ## Part A: GitHub (once)
 
@@ -432,13 +433,17 @@ curl -s http://127.0.0.1:8761/client/
 ```
 
 The first shows `127.0.0.1:8761` and no other address; the second prints
-`{"version":"0.2.0","wheel":"nth_drop-0.2.0-py3-none-any.whl"}` (with the current version).
+`{"version":"0.3.0","wheel":"nth_drop-0.3.0-py3-none-any.whl"}` (with the current version).
 
 A port published on `127.0.0.1` is reachable from the host alone only with Docker Engine 28.0
 or later; earlier versions let other machines on the same LAN reach it too. Check with
 `docker version --format '{{.Server.Version}}'`, and upgrade Docker first if it is older.
 
 ### G3. Publish T on the tailnet (once)
+
+Every machine other than the host waits on this step: until it is done, only the host itself
+reaches T (enrolled with `--server http://127.0.0.1:8761`), and no other machine can enrol, send
+or run an agent. It is done by hand on the host, because it needs `sudo` there.
 
 The tailnet needs MagicDNS and HTTPS certificates (Tailscale admin console, **DNS**). Then on the
 host (with `sudo`, unless your user is Tailscale's operator):
@@ -486,14 +491,19 @@ Expect the same `{"version":...,"wheel":...}` line as in G2, then `404`.
 2. **Install and enrol**, on the new machine. The wheel's name is the one `/client/` gives (G3).
    The machine's name defaults to its host name in lower case; give each machine the name it has
    on your tailnet, with `--name` where the two differ. A name is lower-case letters, digits and
-   hyphens, and no browser may already use it (a refused enrolment leaves the code unused).
+   hyphens (at most 63, not starting or ending with a hyphen). Names are unique without regard
+   to case across browsers, phones and machines, and a machine's name is also checked against
+   the other machines' aliases (Part H). A name a live machine holds is refused (`name_taken`)
+   unless you add `--replace` (see "A lost or reinstalled machine" below); a browser's or
+   phone's name is never taken over. A refused enrolment leaves the code unused. A machine
+   cannot be renamed later: remove it in the web app and enrol it under the new name.
 
    **Linux:**
 
    ```bash
    command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh
    export PATH="$HOME/.local/bin:$PATH"
-   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.2.0-py3-none-any.whl"
+   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.3.0-py3-none-any.whl"
    drop enroll --server https://host.example.ts.net:8443 --name <name> <CODE>
    drop doctor
    ```
@@ -511,7 +521,7 @@ Expect the same `{"version":...,"wheel":...}` line as in G2, then `404`.
    ```powershell
    if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex" }
    $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
-   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.2.0-py3-none-any.whl"
+   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.3.0-py3-none-any.whl"
    drop enroll --server https://host.example.ts.net:8443 --name <name> <CODE>
    drop doctor
    ```
@@ -536,33 +546,287 @@ Expect the same `{"version":...,"wheel":...}` line as in G2, then `404`.
    $env:DROP_TOKEN_STORE = "file"
    ```
 
-3. **Check.** `drop doctor` prints five `ok` lines (config, server, token, version, clock). The
-   machine now shows in the web app's device list, and `drop machines` lists it.
+   The agent (Part H) reads the token the same way `drop` does. With `DROP_TOKEN_STORE=file`
+   set for the user, `drop agent service install` also puts `--token-store file` on the
+   agent's Startup shortcut, so the agent started at logon finds the token where `drop` saved
+   it.
+
+3. **Check.** `drop doctor` prints eight `ok` lines: config, server, token, version, clock, and
+   the three agent checks `agent_config`, `agent` and `presence`. On a machine without an agent
+   yet, those three say "No agent on this machine." (Part H sets one up). The machine now shows
+   in the web app's machine list, and `drop machines` lists it.
 
 **Upgrading a machine's client.** Run the same install line with `--reinstall` and the wheel
 name that `/client/` gives now:
 `uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/<wheel>"`.
 When the server needs a newer client than a machine has, its commands stop with
-`client_too_old` (exit 5) and say so.
+`client_too_old` (exit 5) and say so. On a machine that runs the agent, follow the upgrade order
+in Part H instead (on Windows the agent must be stopped first).
 
-**A lost or retired machine.** Enrol a machine (the replacement, or any you have) under the
-lost machine's name with a new code:
+**A lost or reinstalled machine.** Two cases:
 
-```bash
-drop enroll --server https://host.example.ts.net:8443 --name <lost name> <CODE>
-```
+- **The same machine, enrolled again** (its configuration was lost, its system reinstalled):
+  make a new code and enrol it under its old name with `--replace`. The server gives that name
+  a new token and the old one stops working at once; the command says it replaced the earlier
+  enrolment. `--replace` needs the 0.3.0 client: a 0.2.0 client is refused with `name_taken`
+  and has no such option, so upgrade it first.
 
-The server gives that name a new token and the old token stops working at once; the command
-says it replaced the earlier enrolment. If you used a machine that already had a name of its
-own, it is now enrolled as the lost one: make another code and enrol it again under its own
-name, `drop enroll --name <its own name> <CODE>`. The lost name then stays behind with a token
-nobody holds. Revoking a device in the web app comes with M2.
+  ```bash
+  drop enroll --server https://host.example.ts.net:8443 --name <name> --replace <CODE>
+  ```
+
+- **A machine that is gone for good** (lost, sold, retired): remove it in the web app. Click it
+  in the sidebar's **Machines** list, then **Remove this machine**, then **Remove**. Its token
+  stops working at once, deliveries still waiting for it are cancelled, and its agent, if it
+  still runs, stops. The name is free again: a machine enrolled under it later, with no
+  `--replace`, takes back the same entry, with its id and its delivery history, and its agent
+  reports its folders afresh.
+
+Never use `--replace` on a name without checking which computer holds it: it takes over that
+entry and signs that computer out. The web app's machine list, or `drop machines`, shows each
+machine with its platform and when it was last seen.
 
 ### G5. The Claude Code skill (once)
 
 `skills/drop/SKILL.md` teaches Claude Code to use the `drop` commands. Upload the `skills/drop`
 folder to claude.ai as a skill and check that it reaches Claude Code on your other machines, or
 copy the folder to `~/.claude/skills/drop/` on each machine that runs Claude Code.
+
+## Part H: Agents and deliveries
+
+The agent is `drop` itself, run as a background program for your user on each machine
+(`drop agent run`). It keeps a connection open to T, and while it does, the server shows the
+machine as online (and for 15 seconds after the connection drops, so a reconnect does not
+flicker). It takes the deliveries meant for this machine, writes each one into a folder named in
+this machine's `agent.toml`, and reports a receipt: where it landed, every rename, or why it
+failed. The server and the web app only choose among the folders the machine reported; what is
+written where is decided on the machine.
+
+Before you start, on each machine:
+
+- the host has published T on the tailnet (G3, done once with `sudo` on the host); without it
+  only the host itself can run an agent;
+- the machine is enrolled (G4) with the 0.3.0 client or newer, and the server runs 0.3.0 or
+  newer (an agent refuses an older server with `server_too_old`).
+
+### H1. Set up the agent (every machine)
+
+**Linux:**
+
+```bash
+drop agent init
+drop agent roots
+drop agent service install
+drop doctor
+```
+
+Over SSH without a terminal, call it by its full path, `~/.local/bin/drop` (G4).
+
+**Windows**, in PowerShell:
+
+```powershell
+drop agent init
+drop agent roots
+drop agent service install
+drop doctor
+```
+
+`drop agent init` writes `agent.toml` with two folders and creates them; `drop agent roots`
+lists the folders and says why any of them cannot be used; `drop agent service install` makes
+the agent start at logon and starts it now; `drop doctor` should then print eight `ok` lines,
+the agent's three among them (G4, step 3).
+
+| | Linux | Windows |
+| --- | --- | --- |
+| `agent.toml` | `~/.config/drop/agent.toml` (`$XDG_CONFIG_HOME/drop/` when that is set) | `%APPDATA%\Drop\agent.toml` |
+| `inbox` | `~/Drop` | `~/Downloads/Drop` |
+| `downloads` | `~/Downloads` | `~/Downloads` |
+| started at logon by | a systemd user unit, `~/.config/systemd/user/drop-agent.service` | a shortcut, `Drop agent.lnk`, in your Startup folder (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`) |
+
+`DROP_CONFIG_DIR` moves `agent.toml` with the rest of the configuration, as it does for `drop`.
+Beside `agent.toml`, the agent keeps its own files in a folder `agent/`: `journal.jsonl` (the
+deliveries it is writing), `status.json` (what it says about itself, which `drop doctor` and
+`drop agent service status` read), `agent.lock`, and `agent.log`, rotated at 1 MiB with three
+old files kept. The log holds ids and counts, never file names, paths or text.
+
+Neither service needs `drop` on `PATH`: both start the tool's own Python. The unit's line is
+
+```text
+ExecStart=<python> -P -m drop.cli agent run --runs-as systemd
+TimeoutStopSec=600
+```
+
+and the shortcut runs `pythonw.exe -P -m drop.cli agent run --runs-as startup --config-dir
+<configuration folder>` (plus `--token-store file` when you use the file store, G4), with no
+window. `-P` keeps Python from loading code from the folder it starts in, your home folder,
+where deliveries can land. `TimeoutStopSec=600` lets a stop wait for the delivery being written.
+systemd restarts an agent that fails, but not one that exited 3 or 5 (the token was refused,
+`agent.toml` is damaged, the server is too old, another agent already runs): fix the cause,
+then `drop agent service start`.
+
+On Linux the unit runs while you are logged in, and from boot only when lingering is on for
+your user. `drop agent service status` says when it is off ("Lingering is off: the agent stops
+when you log out"); `loginctl enable-linger` turns it on (with `sudo` if your system asks).
+
+**WSL.** A WSL distribution and its Windows host are two machines, each with its own
+enrolment (WSL's default name is `<host>-wsl`) and its own agent. WSL stops when Windows has
+no use for it, usually a little while after its last window closes, and its agent with it: the
+machine shows offline and deliveries to it queue until WSL runs again. `drop doctor` inside WSL
+says when WSL last started.
+
+### H2. Folders, denied paths and aliases
+
+These commands change `agent.toml` (they rewrite it whole, so comments you add by hand are
+lost); the agent reads it when it starts. After any change, run `drop agent service install`
+again: it restarts the agent.
+
+| Command | What it does |
+| --- | --- |
+| `drop agent roots` | lists the folders (`--json`: each with `alias`, `configured`, `path`, `usable`, and `problems`) |
+| `drop agent roots add ALIAS PATH` | adds a folder, or points `ALIAS` at another one. `ALIAS` is 1 to 32 lower-case letters, digits, `-` or `_`, starting with a letter, and never `notify`. The folder must exist |
+| `drop agent roots remove ALIAS` | stops deliveries into it; `inbox` can be pointed elsewhere but not removed |
+| `drop agent deny add PATH`, `drop agent deny remove PATH` | adds a path deliveries never go into on this machine, or removes one added this way; stored expanded and absolute |
+| `drop agent alias add NAME`, `drop agent alias remove NAME` | another machine name this machine answers to in `--to` (for example the name of a WSL or a host you reach it by) |
+| `drop agent init --force` | writes the defaults over the file, losing every folder, denied path and alias in it |
+
+A folder may be written as `~/...` or with variables (`$NAME`, `${NAME}`, and on Windows
+`%NAME%`); a variable that is not set makes that folder unusable, and in a denied path it makes
+the whole file unusable, so the agent will not start: a denied path must never quietly protect
+nothing. The systemd unit carries the variables `agent.toml` names, **as they were when you ran
+`drop agent service install`**: after adding an entry that names a new variable, run
+`drop agent service install` again. The unit file holds their values, so never name a secret
+variable in `agent.toml`.
+
+**Make the inbox a folder used for nothing else**, never your home folder or a folder other
+programs read on their own: anything sent to the machine without a folder named lands there,
+and Claude's connector (M3) will be able to write there and nowhere else.
+
+An alias that another device already has as its name or alias is refused by the server, never
+taken over; `drop machines` shows the aliases a machine was given.
+
+### H3. Where the agent never writes
+
+One deny list serves the agent and `drop get`. `agent.toml` can add to it, never take from it.
+A delivery that would write into any of these fails with `denied` ("Drop never writes there: a
+protected folder, or a file tools load on their own."), and a folder inside one cannot be a
+root (`drop agent roots add` refuses it; one written by hand is listed as not usable).
+
+- **On every system:** `~/.ssh`, `~/.claude`, `~/.gnupg`, `~/.gitconfig`, the bash and zsh
+  start-up files, under `~/.config` (on Linux, or `$XDG_CONFIG_HOME`) the folders `drop`,
+  `git`, `fish`, `autostart`, `systemd`, `environment.d` and `powershell`, and Drop's own
+  configuration folder (token and `agent.toml`).
+- **On Linux** also `~/.local/share/systemd` and `~/.local/share/applications` (or under
+  `$XDG_DATA_HOME`), `~/.local/bin`, `~/bin`, `~/.pam_environment`, `~/.xprofile`,
+  `~/.xsessionrc`, and the zsh files under `$ZDOTDIR`.
+- **On Windows** also the Start Menu (with Startup) under `%APPDATA%` and `%PROGRAMDATA%`,
+  `SendTo`, and the PowerShell profile folders in Documents (and in OneDrive).
+- **Dot names in the home folder:** nothing whose name starts with a dot is written straight
+  into your home folder, nor into a dot folder of it, unless the root itself is inside that dot
+  folder.
+- **Files tools load on their own:** an item that is itself named `.claude`, `CLAUDE.md`,
+  `CLAUDE.local.md`, `.mcp.json`, `.vscode`, `.envrc` or `.git` is refused, and so is a target
+  folder inside such a folder, and top-level names that would turn the target into a git
+  repository. The same names deeper inside a delivered folder are written: that is a project
+  being moved. The agent never lifts this; `drop get --allow-tool-files` does, for you only.
+
+**In WSL**, Windows' own folders are reachable through the mounted drive, so the agent there
+also refuses:
+
+- Windows' start-up and profile-script folders wherever they appear in a path;
+- inside a mounted Windows profile (`/mnt/c/Users/<name>`, or the same names under any mount
+  root), everything a home folder protects, Windows' `AppData/Roaming/Drop` included, and dot
+  folders. A delivered folder holding such a path, such as a copy of a Windows profile with its
+  dot folders, is refused as well: zip it first;
+- any name shaped like a Windows 8.3 short name (such as `REPORT~1.TXT`), because it can stand
+  for another folder on the mounted drive: rename the file. A root whose path goes through such
+  a name (such as `/mnt/c/PROGRA~1/x`) is not usable; spell the folder's long name.
+
+So in WSL keep roots off the Windows profile, or put them below its Downloads folder
+(`/mnt/c/Users/<name>/Downloads/...`).
+
+### H4. Running, stopping, removing
+
+| Command | Linux | Windows |
+| --- | --- | --- |
+| `drop agent service install` | writes the unit, enables it, (re)starts the agent | ends a running agent, writes the shortcut, starts the agent |
+| `drop agent service status` | whether the unit is active and enabled, and whether lingering is off | whether the shortcut is there and the agent runs, with its last heartbeat |
+| `drop agent service stop` | stops the agent; it finishes the delivery it is writing first (up to ten minutes) | ends the agent at once: a delivery being written is cut off, nothing more is written, and its receipt says `interrupted` when the agent next starts: **Retry** it |
+| `drop agent service start` | starts it | starts it, unless one runs |
+| `drop agent service uninstall` | stops and removes the unit | ends the agent and removes the shortcut |
+
+`drop agent run` runs the agent in a terminal instead, until Ctrl-C (it finishes the delivery in
+hand; a second Ctrl-C stops it at once). Only one agent runs per user and machine; a second one
+exits with `already_running`, and `service install` refuses while one runs in a terminal.
+
+A delivery is written into a staging folder inside the root (`.drop-staging-...`), each file
+checked against its checksum, then moved into place without replacing anything. If the agent
+stops in the middle, it never writes that delivery again by itself: the receipt says
+`interrupted`, and **Retry** in the web app is your choice to write it again (under a new name
+if part of it arrived).
+
+Removing a machine (G4, "A lost or reinstalled machine") ends its token, so its agent stops
+with `bad_token` and the service leaves it stopped. To bring the machine back, enrol it again
+under the same name (no `--replace` needed), then run `drop agent service start`.
+
+### H5. Receipts
+
+The web app and `drop status` word each receipt the same way (README, "Sending to a machine").
+The reasons a delivery can fail on the machine:
+
+| Code | Meaning |
+| --- | --- |
+| `denied` | the target is protected, or the item is named like a file tools load on their own (H3) |
+| `unknown_root` | the machine has no folder by that name (any more) |
+| `bad_path`, `path_too_long` | a name in the item is not allowed on this machine, or too long for this folder on Windows |
+| `no_mark_of_the_web` | the folder is on a Windows drive that cannot hold the Mark of the Web (FAT32, exFAT) |
+| `too_many_clashes` | too many files of the same name are there already |
+| `size_mismatch`, `hash_mismatch` | a file arrived different from the one sent |
+| `interrupted` | the agent stopped while writing this delivery |
+| `not_connector_safe`, `blocked_type` | for deliveries Claude's connector (M3) or the phone (M4) asks for: only the inbox, never a script or program |
+
+**Retry** sends a failed delivery again (a new attempt; it still never overwrites); it is
+refused when the item has been deleted or the machine removed. A receipt lists at most 20,000
+renames; when a delivery renamed more than fits, it reports only the renames of its top-level
+names. A delivery waiting for an offline machine expires with its item.
+
+### H6. Upgrading
+
+**The server first.** A push to `main` deploys it (Part F). Clients of 0.2.0 keep working
+against a 0.3.0 server, except that they cannot replace a live machine's name (they have no
+`--replace`).
+
+The 0.3.0 server's database upgrade makes device names unique without regard to case. Where two
+devices' names differ only in case, one keeps its name: a machine before a browser or phone;
+among machines, the one whose name is already lower case, else the oldest; among the others, the
+oldest. Each other one gets ` (` and the last four characters of its id `)` appended, or its
+whole id if that is taken too. Nothing is deleted, and every device keeps its id and token.
+Rename a renamed browser in Settings. A renamed machine cannot be renamed back: remove it and
+enrol it again under a new name. Before running `drop enroll CODE --name X --replace` after this
+upgrade, look in the web app's machine list for **which** computer holds `X` now (platform, last
+seen): `--replace` takes over that entry, and it may not be the computer you expect.
+
+**Then each machine**, with the wheel name `/client/` gives now. On a machine that has no agent
+yet (every machine coming from 0.2.0), run only the `uv tool install` line, then set the agent
+up with H1.
+
+- **Linux:** reinstall, then install the service again (the unit names the tool's Python, which
+  a reinstall can move), then check:
+
+  ```bash
+  uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.3.0-py3-none-any.whl"
+  drop agent service install
+  drop doctor
+  ```
+
+- **Windows:** stop the agent first, because Windows will not replace the files of a running
+  program; then reinstall and install the service again.
+
+  ```powershell
+  drop agent service stop
+  uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.3.0-py3-none-any.whl"
+  drop agent service install
+  drop doctor
+  ```
 
 ## Day-two
 
@@ -729,7 +993,7 @@ All commands run in `/srv/drop-stack` on `lark-server`.
   ended before moving anything holds no database file, only those links, and can be deleted.
 - **Upgrade.** Wait for the `image` job of the new commit to finish, then
   `./deploy.sh <new tag>`, then run the smoke test. If `/client/` now offers a newer client,
-  upgrade the machines too (G4).
+  upgrade the machines too, in the order H6 gives (on Windows the agent is stopped first).
 - **Roll back.** `deploy.sh` printed `previous tag: <tag>` when you upgraded; run
   `./deploy.sh <previous tag>`. If you lost the line, `docker image ls` lists the tags that are
   still on the host, and the Actions runs give the commit SHAs. Data is not rolled back: a newer
