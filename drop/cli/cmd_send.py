@@ -1,0 +1,79 @@
+"""`drop send` and `drop text`."""
+
+import argparse
+from pathlib import Path
+from typing import Any, TextIO
+
+from drop.cli.errors import EXIT_REFUSED, EXIT_USAGE, CliError
+from drop.cli.output import Context, Result
+from drop.cli.uploader import Progress, send_items
+from drop.cli.walk import DEFAULT_EXCLUDES, plan_send
+
+
+def register(subparsers: Any) -> None:
+    p = subparsers.add_parser("send", help="send files and folders to the feed")
+    p.add_argument("paths", nargs="+", metavar="PATH", help="files and folders to send")
+    p.add_argument("--note", metavar="T", help="a title for the item")
+    p.add_argument("--pin", action="store_true", help="keep the item until it is unpinned")
+    p.add_argument("--exclude", action="append", default=[], metavar="PATTERN",
+                   help="leave out files and folders whose name matches (repeatable)")
+    p.add_argument("--no-default-excludes", action="store_true",
+                   help=f"also send {', '.join(DEFAULT_EXCLUDES)}")
+    p.set_defaults(func=send)
+
+    p = subparsers.add_parser("text", help="send a text or a link to the feed")
+    p.add_argument("text", metavar="TEXT|-", help="the text, or - to read it from stdin")
+    p.add_argument("--pin", action="store_true", help="keep the item until it is unpinned")
+    p.set_defaults(func=text)
+
+
+def progress_reporter(stream: TextIO) -> Progress | None:
+    """Writes upload progress to `stream` when it is a terminal; None otherwise."""
+    if not stream.isatty():
+        return None
+
+    def report(done: int, total: int) -> None:
+        stream.write(f"\r{done * 100 // total if total else 100:3d}% of {total} bytes")
+        if done >= total:
+            stream.write("\n")
+        stream.flush()
+
+    return report
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}{'' if n == 1 else 's'}"
+
+
+def send(args: argparse.Namespace, ctx: Context) -> Result:
+    excludes = (() if args.no_default_excludes else DEFAULT_EXCLUDES) + tuple(args.exclude)
+    items, skipped = plan_send([Path(p) for p in args.paths], excludes=excludes)
+    if not items:
+        raise CliError("nothing_to_send", "Nothing was sent: every path was left out.",
+                       exit_code=EXIT_REFUSED,
+                       hint="Symlinks and special files are never sent.")
+    api = ctx.api()
+    server = api.get_json("/api/v1/me")["server"]
+    created, uploaded, reused = send_items(api, items, note=args.note, pin=args.pin,
+                                           server=server,
+                                           progress=progress_reporter(ctx.stderr))
+    summary = [{k: i[k] for k in ("id", "kind", "title", "total_bytes", "file_count")}
+               for i in created]
+    lines = [f"Sent {planned.title} ({i['kind']}, {_count(i['file_count'], 'file')}, "
+             f"{_count(i['total_bytes'], 'byte')}) as {i['id']}."
+             for planned, i in zip(items, summary, strict=True)]
+    lines += [f"Skipped {s.rel} ({s.reason})." for s in skipped]
+    lines.append(f"Uploaded {_count(uploaded, 'byte')}; {_count(reused, 'byte')} "
+                 "were already on the server.")
+    return Result({"items": summary,
+                   "skipped": [{"path": s.rel, "reason": s.reason} for s in skipped],
+                   "uploaded_bytes": uploaded, "reused_bytes": reused}, lines)
+
+
+def text(args: argparse.Namespace, ctx: Context) -> Result:
+    body = (ctx.stdin.read() if args.text == "-" else args.text).strip()
+    if not body:
+        raise CliError("empty_text", "There is no text to send.", exit_code=EXIT_USAGE)
+    item = ctx.api().post_json("/api/v1/items", {"kind": "text", "text": body, "pin": args.pin})
+    return Result({"item": {"id": item["id"], "kind": item["kind"]}},
+                  [f"Sent {item['kind']} as {item['id']}."])

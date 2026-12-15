@@ -15,12 +15,12 @@ from typing import Any, NoReturn, TextIO
 
 import httpx
 
-from drop.cli import cmd_basic
+from drop.cli import cmd_basic, cmd_send
 from drop.cli.errors import EXIT_INTERRUPTED, EXIT_USAGE, CliError
 from drop.cli.output import Context, Result
 from drop.common.version import VERSION
 
-COMMANDS = (cmd_basic,)
+COMMANDS = (cmd_basic, cmd_send)
 
 
 class _Parser(argparse.ArgumentParser):
