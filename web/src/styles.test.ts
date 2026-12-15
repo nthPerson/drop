@@ -223,3 +223,72 @@ test("what a card drop became sits under the machines as the failure does, its l
   expect(line).toContain("font-size: 13px");
   expect(line).not.toMatch(/var\(--(online|offline|connecting|transferring|completed|failed)\)/);
 });
+
+// ---- Task 14: for this device, unread ----------------------------------------------------------
+
+/** WCAG 2 contrast ratio of two `#RRGGBB` colours. */
+function contrast(a: string, b: string): number {
+  const lum = (hex: string) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+    const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  };
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+test("a card for this device: a --primary edge, and while unread a 3 px --selected ring", () => {
+  expect(ruleFor(css, ".card-for-me")).toContain("border-color: var(--primary)");
+  expect(ruleFor(css, ".card-unread")).toContain("box-shadow: 0 0 0 3px var(--selected)");
+});
+
+test('the "for this device" label: --selected fill, --text words; the unread dot a --primary disc', () => {
+  const label = ruleFor(css, ".for-me-label");
+  expect(label).toContain("background: var(--selected)");
+  expect(label).toContain("color: var(--text)");
+  const dot = ruleFor(css, ".unread-dot");
+  expect(dot).toContain("background: var(--primary)");
+  expect(dot).toContain("border-radius: 50%");
+});
+
+test.each([
+  ["light", LIGHT],
+  ["dark", DARK],
+])("for this device reads in the %s theme: the label's words 4.5:1, the dot and the edge 3:1", (_theme, p) => {
+  // The label's words on its fill.
+  expect(contrast(p.text, p.selected)).toBeGreaterThanOrEqual(4.5);
+  // The dot, on either card colour.
+  expect(contrast(p.primary, p.received)).toBeGreaterThanOrEqual(3);
+  expect(contrast(p.primary, p.sent)).toBeGreaterThanOrEqual(3);
+  // The edge, between the ring (or the canvas, once seen) and the card.
+  for (const next of [p.selected, p.canvas, p.received, p.sent]) expect(contrast(p.primary, next)).toBeGreaterThanOrEqual(3);
+  // The Feed row's count: muted figures on the sidebar, or on the current row's fill.
+  expect(contrast(p.muted, p.surface)).toBeGreaterThanOrEqual(4.5);
+  expect(contrast(p.muted, p.selected)).toBeGreaterThanOrEqual(4.5);
+});
+
+test("the unread ring is no more than a halo: --selected cannot reach 3:1, so the dot carries the state", () => {
+  // UI §5.2 draws the ring in --selected, 1.0 to 1.4:1 against the canvas in both themes. It is
+  // never the only mark: the dot (3:1 and up, above) and its "Unread" name say the same thing.
+  for (const p of [LIGHT, DARK]) expect(contrast(p.selected, p.canvas)).toBeLessThan(3);
+  expect(ruleFor(css, ".unread-dot")).not.toContain("var(--selected)");
+});
+
+test("nothing about unread moves: no transition or animation on the ring, the dot or the label", () => {
+  for (const sel of [".card-for-me", ".card-unread", ".unread-dot", ".for-me-label"]) {
+    expect(ruleFor(css, sel)).not.toMatch(/transition|animation/);
+  }
+  expect(css).not.toMatch(/\.(card-unread|unread-dot|card-for-me|for-me-label)[^{]*{[^}]*(transition|animation)/);
+});
+
+test("forced colours: the dot and the label keep a system-coloured mark", () => {
+  const forced = mediaBlocks("(forced-colors: active)").join("\n");
+  expect(ruleFor(forced, ".unread-dot")).toContain("background: CanvasText");
+  expect(ruleFor(forced, ".for-me-label")).toContain("border: 1px solid CanvasText");
+});
+
+test("the Feed row's unread count is the same muted figures as the Pinned count", () => {
+  const count = ruleFor(css, ".nav-count");
+  expect(count).toContain("color: var(--muted)");
+  expect(count).toContain("margin-left: auto");
+});

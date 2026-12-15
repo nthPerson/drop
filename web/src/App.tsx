@@ -83,7 +83,7 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
   const { devices, error: devicesError, reload: reloadDevices } = useDevices(activity);
   // The composer's sending and its "To:", for the machine list's drop targets and a machine's page.
   const composer = useComposerBridge();
-  const { server, pinned } = useFigures(me, activity);
+  const { server, pinned, unread } = useFigures(me, activity);
 
   const onActivity = useCallback(() => setActivity((n) => n + 1), []);
   const onSent = useCallback(
@@ -164,7 +164,15 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
       <div className={wide ? "shell shell-wide" : "shell"} inert={sheetOpen || previewId !== null || undefined}>
         {wide ? (
           <>
-            <Sidebar me={me} view={view} machine={machineName} server={server} pinned={pinned} {...deviceProps} />
+            <Sidebar
+              me={me}
+              view={view}
+              machine={machineName}
+              server={server}
+              pinned={pinned}
+              unread={unread}
+              {...deviceProps}
+            />
             <header className="topbar titlebar">
               <h1 className="view-title" tabIndex={-1} ref={titleRef}>
                 {title}
@@ -183,9 +191,12 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
           />
         )}
         {/* The feed and the composer stay mounted in every view, hidden outside the feed, so uploads,
-            a half-written message, the scroll position and the event stream survive a visit elsewhere. */}
+            a half-written message, the scroll position and the event stream survive a visit elsewhere.
+            A list is loaded afresh for each device this browser is on: which items are marked for it,
+            and which it has seen, are that device's. */}
         <div className="feed-view" hidden={view !== "feed"}>
           <Feed
+            key={me.device.id}
             onActivity={onActivity}
             sent={sent}
             devices={devices}
@@ -214,6 +225,7 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
         {view === "pinned" && (
           <>
             <Feed
+              key={me.device.id}
               query="pinned=true"
               matches={isPinned}
               empty={PINNED_EMPTY}

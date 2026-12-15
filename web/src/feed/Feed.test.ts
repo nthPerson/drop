@@ -278,3 +278,28 @@ test("dismissing the feed's last notice moves the focus to the view's h1, not to
   h1.remove();
   vi.unstubAllGlobals();
 });
+
+describe("a feed loaded afresh (the device this browser is on changed)", () => {
+  const A = "01JF0000000000000000000AAA";
+  const B = "01JF0000000000000000000BBB";
+  afterEach(() => vi.unstubAllGlobals());
+
+  test("takes the item sent before it was mounted from its first page, never the earlier copy", async () => {
+    // The copy the composer got back while this browser was another device: marked for that one.
+    const before = item(A, { for_this_device: true });
+    let answer: ((r: Response) => void) | null = null;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));
+    const props = { devices: null, thisDeviceId: "01JF0000000000000000000ME0", wide: true, onOpen: () => {} };
+    const { rerender } = render(createElement(Feed, { ...props, sent: before }));
+    await act(async () => {});
+    expect(screen.queryByText(`item ${A}`)).toBeNull();
+    expect(document.querySelector(".card-for-me")).toBeNull();
+    await act(async () => answer?.(new Response(JSON.stringify(page([A], null)), { status: 200 })));
+    expect(screen.getByText(`item ${A}`)).toBeVisible();
+    expect(document.querySelector(".card-for-me")).toBeNull();
+
+    // Something sent from now on shows at once, as before.
+    rerender(createElement(Feed, { ...props, sent: item(B) }));
+    expect(screen.getByText(`item ${B}`)).toBeVisible();
+  });
+});

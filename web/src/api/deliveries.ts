@@ -134,3 +134,14 @@ export function renameText(r: DeliveryResult["renames"][number]): string {
 export function moreText(count: number): string {
   return `and ${count} more`;
 }
+
+/** The label on a card delivered to the device this browser is on (UI §5.2). */
+export const FOR_THIS_DEVICE = "for this device";
+
+/** What the dot on such a card says, until it is seen. */
+export const UNREAD = "Unread";
+
+/** The Feed row's count of unread items for this device, as assistive technology reads it. */
+export function unreadCountText(count: number): string {
+  return `${count} unread for this device`;
+}

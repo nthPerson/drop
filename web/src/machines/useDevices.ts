@@ -67,12 +67,26 @@ export function useDevices(refreshKey: number): { devices: DeviceInfo[] | null; 
 }
 
 /**
- * `/me`'s figures (storage, the pinned count), starting from the copy the app was opened with and
- * fetched again after activity, under the same debounce as the devices. A failure keeps the last
- * figures; the feed and the banner report connection problems.
+ * `/me`'s figures (storage, the pinned count, the unread count), starting from the copy the app was
+ * opened with and fetched again after activity, under the same debounce as the devices. A failure
+ * keeps the last figures; the feed and the banner report connection problems.
+ *
+ * `unread` is per device: when `me.device` changes (Settings, another tab, a fallback) `/me` is
+ * fetched again at once, and until an answer for that device is in, the count is 0 rather than
+ * another device's.
  */
-export function useFigures(me: Me, refreshKey: number): { server: ServerLimits; pinned: number } {
-  const { data } = useRefreshed<Me>("/me", refreshKey);
+export function useFigures(me: Me, refreshKey: number): { server: ServerLimits; pinned: number; unread: number } {
+  const { data, reload } = useRefreshed<Me>("/me", refreshKey);
+  const device = me.device?.id ?? null;
+  // The device the copy the app was opened with answered for: its counts are good for that one only.
+  const [opened] = useState(device);
+  const shownFor = useRef(device);
+  useEffect(() => {
+    if (shownFor.current === device) return;
+    shownFor.current = device;
+    reload();
+  }, [device, reload]);
   const fresh = data ?? me;
-  return { server: fresh.server, pinned: fresh.counts.pinned };
+  const answeredFor = data ? (data.device?.id ?? null) : opened;
+  return { server: fresh.server, pinned: fresh.counts.pinned, unread: answeredFor === device ? fresh.counts.unread : 0 };
 }

@@ -1,3 +1,4 @@
+import { unreadCountText } from "../api/deliveries";
 import type { DeviceInfo, ServerLimits } from "../api/types";
 import type { RegisteredMe } from "../device/DeviceGate";
 import type { Route } from "../lib/route";
@@ -30,10 +31,12 @@ interface Props {
   server: ServerLimits;
   /** Live pinned items, from `/me`. */
   pinned: number;
+  /** Live items for this device it has not seen, from `/me`. */
+  unread: number;
 }
 
 /** The desktop sidebar: who this is, the views, the machines and phones, and storage at the bottom. */
-export function Sidebar({ me, view, machine, devices, devicesError, onRetryDevices, onNavigate, server, pinned }: Props) {
+export function Sidebar({ me, view, machine, devices, devicesError, onRetryDevices, onNavigate, server, pinned, unread }: Props) {
   return (
     <aside className="sidebar" aria-label="Drop">
       <div className="sidebar-head">
@@ -51,6 +54,16 @@ export function Sidebar({ me, view, machine, devices, devicesError, onRetryDevic
         >
           <FeedIcon />
           Feed
+          {/* Named as a graphic, so the row's name is "Feed" then the count's words (the space keeps
+              the two apart). Not a live region: it changes quietly as items are seen. */}
+          {unread > 0 && (
+            <>
+              {" "}
+              <span className="nav-count" role="img" aria-label={unreadCountText(unread)}>
+                {unread}
+              </span>
+            </>
+          )}
         </RouteLink>
         <PinnedRow view={view} count={pinned} onNavigate={onNavigate} />
       </nav>

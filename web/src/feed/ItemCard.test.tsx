@@ -582,3 +582,159 @@ test("pressing on a text card's words keeps them selectable (not draggable); pre
   fireEvent.pointerDown(card.querySelector(".card-head") as Element);
   expect(card).toHaveAttribute("draggable", "true");
 });
+
+// ---- Task 14: for this device, the seen rule -------------------------------------------------
+
+describe("for this device", () => {
+  const SEEN = "/api/v1/items/01JFAKEITEM0000000000000000/seen";
+  const forMe = (over: Partial<Item> = {}) => text({ for_this_device: true, seen: false, ...over });
+  /** Records the order of the seen PUT and other calls; `seenAnswer` is what the PUT gets. */
+  let order: string[];
+  let seenAnswer: () => Promise<Response>;
+  const seenPuts = () => order.filter((o) => o === "seen").length;
+  beforeEach(() => {
+    order = [];
+    seenAnswer = async () => new Response(JSON.stringify({ item_id: "x", seen_at: "2026-12-14T10:43:00Z" }), { status: 200 });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === SEEN && init?.method === "PUT") {
+          order.push("seen");
+          return seenAnswer();
+        }
+        order.push(`${init?.method ?? "GET"} ${url}`);
+        return new Response(JSON.stringify(forMe({ pinned: true })), { status: 200 });
+      }),
+    );
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      clipboard: { writeText: vi.fn(async () => void order.push("clipboard")) },
+    });
+  });
+
+  test("an unseen card for this device has .card-for-me.card-unread, the label and the Unread dot", () => {
+    const { container } = render(card(forMe()));
+    const article = container.querySelector("article") as HTMLElement;
+    expect(article).toHaveClass("card", "card-received", "card-for-me", "card-unread");
+    expect(within(article).getByText("for this device")).toBeVisible();
+    expect(within(article).getByRole("img", { name: "Unread" })).toBeVisible();
+  });
+
+  test("clicking Copy sends the seen PUT before the clipboard write", async () => {
+    render(card(forMe()));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    });
+    expect(order).toEqual(["seen", "clipboard"]);
+    expect(within(screen.getByTestId("card-actions")).getByText("Copied")).toBeVisible();
+  });
+
+  test("once the server has it, the card loses .card-unread and the dot but keeps the label", async () => {
+    const { container } = render(card(forMe()));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    });
+    const article = container.querySelector("article") as HTMLElement;
+    expect(article).toHaveClass("card-for-me");
+    expect(article).not.toHaveClass("card-unread");
+    expect(screen.queryByRole("img", { name: "Unread" })).toBeNull();
+    expect(screen.getByText("for this device")).toBeVisible();
+  });
+
+  test("a seen card keeps the label but loses .card-unread", () => {
+    const { container } = render(card(forMe({ seen: true })));
+    const article = container.querySelector("article") as HTMLElement;
+    expect(article).toHaveClass("card-for-me");
+    expect(article).not.toHaveClass("card-unread");
+    expect(screen.getByText("for this device")).toBeVisible();
+    expect(screen.queryByRole("img", { name: "Unread" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(seenPuts()).toBe(0);
+  });
+
+  test("a card not for this device has none of it and sends nothing when used", () => {
+    const { container } = render(card(text()));
+    const article = container.querySelector("article") as HTMLElement;
+    expect(article).not.toHaveClass("card-for-me");
+    expect(article).not.toHaveClass("card-unread");
+    expect(screen.queryByText("for this device")).toBeNull();
+    expect(screen.queryByRole("img", { name: "Unread" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(seenPuts()).toBe(0);
+  });
+
+  test.each([
+    ["Send to…", true],
+    ["Pin", true],
+    ["Delete", true],
+    ["More actions", false],
+  ])("%s marks it seen first (wide=%s)", (name, wide) => {
+    render(card(forMe(), wide));
+    fireEvent.click(screen.getByRole("button", { name }));
+    expect(order[0]).toBe("seen");
+  });
+
+  test("opening its own preview from the name marks it seen; a receipt's button does too", () => {
+    const onOpen = vi.fn();
+    const file = forMe({
+      kind: "file",
+      text: null,
+      file_count: 1,
+      entries: [{ idx: 0, path: "report.pdf", type: "file", size: 10, mime: "application/pdf", has_thumb: false }],
+    });
+    const { unmount } = render(card(file, true, { onOpen }));
+    fireEvent.click(screen.getByRole("button", { name: "report.pdf" }));
+    expect(onOpen).toHaveBeenCalled();
+    expect(seenPuts()).toBe(1);
+    unmount();
+
+    order = [];
+    render(card(forMe({ deliveries: [failedDelivery] })));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(order[0]).toBe("seen");
+  });
+
+  test("a failing seen PUT never breaks the action: Copy still copies, and the card stays unread", async () => {
+    seenAnswer = async () => {
+      throw new TypeError("offline");
+    };
+    const { container } = render(card(forMe()));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    });
+    expect(order).toEqual(["seen", "clipboard"]);
+    expect(within(screen.getByTestId("card-actions")).getByText("Copied")).toBeVisible();
+    expect(container.querySelector("article")).toHaveClass("card-unread");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  test("a seen PUT that never answers does not hold the action up", async () => {
+    seenAnswer = () => new Promise<Response>(() => {});
+    render(card(forMe()));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    });
+    expect(order).toEqual(["seen", "clipboard"]);
+    // A second use while it is in flight sends no second PUT.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    });
+    expect(seenPuts()).toBe(1);
+  });
+
+  test("on the phone the label has its own line under the header; the dot stays in the header", () => {
+    const { container } = render(card(forMe(), false));
+    const head = container.querySelector(".card-head") as HTMLElement;
+    expect(within(head).getByRole("img", { name: "Unread" })).toBeVisible();
+    expect(within(head).queryByText("for this device")).toBeNull();
+    const label = screen.getByText("for this device");
+    expect(head.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  test("on desktop the label and the dot follow the time in the header", () => {
+    const { container } = render(card(forMe()));
+    const head = container.querySelector(".card-head") as HTMLElement;
+    expect(within(head).getByText("for this device")).toBeVisible();
+    expect(within(head).getByRole("img", { name: "Unread" })).toBeVisible();
+  });
+});

@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import type { DeviceInfo } from "../api/types";
+import type { Device, DeviceInfo } from "../api/types";
 import { LIMITS, makeMe } from "../test/factories";
 import { REFRESH_DEBOUNCE_MS, useDevices, useFigures } from "./useDevices";
 
@@ -121,10 +121,10 @@ test("useFigures follows the same rule: one /me for a burst, the first load imme
   serve(() => json(200, makeMe({ server: { ...LIMITS, used_bytes: 1024 }, counts: { pinned, unread: 0 } })));
   const me = makeMe({ counts: { pinned: 1, unread: 0 } });
   const { result, rerender } = renderHook(({ k }) => useFigures(me, k), { initialProps: { k: 0 } });
-  expect(result.current).toEqual({ server: LIMITS, pinned: 1 });
+  expect(result.current).toEqual({ server: LIMITS, pinned: 1, unread: 0 });
   await act(() => vi.advanceTimersByTimeAsync(0));
   expect(calls("/api/v1/me")).toBe(1);
-  expect(result.current).toEqual({ server: { ...LIMITS, used_bytes: 1024 }, pinned: 2 });
+  expect(result.current).toEqual({ server: { ...LIMITS, used_bytes: 1024 }, pinned: 2, unread: 0 });
 
   pinned = 0;
   for (let k = 1; k <= 10; k++) {
@@ -143,5 +143,36 @@ test("useFigures keeps the last figures when /me fails", async () => {
   const { result } = renderHook(() => useFigures(me, 0));
   await vi.waitFor(() => expect(calls("/api/v1/me")).toBe(1));
   await act(async () => {});
-  expect(result.current).toEqual({ server: LIMITS, pinned: 3 });
+  expect(result.current).toEqual({ server: LIMITS, pinned: 3, unread: 0 });
+});
+
+test("useFigures: the unread count is the device's own; a new device fetches /me at once and shows 0 until it answers", async () => {
+  vi.useFakeTimers();
+  const LARK: Device = { id: "01JF00000000000000000LARK0", name: "lark-server", kind: "machine" };
+  const PC: Device = { id: "01JF0000000000000000000ME0", name: "mf-pc", kind: "browser" };
+  const unread: Record<string, number> = { [LARK.id]: 4, [PC.id]: 0 };
+  let device = LARK;
+  let answer: (() => void) | null = null;
+  fetchMock = vi.fn(async () => {
+    const asked = device;
+    if (asked === PC) await new Promise<void>((done) => (answer = done)); // held until released
+    return json(200, makeMe({ device: asked, counts: { pinned: 0, unread: unread[asked.id] } }));
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const opened = makeMe({ device: LARK, counts: { pinned: 0, unread: 3 } });
+  const { result, rerender } = renderHook(({ me }) => useFigures(me, 0), { initialProps: { me: opened } });
+  expect(result.current.unread).toBe(3); // the copy the app was opened with, for lark-server
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(result.current.unread).toBe(4);
+
+  // "Not on a machine": the shown device changes, its counts are not lark-server's.
+  device = PC;
+  rerender({ me: { ...opened, device: PC } });
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(calls("/api/v1/me")).toBe(2); // at once, not after the debounce
+  expect(result.current.unread).toBe(0);
+  unread[PC.id] = 2;
+  await act(async () => answer?.());
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(result.current.unread).toBe(2);
 });

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { DEVICE_KEY } from "../api/client";
 import type { Device, DeviceInfo, Item } from "../api/types";
 import { App } from "../App";
+import { FOLLOW_RETRIES, FOLLOW_RETRY_MS } from "../device/DeviceGate";
 import { BROWSER_DEVICE_KEY } from "../machines/browserOn";
 import { LIMITS, makeDevice, makeItem, makeMe } from "../test/factories";
 
@@ -42,6 +43,8 @@ const asDevice = ({ id, name, kind }: Device): Device => ({ id, name, kind });
 /** The server's live devices; `DELETE` and `PATCH` change them. */
 let live: DeviceInfo[];
 let failDevices: boolean;
+/** `/me`'s `counts.unread` for each device id (0 for any other). */
+let unreadFor: Record<string, number>;
 let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
 const calls = (url: string, method = "GET") =>
   fetchMock.mock.calls.filter((c) => c[0] === url && (c[1]?.method ?? "GET") === method).length;
@@ -54,10 +57,14 @@ function serve() {
     THINKPAD,
   ];
   failDevices = false;
+  unreadFor = {};
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     // `/me` answers for the device the request names, as the server does.
     const named = live.find((d) => d.id === new Headers(init?.headers).get("X-Drop-Device"));
-    if (url === "/api/v1/me") return json({ ...ME, device: named ? asDevice(named) : null });
+    if (url === "/api/v1/me") {
+      const unread = named ? (unreadFor[named.id] ?? 0) : 0;
+      return json({ ...ME, device: named ? asDevice(named) : null, counts: { ...ME.counts, unread } });
+    }
     if (url === "/api/v1/devices") {
       if (failDevices) return new Response(JSON.stringify({ error: { code: "internal", message: "No." } }), { status: 500 });
       return json({ devices: live });
@@ -709,5 +716,229 @@ describe("deleting from the preview", () => {
     expect(title).toHaveAttribute("tabindex", "-1");
     expect(title).toHaveFocus();
     expect(document.activeElement).not.toBe(document.body);
+  });
+});
+
+// ---- Task 14: the unread count, following the device -----------------------------------------
+
+describe("the unread count on the Feed row", () => {
+  const feedRow = async () => within(await screen.findByRole("complementary")).getByRole("link", { name: /^Feed/ });
+
+  test("counts.unread: 2 shows 2 on the Feed row, labelled 2 unread for this device", async () => {
+    unreadFor[THIS.id] = 2;
+    render(<App />);
+    const row = await feedRow();
+    await vi.waitFor(() => expect(row).toHaveTextContent(/^Feed 2$/));
+    const count = within(row).getByText("2");
+    expect(count).toHaveAttribute("aria-label", "2 unread for this device");
+    expect(row).toHaveAccessibleName("Feed 2 unread for this device");
+  });
+
+  test("0 shows nothing", async () => {
+    render(<App />);
+    const row = await feedRow();
+    await settle();
+    expect(row).toHaveTextContent(/^Feed$/);
+    expect(row).toHaveAccessibleName("Feed");
+    expect(screen.queryByLabelText(/unread for this device/)).toBeNull();
+  });
+
+  test("it follows /me after feed activity, and is no live region that speaks on each change", async () => {
+    unreadFor[THIS.id] = 2;
+    render(<App />);
+    const row = await feedRow();
+    await vi.waitFor(() => expect(row).toHaveTextContent(/^Feed 2$/));
+    for (let el: HTMLElement | null = within(row).getByText("2"); el; el = el.parentElement) {
+      expect(el).not.toHaveAttribute("aria-live");
+      expect(el.getAttribute("role") ?? "").not.toMatch(/status|alert|log/);
+    }
+    unreadFor[THIS.id] = 1;
+    act(() => feedActivity.current?.());
+    await vi.waitFor(() => expect(row).toHaveTextContent(/^Feed 1$/), { timeout: 2000 });
+    expect(within(row).getByText("1")).toHaveAttribute("aria-label", "1 unread for this device");
+    unreadFor[THIS.id] = 0;
+    act(() => feedActivity.current?.());
+    await vi.waitFor(() => expect(row).toHaveTextContent(/^Feed$/), { timeout: 2000 });
+  });
+
+  test("the phone layout shows no count, in the bar or the menu", async () => {
+    narrow();
+    unreadFor[THIS.id] = 2;
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Menu" }));
+    await settle();
+    expect(screen.queryByLabelText(/unread for this device/)).toBeNull();
+    expect(screen.queryByText(/unread/i)).toBeNull();
+  });
+});
+
+describe("when the device this browser is on changes", () => {
+  const ITEM = "01JF00000000000000000ITEM1";
+  /** One text, delivered to lark-server: for this device only when the request names lark-server. */
+  function serveFeed() {
+    const shellRoutes = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const viewer = new Headers(init?.headers).get("X-Drop-Device");
+      const item = makeItem({ id: ITEM, kind: "text", text: "for lark", sender: OTHER, for_this_device: viewer === LARK.id });
+      if (url === "/api/v1/items?limit=50") return json({ items: [item], next_before: null });
+      if (url === `/api/v1/items/${ITEM}`) return json(item);
+      return shellRoutes(url, init);
+    });
+  }
+  const label = () => document.querySelector(".card-for-me");
+  const sidebarDevice = () => within(screen.getByRole("complementary")).getByText(/this device:/);
+
+  beforeEach(() => {
+    realFeed.on = true;
+    vi.stubGlobal(
+      "EventSource",
+      class {
+        static CLOSED = 2;
+        readyState = 1;
+        addEventListener() {}
+        close() {}
+      },
+    );
+    localStorage.setItem(BROWSER_DEVICE_KEY, THIS.id);
+    localStorage.setItem(DEVICE_KEY, LARK.id);
+    unreadFor[LARK.id] = 1;
+    serveFeed();
+  });
+
+  test("picked in Settings or cleared there: the feed and /me are fetched again at once, no stale mark stays", async () => {
+    unreadFor[THINKPAD.id] = 3;
+    history.replaceState(null, "", "/#/settings");
+    render(<App />);
+    await vi.waitFor(() => expect(label()).not.toBeNull());
+    expect(screen.getByRole("img", { name: "Unread", hidden: true })).toBeInTheDocument();
+    const row = within(screen.getByRole("complementary")).getByRole("link", { name: /^Feed/ });
+    await vi.waitFor(() => expect(row).toHaveTextContent(/^Feed 1$/));
+    await screen.findByRole("option", { name: "thinkpad" });
+
+    holdTimers(); // nothing below may wait for the 500 ms refetch after events
+    const browserOn = screen.getByLabelText("This browser is on");
+    fireEvent.change(browserOn, { target: { value: THINKPAD.id } }); // another machine
+    await settle();
+    expect(sidebarDevice()).toHaveTextContent("this device: thinkpad");
+    expect(label()).toBeNull();
+    expect(screen.queryByText("for this device")).toBeNull();
+    expect(screen.queryByRole("img", { name: "Unread", hidden: true })).toBeNull();
+    expect(row).toHaveTextContent(/^Feed 3$/); // thinkpad's own count, fetched at once
+
+    fireEvent.change(browserOn, { target: { value: "" } }); // Not on a machine
+    await settle();
+    expect(sidebarDevice()).toHaveTextContent("this device: mf-pc");
+    expect(label()).toBeNull();
+    expect(row).toHaveTextContent(/^Feed$/);
+
+    unreadFor[LARK.id] = 2; // changed meanwhile: an old answer would say 1
+    fireEvent.change(browserOn, { target: { value: LARK.id } });
+    await settle();
+    expect(sidebarDevice()).toHaveTextContent("this device: lark-server");
+    expect(label()).not.toBeNull();
+    expect(row).toHaveTextContent(/^Feed 2$/);
+  });
+
+  test("followed from another tab: the same", async () => {
+    unreadFor[THINKPAD.id] = 3;
+    render(<App />);
+    await vi.waitFor(() => expect(label()).not.toBeNull());
+    const row = within(screen.getByRole("complementary")).getByRole("link", { name: /^Feed/ });
+    await vi.waitFor(() => expect(row).toHaveTextContent(/^Feed 1$/));
+    holdTimers();
+    otherTabWrites(DEVICE_KEY, THINKPAD.id);
+    await settle();
+    expect(sidebarDevice()).toHaveTextContent("this device: thinkpad");
+    expect(label()).toBeNull();
+    expect(screen.queryByText("for this device")).toBeNull();
+    expect(row).toHaveTextContent(/^Feed 3$/);
+  });
+});
+
+describe("following another tab's device", () => {
+  /** Holds `/me` answers while `held` is set; `release()` lets them through. */
+  let held: (() => void)[];
+  let holding: boolean;
+  let failMe: number;
+  beforeEach(() => {
+    held = [];
+    holding = false;
+    failMe = 0;
+    const routes = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/me" && failMe > 0) {
+        failMe--;
+        return new Response(JSON.stringify({ error: { code: "internal", message: "No." } }), { status: 500 });
+      }
+      if (url === "/api/v1/me" && holding) {
+        const answer = await routes(url, init); // answered for the device named now
+        return new Promise<Response>((resolve) => held.push(() => resolve(answer)));
+      }
+      return routes(url, init);
+    });
+  });
+  const shown = () => within(screen.getByRole("complementary")).getByText(/this device:/);
+
+  test("a late answer to a follow never overwrites a choice made in this tab since", async () => {
+    history.replaceState(null, "", "/#/settings");
+    render(<App />);
+    await screen.findByRole("complementary");
+    await screen.findByRole("option", { name: "thinkpad" });
+    await settle();
+    holding = true;
+    otherTabWrites(DEVICE_KEY, LARK.id); // another tab: "This browser is on: lark-server"
+    await settle();
+    expect(held.length).toBeGreaterThan(0);
+    holding = false;
+    // Here, before that answer: the owner picks thinkpad.
+    fireEvent.change(screen.getByLabelText("This browser is on"), { target: { value: THINKPAD.id } });
+    expect(shown()).toHaveTextContent("this device: thinkpad");
+    await act(async () => held.splice(0).forEach((release) => release()));
+    await settle();
+    expect(shown()).toHaveTextContent("this device: thinkpad");
+    expect(localStorage.getItem(DEVICE_KEY)).toBe(THINKPAD.id);
+  });
+
+  test(`a failed follow is tried again, up to ${FOLLOW_RETRIES} times, ${FOLLOW_RETRY_MS} ms apart and doubling`, async () => {
+    render(<App />);
+    await screen.findByRole("complementary");
+    await settle();
+    holdTimers();
+    failMe = 1;
+    otherTabWrites(BROWSER_DEVICE_KEY, THIS.id);
+    otherTabWrites(DEVICE_KEY, LARK.id);
+    await settle();
+    expect(shown()).toHaveTextContent("this device: mf-pc"); // the first try failed
+    act(() => vi.advanceTimersByTime(FOLLOW_RETRY_MS));
+    await settle();
+    expect(shown()).toHaveTextContent("this device: lark-server");
+  });
+
+  test("a follow that keeps failing stops after the last retry", async () => {
+    render(<App />);
+    await screen.findByRole("complementary");
+    await settle();
+    holdTimers();
+    failMe = 1000;
+    const before = calls("/api/v1/me");
+    otherTabWrites(DEVICE_KEY, LARK.id);
+    await settle();
+    const tries = () => calls("/api/v1/me") - before;
+    expect(tries()).toBe(1);
+    // 1 s, then 2 s, then 4 s.
+    for (let retry = 0; retry < FOLLOW_RETRIES; retry++) {
+      act(() => vi.advanceTimersByTime(FOLLOW_RETRY_MS * 2 ** retry - 1));
+      await settle();
+      expect(tries()).toBe(1 + retry);
+      act(() => vi.advanceTimersByTime(1));
+      await settle();
+      expect(tries()).toBe(2 + retry);
+    }
+    for (let i = 0; i < 10; i++) {
+      act(() => vi.advanceTimersByTime(60_000));
+      await settle();
+    }
+    expect(tries()).toBe(1 + FOLLOW_RETRIES);
+    expect(shown()).toHaveTextContent("this device: mf-pc");
   });
 });

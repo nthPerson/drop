@@ -874,6 +874,45 @@ a.text-btn:hover,
   background: var(--sent);
 }
 
+/* For this device (UI §5.2): a --primary edge; while unread, a 3 px --selected ring outside it
+   too. The ring is a halo only (--selected is near the canvas): the dot carries the unread state,
+   and nothing here moves. */
+.card-for-me {
+  border-color: var(--primary);
+}
+
+.card-unread {
+  box-shadow: 0 0 0 3px var(--selected);
+}
+
+/* "for this device": --selected fill, --text words. After the time on desktop; on the phone on a
+   line of its own under the header. */
+.for-me-label {
+  align-self: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--selected);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.for-me-row {
+  display: flex;
+  margin-top: -4px;
+}
+
+/* The unread dot: a --primary disc, 4.7:1 or more on either card colour. */
+.unread-dot {
+  flex: none;
+  align-self: center;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+
 .card-head {
   display: flex;
   align-items: center;
@@ -1994,8 +2033,13 @@ audio.preview-media {
   }
 
   /* The dots' fill and ring come back in system colours. */
-  .dot-online {
+  .dot-online,
+  .unread-dot {
     background: CanvasText;
+  }
+
+  .for-me-label {
+    border: 1px solid CanvasText;
   }
 
   .dot-offline {

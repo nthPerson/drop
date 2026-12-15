@@ -1,5 +1,16 @@
-import { Fragment, useEffect, useState, type DragEvent, type PointerEvent, type ReactNode } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
 import { api, SignedOutError } from "../api/client";
+import { FOR_THIS_DEVICE, UNREAD } from "../api/deliveries";
 import { ApiError, type DeviceInfo, type Entry, type Item } from "../api/types";
 import { expiryLabel, splitName, timeLabel } from "../lib/format";
 import { ClockIcon, FileIcon, FilesIcon, FolderIcon, ImageIcon, LinkIcon, StarIcon } from "../ui/icons";
@@ -8,6 +19,7 @@ import { draggedCard, endCardDrag, ITEM_TYPE, startCardDrag } from "./ComposerCo
 import { ActionRow } from "./ItemActions";
 import { Receipts } from "./Receipts";
 import { baseName, fileUrl, INLINE_TYPES, itemName, singleFile, thumbUrl, typeParts } from "./itemInfo";
+import { useSeen } from "./useSeen";
 
 /** A picture without a thumbnail is shown from the file itself only below this size. */
 const INLINE_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
@@ -73,6 +85,18 @@ export function ItemCard({
   // A press on a text card's words selects them: a draggable element's text cannot be selected.
   const [grabbable, setGrabbable] = useState(true);
 
+  // For this device (UI §5.2): seen once on screen for two seconds, or as soon as it is used. The
+  // server's copy says so with the `item.seen` event; until then this card knows it already.
+  const ref = useRef<HTMLElement>(null);
+  const [seenHere, setSeenHere] = useState(false);
+  const forMe = item.for_this_device;
+  const unread = forMe && !item.seen && !seenHere;
+  const markSeen = useSeen(ref, { itemId: item.id, active: unread, onSeen: useCallback(() => setSeenHere(true), []) });
+  // Capturing, so the PUT goes before whatever the button or link does; it never waits for it.
+  const onUse = (e: MouseEvent<HTMLElement>) => {
+    if (e.target instanceof Element && e.target.closest("button, a")) markSeen();
+  };
+
   const togglePin = async () => {
     setBusy(true);
     setError(null);
@@ -111,16 +135,24 @@ export function ItemCard({
     [item.id],
   );
   const onDragStart = (e: DragEvent<HTMLElement>) => {
+    markSeen(); // dragged onto a machine: used
     e.dataTransfer.setData(ITEM_TYPE, item.id);
     e.dataTransfer.effectAllowed = "copy";
     startCardDrag(item.id);
   };
 
+  const classes = ["card", sent ? "card-sent" : "card-received"];
+  if (forMe) classes.push("card-for-me");
+  if (unread) classes.push("card-unread");
+  const label = forMe && <span className="for-me-label">{FOR_THIS_DEVICE}</span>;
+
   return (
     <article
-      className={sent ? "card card-sent" : "card card-received"}
+      ref={ref}
+      className={classes.join(" ")}
       data-testid="item-card"
       data-item-id={item.id}
+      onClickCapture={unread ? onUse : undefined}
       draggable={wide ? grabbable : undefined}
       onPointerDown={wide ? onPointerDown : undefined}
       onDragStart={wide ? onDragStart : undefined}
@@ -130,6 +162,8 @@ export function ItemCard({
         <span className="card-from">
           <strong className="card-sender">{item.sender?.name ?? "Unknown device"}</strong>
           <time dateTime={item.created_at}>{timeLabel(item.created_at)}</time>
+          {wide && label}
+          {unread && <span className="unread-dot" role="img" aria-label={UNREAD} />}
         </span>
         {wide && <Expiry item={item} />}
         <button
@@ -143,6 +177,7 @@ export function ItemCard({
           <StarIcon filled={item.pinned} />
         </button>
       </header>
+      {!wide && label && <div className="for-me-row">{label}</div>}
       <CardBody item={item} onOpen={onOpen} />
       {files?.shown && entries && (
         <div className="card-files" id={filesId}>

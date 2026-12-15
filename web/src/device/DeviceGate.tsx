@@ -5,6 +5,11 @@ import { fallBackToBrowser } from "../machines/browserOn";
 
 export type RegisteredMe = Me & { device: Device };
 
+/** A failed follow of another tab's device is tried again this many times… */
+export const FOLLOW_RETRIES = 3;
+/** …after this long, doubling each time (1, 2 and 4 seconds). */
+export const FOLLOW_RETRY_MS = 1000;
+
 interface UaInfo {
   name: string;
   kind: "browser" | "phone";
@@ -91,28 +96,54 @@ export function DeviceGate({ children }: Props) {
 
   // Every request reads the device from `localStorage`, which all tabs share. When another tab
   // changes it ("This browser is on", its fallback after a removal, naming this browser), this
-  // tab shows what its requests now send.
+  // tab shows what its requests now send. Only the newest follow, or this tab's own change made
+  // since, counts: a late answer to an older one is dropped. A failed follow is tried again
+  // `FOLLOW_RETRIES` times, `FOLLOW_RETRY_MS` apart and doubling; signed out, it waits for the
+  // sign-in first, without spending a try. After the last, what is shown stays: the feed and the
+  // banner report connection problems, and the next change or reload follows again.
   const following = useRef(0);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const followDevice = useCallback(() => {
     const request = ++following.current;
-    api<Me>("/me").then(
-      (fresh) => {
-        if (request === following.current) setMe(fresh);
-      },
-      () => {
-        // Keep what is shown: the feed and the banner report connection problems.
-      },
-    );
+    clearTimeout(retryTimer.current);
+    const current = () => request === following.current;
+    const attempt = (retries: number) => {
+      api<Me>("/me").then(
+        (fresh) => {
+          if (current()) setMe(fresh);
+        },
+        (e: unknown) => {
+          if (!current()) return;
+          if (e instanceof SignedOutError) {
+            void waitForSignIn().then(() => {
+              if (current()) attempt(retries);
+            });
+          } else if (retries < FOLLOW_RETRIES) {
+            retryTimer.current = setTimeout(() => attempt(retries + 1), FOLLOW_RETRY_MS * 2 ** retries);
+          }
+        },
+      );
+    };
+    attempt(0);
   }, []);
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === DEVICE_KEY || e.key === null) followDevice();
     };
     window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      following.current++; // nothing in flight may land after this
+      clearTimeout(retryTimer.current);
+    };
   }, [followDevice]);
 
-  const setDevice = useCallback((device: Device | null) => setMe((m) => m && { ...m, device }), []);
+  // This tab's own change (Settings, a rename, a fallback) is newer than any follow in flight.
+  const setDevice = useCallback((device: Device | null) => {
+    following.current++;
+    clearTimeout(retryTimer.current);
+    setMe((m) => m && { ...m, device });
+  }, []);
 
   if (loadError) {
     return (

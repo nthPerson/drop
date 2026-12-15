@@ -252,8 +252,12 @@ export function Feed({
     void loadFirstPage();
   }, [loadFirstPage]);
 
+  // Only what is sent while this list is shown: the copy it is mounted with is older than its first
+  // page, and was answered for whichever device this browser was then (the list is mounted afresh
+  // when that changes).
+  const sentAtMount = useRef(sent);
   useEffect(() => {
-    if (!sent) return;
+    if (!sent || sent === sentAtMount.current) return;
     stickToBottom.current = true; // follow what was just sent down to the bottom
     setState((s) => upsert(s, sent));
   }, [sent]);
