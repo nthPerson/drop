@@ -104,13 +104,16 @@ def _device_json(row: sqlite3.Row, presence: Presence) -> dict[str, Any]:
         "online": presence.online(row["id"]) if machine else None,
         "agent": ({k: state.get(k) for k in _AGENT_KEYS}
                   if machine and isinstance(state, dict) else None),
+        # Notifications can reach it: it has at least one push subscription.
+        "push": bool(row["push"]),
     }
 
 
 def list_all(conn: sqlite3.Connection, presence: Presence) -> list[dict[str, Any]]:
     """Every live device, browsers, phones and machines alike, oldest first (C7)."""
     rows = conn.execute(
-        "SELECT id, name, kind, platform, created_at, last_seen_at, aliases, agent_state"
+        "SELECT id, name, kind, platform, created_at, last_seen_at, aliases, agent_state,"
+        " EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.device_id = devices.id) AS push"
         " FROM devices WHERE revoked_at IS NULL ORDER BY id"
     ).fetchall()
     return [_device_json(r, presence) for r in rows]

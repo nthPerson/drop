@@ -20,6 +20,7 @@ from drop.server import (
     downloads,
     enrollment,
     items,
+    push,
     routes_deliveries,
     routes_items,
     sweeper,
@@ -57,6 +58,7 @@ api.include_router(routes_deliveries.router)
 api.include_router(downloads.router)
 api.include_router(enrollment.web_router)
 api.include_router(connector.router)
+api.include_router(push.router)
 
 
 @api.get("/me")
@@ -131,18 +133,20 @@ def build_web_app(
             db.migrate(conn)
         finally:
             conn.close()
-        sweep_task = None
+        tasks: list[asyncio.Task[None]] = []
         if settings.env != "test":
-            sweep_task = asyncio.create_task(
+            # The notifier first: its cursor is the newest event before the first sweep.
+            tasks.append(asyncio.create_task(push.run_notifier(app.state)))
+            tasks.append(asyncio.create_task(
                 sweeper.run_forever(app.state, interval_s=sweeper.SWEEP_INTERVAL_S)
-            )
+            ))
         try:
             yield
         finally:
-            if sweep_task is not None:
-                sweep_task.cancel()
+            for task in tasks:
+                task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
-                    await sweep_task
+                    await task
             app.state.presence_writer.shutdown(wait=True)
 
     app = _DropApp(

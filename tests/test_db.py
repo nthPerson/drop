@@ -10,7 +10,8 @@ def test_migrate_is_idempotent(tmp_path):
     assert db.migrate(c) == latest
     names = {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"devices","blobs","uploads","items","item_entries","events","schema_version",
-            "enroll_codes", "deliveries", "item_seen"} <= names
+            "enroll_codes", "deliveries", "item_seen", "push_keys",
+            "push_subscriptions"} <= names
 
 def test_pragmas(conn):
     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
