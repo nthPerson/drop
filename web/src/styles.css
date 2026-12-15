@@ -80,6 +80,7 @@ body {
 
 button,
 input,
+select,
 textarea {
   font: inherit;
   color: inherit;
@@ -140,7 +141,7 @@ h2 {
   cursor: pointer;
 }
 
-.primary-btn:hover:enabled,
+.primary-btn:hover:enabled:not([aria-disabled="true"]),
 a.primary-btn:hover {
   background: var(--primary-hover);
 }
@@ -184,15 +185,19 @@ a.primary-btn:hover {
   cursor: pointer;
 }
 
-.text-btn:hover:enabled,
+.text-btn:hover:enabled:not([aria-disabled="true"]),
 a.text-btn:hover,
 .icon-btn:hover:enabled {
   background: var(--selected);
 }
 
-/* Disabled: border-coloured fill, muted label, no response to the pointer. */
+/* Disabled: border-coloured fill, muted label, no response to the pointer. `aria-disabled` keeps
+   focus on a control that is busy for a moment ("Send to…" while its request is in flight, Send
+   while it sends or has nothing to send). */
 .primary-btn:disabled,
+.primary-btn[aria-disabled="true"],
 .text-btn:disabled,
+.text-btn[aria-disabled="true"],
 .icon-btn:disabled {
   background: var(--border);
   color: var(--muted);
@@ -307,8 +312,12 @@ a.text-btn:hover,
 }
 
 .view-title {
+  min-width: 0;
+  overflow: hidden;
   font-size: 18px;
   font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .this-device {
@@ -468,6 +477,39 @@ a.text-btn:hover,
   white-space: nowrap;
 }
 
+/* While something is dragged over the page (desktop): every machine row is a drop target, with a
+   selected fill and a dashed primary outline inside its edge (UI §5.1). Its dot keeps its own
+   --surface ring and interior (.dot). */
+.machine-row.drop-target {
+  background: var(--selected);
+  outline: 2px dashed var(--primary);
+  outline-offset: -2px;
+}
+
+/* "Drop on a machine to send it to its inbox.", under the machines while a drag is in progress. */
+.drop-hint {
+  margin: 6px 0 0;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+/* Why the last drop on a machine sent nothing, or what a card dropped on one became, with Dismiss. */
+.drop-failure,
+.drop-sent {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 0 10px;
+}
+
+/* "Sending to thinkpad:inbox…" A live region, always in the page on desktop; empty, it has no height. */
+.drop-sent-text {
+  margin: 0;
+  font-size: 13px;
+}
+
 .device-note {
   color: var(--muted);
   font-size: 13px;
@@ -477,6 +519,50 @@ a.text-btn:hover,
 .devices-loading {
   margin: 0;
   padding: 0 10px;
+}
+
+/* Presence: a filled online dot, a hollow offline circle. Only ever on --surface (sidebar, menu
+   sheet, machine page): --offline is below 3:1 on a tinted card or row. A row's selected, hover or
+   drop-target fill reaches under it, so the dot carries its own --surface ring and interior (UI
+   §5.1: "the presence dot stays separate from both"); nothing restyles a dot inside a row. */
+.dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px var(--surface);
+}
+
+.dot-online {
+  background: var(--online);
+}
+
+/* A surface interior: a transparent one would let a row's fill meet the ring's inner edge. */
+.dot-offline {
+  border: 2px solid var(--offline);
+  background: var(--surface);
+}
+
+/* "Could not load devices." with Try again. */
+.devices-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 0 10px;
+}
+
+.settings-form .devices-error,
+.page-inner .devices-error {
+  padding: 0;
+}
+
+.devices-error-text {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 3px solid var(--failed);
+  color: var(--text);
+  font-size: 14px;
 }
 
 /* The meter's track is the canvas colour, its fill the primary. */
@@ -560,9 +646,10 @@ a.text-btn:hover,
   }
 }
 
-/* ---- Settings ---- */
+/* ---- Settings and a machine's page: sections on the canvas ---- */
 
-.settings-inner {
+.settings-inner,
+.page-inner {
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -571,7 +658,8 @@ a.text-btn:hover,
   padding: 16px 12px 24px;
 }
 
-.settings-section {
+.settings-section,
+.page-section {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -581,7 +669,8 @@ a.text-btn:hover,
   background: var(--surface);
 }
 
-.settings-heading {
+.settings-heading,
+.page-heading {
   font-size: 16px;
   font-weight: 700;
 }
@@ -592,13 +681,65 @@ a.text-btn:hover,
   gap: 6px;
 }
 
-.settings-form label {
+.settings-form label,
+.settings-label {
+  margin: 0;
   font-weight: 600;
 }
 
-.settings-note {
+/* A value shown, not edited (a machine's name). */
+.settings-value {
+  margin: 0;
+}
+
+.settings-note,
+.page-note {
   margin: 0;
   font-size: 14px;
+}
+
+.page-text {
+  margin: 0;
+}
+
+.machine-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-weight: 600;
+}
+
+.machine-status .device-note {
+  font-weight: 400;
+}
+
+/* Recent deliveries: the item's label, then its receipt words. */
+.delivery-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+}
+
+.delivery-line {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.delivery-label {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.delivery-line .muted {
+  overflow-wrap: anywhere;
 }
 
 /* Add a machine: the code in large monospace, then each command with its Copy button. */
@@ -668,6 +809,15 @@ a.text-btn:hover,
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* The sticky notices' tallest: their top padding and their list's cap (three lines, then it
+     scrolls). Bounded here, not measured, because a style attribute is not allowed (CSP). */
+  --notices-pad: 12px;
+  --notice-list-max: calc(3 * var(--control-height) + 10px);
+}
+
+/* While notices show, a card scrolled into view (by focus included) stops below them. */
+.feed:has(> .notices) {
+  scroll-padding-top: calc(var(--notices-pad) + var(--notice-list-max) + 8px);
 }
 
 .feed-inner {
@@ -722,6 +872,46 @@ a.text-btn:hover,
 
 .card-sent {
   background: var(--sent);
+}
+
+/* For this device (UI §5.2): a --primary edge; while unread, a 3 px --primary ring outside it too
+   (owner decision 2026-12-15: --selected could not be seen), so an unread card has a 4 px
+   --primary frame that thins to the 1 px edge once seen. Focus rings stay on the controls, inside
+   the card's padding. Nothing here moves. */
+.card-for-me {
+  border-color: var(--primary);
+}
+
+.card-unread {
+  box-shadow: 0 0 0 3px var(--primary);
+}
+
+/* "for this device": --selected fill, --text words. After the time on desktop; on the phone on a
+   line of its own under the header. */
+.for-me-label {
+  align-self: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--selected);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.for-me-row {
+  display: flex;
+  margin-top: -4px;
+}
+
+/* The unread dot: a --primary disc, 4.7:1 or more on either card colour. */
+.unread-dot {
+  flex: none;
+  align-self: center;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
 }
 
 .card-head {
@@ -931,8 +1121,10 @@ a.text-btn:hover,
   }
 }
 
-/* Actions: secondary buttons in a row; Delete (desktop) or the expiry (phone) at the far end. */
+/* Actions: secondary buttons in a row; Delete (desktop) or the expiry (phone) at the far end. The
+   row places the "Send to…" popover. */
 .action-row {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -951,6 +1143,138 @@ a.text-btn:hover,
 
 .preview-body .action-row {
   margin-left: 0;
+}
+
+/* Groups "Send to…" with its popover (a press on either is not a press outside) without a box. */
+.send-to {
+  display: contents;
+}
+
+/* ---- The "To:" picker (UI §5.3): a popover on desktop, a bottom sheet on the phone ---- */
+
+/* Above the element it is rendered in; below when the scrolling list leaves no room above. Always
+   --surface, and its rows never take a fill: presence dots sit on --surface only. */
+.picker-popover {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(360px, 100%);
+  max-height: min(60vh, 440px);
+  padding: 12px 8px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.18);
+}
+
+.picker-below {
+  top: calc(100% + 6px);
+  bottom: auto;
+}
+
+.picker-title {
+  margin: 0;
+  padding: 0 10px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.picker-note {
+  margin: 0;
+  padding: 0 10px;
+}
+
+/* The Feed row: one choice for the whole row; it has no dot, so it may take the selected fill. */
+.picker-feed {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--control-height);
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.picker-feed .icon,
+.picker-machine .icon {
+  color: var(--primary);
+}
+
+.picker-feed:hover {
+  background: var(--selected);
+}
+
+.picker-feed[aria-current="true"] {
+  background: var(--selected);
+  box-shadow: inset 3px 0 0 var(--primary);
+  font-weight: 600;
+}
+
+/* A machine: its name line, then one chip per choice. */
+.picker-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 10px;
+}
+
+.picker-machine {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.picker-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-left: 30px;
+}
+
+/* Chips: an unselected one has a muted outline and a text label; the current one is primary. */
+.choice {
+  min-height: var(--control-height);
+  padding: 0 12px;
+  border: 1px solid var(--muted);
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.choice:hover {
+  background: var(--selected);
+}
+
+.choice[aria-current="true"] {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.choice[aria-current="true"]:hover {
+  background: var(--primary-hover);
 }
 
 /* Delete: a failed-coloured icon beside text-coloured words. */
@@ -988,6 +1312,203 @@ a.text-btn:hover,
   display: flex;
   gap: 6px;
   margin-left: auto;
+}
+
+/* ---- Receipts (UI §5.4): one line per delivery between the body and the actions. The icon
+   carries the state's colour; the words stay muted (a failure's in the text colour). ---- */
+
+.receipts {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.receipt-list {
+  align-self: stretch;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Focusable from script only (after Retry or Cancel, or "and N more"), to keep the reader's place. */
+.receipt {
+  border-radius: var(--control-radius);
+}
+
+/* Icon, words, action on one row; long words wrap in their own column. */
+.receipt-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--control-height);
+  font-size: 14px;
+}
+
+.receipt-line > .icon {
+  width: 18px;
+  height: 18px;
+}
+
+.receipt-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
+.receipt-line > .receipt-text,
+.receipt-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.receipt-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+}
+
+.receipt[data-state="failed"] .receipt-text {
+  color: var(--text);
+}
+
+.receipt[data-state="progress"] .receipt-icon {
+  color: var(--transferring);
+  animation: receipt-turn 1.6s linear infinite;
+}
+
+.receipt[data-state="queued"] .receipt-icon {
+  color: var(--connecting);
+}
+
+.receipt[data-state="delivered"] .receipt-icon,
+.receipt[data-state="notified"] .receipt-icon {
+  color: var(--completed);
+}
+
+.receipt[data-state="failed"] .receipt-icon {
+  color: var(--failed);
+}
+
+.receipt[data-state="cancelled"] .receipt-icon,
+.receipt[data-state="expired"] .receipt-icon {
+  color: var(--muted);
+}
+
+@keyframes receipt-turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* A delivered line copies the full path: a control, but reading as the line it is. */
+.receipt-copy {
+  min-width: 0;
+  min-height: var(--control-height);
+  margin-left: -6px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--control-radius);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.receipt-copy:hover {
+  background: var(--selected);
+}
+
+.receipt-action {
+  flex: none;
+}
+
+.receipts-more {
+  margin-left: -10px;
+}
+
+/* The names changed on arrival (preview only): a disclosure under the delivered line's words. */
+.receipt-renames {
+  margin: 0 0 4px 26px;
+  font-size: 13px;
+}
+
+.receipt-renames > summary {
+  box-sizing: border-box;
+  width: fit-content;
+  min-height: var(--control-height);
+  margin-left: -6px;
+  padding: 9px 6px;
+  border-radius: var(--control-radius);
+  color: var(--primary);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.receipt-renames > summary:hover {
+  background: var(--selected);
+}
+
+.rename-list {
+  margin: 2px 0;
+  padding-left: 1.2em;
+}
+
+.rename {
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.rename-more {
+  margin: 0;
+  color: var(--muted);
+}
+
+/* ---- Notices: expired deliveries, above the feed until dismissed ---- */
+
+/* Stays at the top while the feed scrolls under it; as wide as the cards (the feed's padding). */
+.notices {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  max-width: 780px;
+  margin: 0 auto;
+  padding: var(--notices-pad) 12px 0;
+  background: var(--canvas);
+}
+
+.notice-list {
+  box-sizing: border-box;
+  max-height: var(--notice-list-max);
+  margin: 0;
+  padding: 4px 12px;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.notice-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--control-height);
+  font-size: 14px;
+}
+
+.notice-icon {
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+}
+
+.notice-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
 }
 
 /* ---- Toast: short feedback above the composer (phone) ---- */
@@ -1217,6 +1738,46 @@ audio.preview-media {
   overflow-wrap: anywhere;
 }
 
+/* The "To:" row (UI §5.3): the button, and on desktop what the choice means. It places the
+   picker's popover, which opens above it. */
+.composer-to {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.to-btn {
+  max-width: 100%;
+  padding-left: 6px;
+}
+
+.to-line {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* "thinkpad › inbox is no longer available…": a live region, so always in the page; empty, it
+   gives back the composer's 8px gap. Never display: none, which would hide it from screen readers. */
+.to-gone {
+  margin: 0;
+  font-size: 14px;
+}
+
+.to-gone:empty {
+  margin-bottom: -8px;
+}
+
+/* The composer is at the bottom of the view: its popover opens above the To: row whatever the room,
+   and is no taller than the space between that row and the window's top. The text field below the
+   row grows to 30vh, the composer keeps 12 px under it and the popover 6 px above the button, so
+   70dvh - 90px always fits; it scrolls inside when its list is longer. */
+.picker-above {
+  max-height: min(440px, calc(70dvh - 90px));
+}
+
 .composer-row {
   display: flex;
   align-items: flex-end;
@@ -1375,8 +1936,31 @@ audio.preview-media {
     padding: 16px 24px 20px;
   }
 
-  .settings-inner {
+  .feed {
+    --notices-pad: 16px;
+  }
+
+  .notices {
+    padding: var(--notices-pad) 24px 0;
+  }
+
+  .settings-inner,
+  .page-inner {
     padding: 24px 24px 32px;
+  }
+
+  /* The sidebar's machines are drop targets of their own: the strip for the feed leaves them in
+     view (the sidebar is 264 px). */
+  .drop-overlay {
+    left: 264px;
+  }
+}
+
+/* On the phone the "To:" button spans the row, its chevron at the far end (UI §7). */
+@media (max-width: 899.98px) {
+  .to-btn {
+    flex: 1;
+    justify-content: space-between;
   }
 }
 
@@ -1406,29 +1990,61 @@ audio.preview-media {
   }
 
   .primary-btn:disabled,
+  .primary-btn[aria-disabled="true"],
   .text-btn:disabled,
+  .text-btn[aria-disabled="true"],
   .icon-btn:disabled {
     border-color: GrayText;
     color: GrayText;
   }
 
-  .nav-row[aria-current="page"] {
+  .nav-row[aria-current="page"],
+  .picker-feed[aria-current="true"],
+  .choice[aria-current="true"] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
 
+  .machine-row.drop-target {
+    outline-color: Highlight;
+  }
+
   .bottom-sheet,
+  .picker-popover,
   .preview,
   .toast,
   .command-text {
     border: 1px solid CanvasText;
   }
 
+  .receipt-copy {
+    border: 1px solid ButtonText;
+  }
+
+  .notice-list {
+    border-color: CanvasText;
+  }
+
   .field-error,
   .card-error,
   .composer-error,
+  .devices-error-text,
   .banner {
     border-left: 3px solid CanvasText;
+  }
+
+  /* The dots' fill and ring come back in system colours. */
+  .dot-online,
+  .unread-dot {
+    background: CanvasText;
+  }
+
+  .for-me-label {
+    border: 1px solid CanvasText;
+  }
+
+  .dot-offline {
+    border-color: CanvasText;
   }
 
   :focus-visible {

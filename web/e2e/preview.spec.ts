@@ -146,4 +146,7 @@ test("on a phone-sized screen More actions opens a full-screen preview that can 
   await expect(preview).toHaveCount(0);
   await expect(page).toHaveURL(/#\/$/);
   await expect(target).toHaveCount(0);
+  // The feed is empty now: focus is on its title ("Drop" on the phone), not lost to the page,
+  // even when the server's item.deleted has already taken the card away.
+  await expect(page.getByRole("heading", { level: 1, name: "Drop" })).toBeFocused();
 });

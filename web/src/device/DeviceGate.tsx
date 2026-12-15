@@ -1,8 +1,14 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, DEVICE_KEY, SignedOutError, waitForSignIn } from "../api/client";
 import { ApiError, type Device, type Me } from "../api/types";
+import { fallBackToBrowser } from "../machines/browserOn";
 
 export type RegisteredMe = Me & { device: Device };
+
+/** A failed follow of another tab's device is tried again this many times… */
+export const FOLLOW_RETRIES = 3;
+/** …after this long, doubling each time (1, 2 and 4 seconds). */
+export const FOLLOW_RETRY_MS = 1000;
 
 interface UaInfo {
   name: string;
@@ -50,8 +56,12 @@ export function describeUserAgent(ua: string, maxTouchPoints = 0): UaInfo {
 }
 
 interface Props {
-  /** `setDevice` replaces this device's record, as after a rename in Settings. */
-  children: (me: RegisteredMe, setDevice: (device: Device) => void) => ReactNode;
+  /**
+   * `setDevice` replaces this device's record, as after a rename in Settings or a change of
+   * "This browser is on"; `null` leaves this browser without a device, and a name is asked for.
+   * `followDevice` asks `/me` which device this browser's requests now name, and shows that one.
+   */
+  children: (me: RegisteredMe, setDevice: (device: Device | null) => void, followDevice: () => void) => ReactNode;
 }
 
 /** Loads `/me`; asks for a device name first when this browser is not registered yet. */
@@ -63,7 +73,11 @@ export function DeviceGate({ children }: Props) {
     setLoadError(null);
     for (;;) {
       try {
-        setMe(await api<Me>("/me"));
+        const me = await api<Me>("/me");
+        // The machine this browser was on is gone (removed while the page was closed): be the
+        // browser's own device again.
+        if (me.device === null && fallBackToBrowser()) continue;
+        setMe(me);
         return;
       } catch (e) {
         if (e instanceof SignedOutError) {
@@ -80,7 +94,56 @@ export function DeviceGate({ children }: Props) {
     void load();
   }, [load]);
 
-  const setDevice = useCallback((device: Device) => setMe((m) => m && { ...m, device }), []);
+  // Every request reads the device from `localStorage`, which all tabs share. When another tab
+  // changes it ("This browser is on", its fallback after a removal, naming this browser), this
+  // tab shows what its requests now send. Only the newest follow, or this tab's own change made
+  // since, counts: a late answer to an older one is dropped. A failed follow is tried again
+  // `FOLLOW_RETRIES` times, `FOLLOW_RETRY_MS` apart and doubling; signed out, it waits for the
+  // sign-in first, without spending a try. After the last, what is shown stays: the feed and the
+  // banner report connection problems, and the next change or reload follows again.
+  const following = useRef(0);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const followDevice = useCallback(() => {
+    const request = ++following.current;
+    clearTimeout(retryTimer.current);
+    const current = () => request === following.current;
+    const attempt = (retries: number) => {
+      api<Me>("/me").then(
+        (fresh) => {
+          if (current()) setMe(fresh);
+        },
+        (e: unknown) => {
+          if (!current()) return;
+          if (e instanceof SignedOutError) {
+            void waitForSignIn().then(() => {
+              if (current()) attempt(retries);
+            });
+          } else if (retries < FOLLOW_RETRIES) {
+            retryTimer.current = setTimeout(() => attempt(retries + 1), FOLLOW_RETRY_MS * 2 ** retries);
+          }
+        },
+      );
+    };
+    attempt(0);
+  }, []);
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === DEVICE_KEY || e.key === null) followDevice();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      following.current++; // nothing in flight may land after this
+      clearTimeout(retryTimer.current);
+    };
+  }, [followDevice]);
+
+  // This tab's own change (Settings, a rename, a fallback) is newer than any follow in flight.
+  const setDevice = useCallback((device: Device | null) => {
+    following.current++;
+    clearTimeout(retryTimer.current);
+    setMe((m) => m && { ...m, device });
+  }, []);
 
   if (loadError) {
     return (
@@ -96,7 +159,7 @@ export function DeviceGate({ children }: Props) {
   if (!me.device) {
     return <NameDeviceSheet onRegistered={setDevice} />;
   }
-  return <>{children(me as RegisteredMe, setDevice)}</>;
+  return <>{children(me as RegisteredMe, setDevice, followDevice)}</>;
 }
 
 function NameDeviceSheet({ onRegistered }: { onRegistered: (device: Device) => void }) {

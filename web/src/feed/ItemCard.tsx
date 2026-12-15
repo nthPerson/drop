@@ -1,22 +1,42 @@
-import { Fragment, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
 import { api, SignedOutError } from "../api/client";
-import { ApiError, type Entry, type Item } from "../api/types";
+import { FOR_THIS_DEVICE, UNREAD } from "../api/deliveries";
+import { ApiError, type DeviceInfo, type Entry, type Item } from "../api/types";
 import { expiryLabel, splitName, timeLabel } from "../lib/format";
 import { ClockIcon, FileIcon, FilesIcon, FolderIcon, ImageIcon, LinkIcon, StarIcon } from "../ui/icons";
 import { FileTree } from "./FileTree";
+import { draggedCard, endCardDrag, ITEM_TYPE, startCardDrag } from "./ComposerContext";
 import { ActionRow } from "./ItemActions";
+import { Receipts } from "./Receipts";
 import { baseName, fileUrl, INLINE_TYPES, itemName, singleFile, thumbUrl, typeParts } from "./itemInfo";
+import { useSeen } from "./useSeen";
 
 /** A picture without a thumbnail is shown from the file itself only below this size. */
 const INLINE_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 
 interface Props {
   item: Item;
+  /** The live devices, for "Send to…"; `null` until the first answer. */
+  devices: DeviceInfo[] | null;
+  /** The last request for the devices failed. */
+  devicesError?: boolean;
+  /** Asks for the devices again. */
+  onRetryDevices?: () => void;
   /** Cards sent from this device are tinted `--sent`. */
   thisDeviceId: string;
   /** The desktop layout (900 px and wider). */
   wide: boolean;
-  /** Called with the server's copy after a pin or unpin. */
+  /** Called with the server's copy after a pin or unpin, or after it was sent to a machine. */
   onChanged?: (item: Item) => void;
   /** Called after the item was deleted. */
   onRemoved?: (id: string) => void;
@@ -48,10 +68,34 @@ function FileName({ name }: { name: string }) {
   );
 }
 
-export function ItemCard({ item, thisDeviceId, wide, onChanged, onRemoved, onOpen }: Props) {
+export function ItemCard({
+  item,
+  devices,
+  devicesError,
+  onRetryDevices,
+  thisDeviceId,
+  wide,
+  onChanged,
+  onRemoved,
+  onOpen,
+}: Props) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [filesShown, setFilesShown] = useState(false);
+  // A press on a text card's words selects them: a draggable element's text cannot be selected.
+  const [grabbable, setGrabbable] = useState(true);
+
+  // For this device (UI §5.2): seen once on screen for two seconds, or as soon as it is used. The
+  // server's copy says so with the `item.seen` event; until then this card knows it already.
+  const ref = useRef<HTMLElement>(null);
+  const [seenHere, setSeenHere] = useState(false);
+  const forMe = item.for_this_device;
+  const unread = forMe && !item.seen && !seenHere;
+  const markSeen = useSeen(ref, { itemId: item.id, active: unread, onSeen: useCallback(() => setSeenHere(true), []) });
+  // Capturing, so the PUT goes before whatever the button or link does; it never waits for it.
+  const onUse = (e: MouseEvent<HTMLElement>) => {
+    if (e.target instanceof Element && e.target.closest("button, a")) markSeen();
+  };
 
   const togglePin = async () => {
     setBusy(true);
@@ -79,12 +123,47 @@ export function ItemCard({ item, thisDeviceId, wide, onChanged, onRemoved, onOpe
       : { onToggle: () => onOpen(item.id) }; // too many to list here: the preview fetches them all
   const sent = item.sender !== null && item.sender.id === thisDeviceId;
 
+  // Desktop only: the card can be dragged onto a machine in the sidebar (UI §5.3), grabbed anywhere
+  // but on a text's words. Its "Send to…" does the same from the keyboard.
+  const onPointerDown = (e: PointerEvent<HTMLElement>) =>
+    setGrabbable(!(e.target instanceof Element && e.target.closest(".card-text")));
+  // Gone mid-drag (deleted, or the view left): its `dragend` would fire outside the page.
+  useEffect(
+    () => () => {
+      if (draggedCard() === item.id) endCardDrag();
+    },
+    [item.id],
+  );
+  const onDragStart = (e: DragEvent<HTMLElement>) => {
+    markSeen(); // dragged onto a machine: used
+    e.dataTransfer.setData(ITEM_TYPE, item.id);
+    e.dataTransfer.effectAllowed = "copy";
+    startCardDrag(item.id);
+  };
+
+  const classes = ["card", sent ? "card-sent" : "card-received"];
+  if (forMe) classes.push("card-for-me");
+  if (unread) classes.push("card-unread");
+  const label = forMe && <span className="for-me-label">{FOR_THIS_DEVICE}</span>;
+
   return (
-    <article className={sent ? "card card-sent" : "card card-received"} data-testid="item-card">
+    <article
+      ref={ref}
+      className={classes.join(" ")}
+      data-testid="item-card"
+      data-item-id={item.id}
+      onClickCapture={unread ? onUse : undefined}
+      draggable={wide ? grabbable : undefined}
+      onPointerDown={wide ? onPointerDown : undefined}
+      onDragStart={wide ? onDragStart : undefined}
+      onDragEnd={wide ? endCardDrag : undefined}
+    >
       <header className="card-head">
         <span className="card-from">
           <strong className="card-sender">{item.sender?.name ?? "Unknown device"}</strong>
           <time dateTime={item.created_at}>{timeLabel(item.created_at)}</time>
+          {wide && label}
+          {unread && <span className="unread-dot" role="img" aria-label={UNREAD} />}
         </span>
         {wide && <Expiry item={item} />}
         <button
@@ -98,12 +177,14 @@ export function ItemCard({ item, thisDeviceId, wide, onChanged, onRemoved, onOpe
           <StarIcon filled={item.pinned} />
         </button>
       </header>
+      {!wide && label && <div className="for-me-row">{label}</div>}
       <CardBody item={item} onOpen={onOpen} />
       {files?.shown && entries && (
         <div className="card-files" id={filesId}>
           <FileTree item={item} entries={entries} />
         </div>
       )}
+      <Receipts item={item} devices={devices} onChanged={onChanged} />
       {error && (
         <p className="card-error" role="alert">
           {error}
@@ -113,6 +194,10 @@ export function ItemCard({ item, thisDeviceId, wide, onChanged, onRemoved, onOpe
         item={item}
         place="card"
         wide={wide}
+        devices={devices}
+        devicesError={devicesError}
+        onRetryDevices={onRetryDevices}
+        onChanged={onChanged}
         onOpen={onOpen}
         files={files}
         trailing={wide ? undefined : <Expiry item={item} />}

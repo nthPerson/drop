@@ -26,6 +26,20 @@ export function expiryLabel(expiresAt: string | null, now: Date): { text: string
   };
 }
 
+const MINUTE_MS = 60_000;
+const HOUR_MS = 3_600_000;
+
+const ago = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"} ago`;
+
+/** `just now` under a minute (or a time ahead of this clock), then `5 minutes ago`, `2 hours ago`, `3 days ago`. */
+export function formatAgo(iso: string, now: Date): string {
+  const past = now.getTime() - Date.parse(iso);
+  if (!(past >= MINUTE_MS)) return "just now";
+  if (past < HOUR_MS) return ago(Math.floor(past / MINUTE_MS), "minute");
+  if (past < DAY_MS) return ago(Math.floor(past / HOUR_MS), "hour");
+  return ago(Math.floor(past / DAY_MS), "day");
+}
+
 function localDayStart(d: Date): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 }

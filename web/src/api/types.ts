@@ -21,13 +21,35 @@ export interface ServerLimits {
   max_segment_bytes: number;
 }
 
+/** What a machine's agent reported about itself (C5's state report, without its aliases). */
+export interface AgentInfo {
+  version: string;
+  platform: string;
+  runs_as: "systemd" | "startup" | "foreground";
+  home: string;
+  /** The folders it accepts, in the order it reported them. */
+  roots: { alias: string; path: string; configured: string }[];
+}
+
+/** An entry of `GET /api/v1/devices` (C7). */
+export interface DeviceInfo extends Device {
+  platform: string;
+  created_at: string;
+  last_seen_at: string | null;
+  aliases: string[];
+  /** `null` for every kind but `machine`. */
+  online: boolean | null;
+  /** `null` until a machine's agent has reported its state, and for every other kind. */
+  agent: AgentInfo | null;
+}
+
 /** `GET /api/v1/me` */
 export interface Me {
   email: string;
   device: Device | null;
   server: ServerLimits;
-  /** Live pinned items. */
-  counts: { pinned: number };
+  /** Live pinned items; live items for this device it has not marked seen. */
+  counts: { pinned: number; unread: number };
 }
 
 /** `POST /api/v1/enroll-codes`: a one-time code for `drop enroll`, good for ten minutes. */
@@ -52,13 +74,52 @@ export interface Entry {
   has_thumb: boolean;
 }
 
+export type DeliveryStatus = "pending" | "claimed" | "delivered" | "failed" | "cancelled" | "expired";
+
+/**
+ * Where a delivered folder delivery landed. `placed` are paths under the root, `/`-separated, `sub`
+ * included; each string can be 4096 characters and `placed` 10,000 entries, so show `placed[0]`
+ * and a count, never the whole list. In feed pages `renames` holds its first 100 entries only.
+ */
+export interface DeliveryResult {
+  path: string;
+  placed: string[];
+  renames: { from: string; to: string }[];
+}
+
+/** C1: one item sent to one machine, as every delivery route answers it and the item embeds it. */
+export interface Delivery {
+  id: string;
+  /** `null` once the item has been purged. */
+  item_id: string | null;
+  item_label: string;
+  target: Device;
+  mode: "folder" | "notify";
+  /** `null` for notify. */
+  root: string | null;
+  /** `""` for notify and for the root itself. */
+  sub: string;
+  status: DeliveryStatus;
+  attempt: number;
+  requested_via: "web" | "cli" | "connector" | "shortcut";
+  requested_by: Device | null;
+  created_at: string;
+  updated_at: string;
+  /** Set only when a folder delivery is `delivered`. */
+  result: DeliveryResult | null;
+  /** Set when `failed`, `cancelled` or `expired`. */
+  error: { code: string; message: string } | null;
+  dismissed: boolean;
+}
+
 export interface Item {
   id: string;
   kind: ItemKind;
   title: string;
   text: string | null;
   sender: Device | null;
-  target_device: null;
+  /** The first machine the item was sent to. */
+  target_device: Device | null;
   origin: string;
   total_bytes: number;
   file_count: number;
@@ -68,7 +129,12 @@ export interface Item {
   /** Omitted from list responses when an item has more than 50 entries. */
   entries?: Entry[];
   entries_truncated?: true;
-  deliveries: unknown[];
+  /** Oldest first, every status. */
+  deliveries: Delivery[];
+  /** The item has a delivery to the device viewing it that is not cancelled. */
+  for_this_device: boolean;
+  /** That device has marked it seen; always false when `for_this_device` is false. */
+  seen: boolean;
 }
 
 /** `GET /api/v1/items` */

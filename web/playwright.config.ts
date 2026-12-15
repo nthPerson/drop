@@ -6,6 +6,8 @@ import { defineConfig, devices } from "@playwright/test";
 const port = Number(process.env.DROP_E2E_PORT ?? 8760);
 // The server's mutation guard compares the browser's Origin with this exactly (127.0.0.1, not localhost).
 const origin = `http://127.0.0.1:${port}`;
+// Listener T, for the machine helpers in `e2e/agent.ts`, which compute the same port.
+const tailnetPort = port + 1;
 
 // One fresh, empty data directory per run. The config is also loaded by every worker process, which
 // inherits the variable and so reuses the directory instead of making its own.
@@ -17,8 +19,6 @@ if (!process.env.DROP_E2E_DATA_DIR) {
 
 // The web app is built first unless the caller already built it (the CI job does, as its own step).
 const build = process.env.DROP_E2E_WEB_BUILT ? "" : "pnpm -s -C web build --logLevel warn && ";
-// No access log and no startup chatter; the app's errors and tracebacks are logged at ERROR.
-const quiet = "--no-access-log --log-level warning";
 
 export default defineConfig({
   testDir: "e2e",
@@ -37,11 +37,13 @@ export default defineConfig({
   webServer: {
     // Run from the repository root, so the server finds `web/dist` as the brief names it.
     cwd: "..",
-    command: `${build}uv run uvicorn --factory drop.server.main:create_app --host 127.0.0.1 --port ${port} ${quiet}`,
+    // Both listeners, as in production: `main` binds loopback outside prod. Its access log (paths and
+    // ids only) is on outside prod and lands in the piped output.
+    command: `${build}uv run python -m drop.server.main`,
     url: `${origin}/healthz`,
     reuseExistingServer: false,
     timeout: 180_000,
-    // Quiet on success; build errors (stdout) and server warnings and tracebacks (stderr) still show.
+    // Build errors (stdout) and server warnings and tracebacks (stderr) show.
     stdout: "pipe",
     stderr: "pipe",
     env: {
@@ -51,6 +53,10 @@ export default defineConfig({
       DROP_PUBLIC_ORIGIN: origin,
       DROP_WEB_DIST: "web/dist",
       DROP_DATA_DIR: process.env.DROP_E2E_DATA_DIR,
+      DROP_WEB_PORT: String(port),
+      DROP_TAILNET_PORT: String(tailnetPort),
+      DROP_TAILNET_USERS: "owner@example.com",
+      DROP_LOG_LEVEL: "WARNING",
     },
   },
 });

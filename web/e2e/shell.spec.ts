@@ -52,7 +52,6 @@ test("Settings has an address, Back returns to the feed, and a rename reaches th
   await page.getByLabel("Name", { exact: true }).fill("e2e-shell-renamed");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(sidebar(page).getByText(/this device:/)).toHaveText("this device: e2e-shell-renamed");
-  await expect(sidebar(page).getByRole("list", { name: "Devices" }).getByText("e2e-shell-renamed")).toBeVisible();
 });
 
 test("on a phone-sized screen the menu sheet opens and closes without changing the address", async ({ page }) => {
@@ -62,7 +61,8 @@ test("on a phone-sized screen the menu sheet opens and closes without changing t
 
   await page.getByRole("button", { name: "Menu" }).click();
   const sheet = page.getByRole("dialog", { name: "Menu" });
-  await expect(sheet.getByText("e2e-phone")).toBeVisible();
+  // Browsers are not listed (only machines, phones and tablets); the sheet has the machines' list.
+  await expect(sheet.getByRole("heading", { name: "Machines" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
   await expect(page).toHaveURL(/#\/$/);

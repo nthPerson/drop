@@ -1,25 +1,42 @@
-import type { Device, ServerLimits } from "../api/types";
+import { unreadCountText } from "../api/deliveries";
+import type { DeviceInfo, ServerLimits } from "../api/types";
 import type { RegisteredMe } from "../device/DeviceGate";
-import { hrefFor } from "../lib/route";
-import { ComputerIcon, FeedIcon, PhoneIcon, SettingsIcon, StarIcon } from "../ui/icons";
+import type { Route } from "../lib/route";
+import { MachineList } from "../machines/MachineList";
+import { FeedIcon, SettingsIcon, StarIcon } from "../ui/icons";
 import { StorageMeter } from "../ui/StorageMeter";
+import { RouteLink } from "./RouteLink";
 
 /** The view the shell is showing (under an open preview, the list beneath it). */
-export type ShellView = "feed" | "pinned" | "settings";
+export type ShellView = "feed" | "pinned" | "settings" | "machine";
 
-export const VIEW_TITLES: Record<ShellView, string> = { feed: "Feed", pinned: "Pinned", settings: "Settings" };
+/** A machine's page is titled with the machine's name instead. */
+export const VIEW_TITLES: Record<ShellView, string> = {
+  feed: "Feed",
+  pinned: "Pinned",
+  settings: "Settings",
+  machine: "Machine",
+};
 
 interface Props {
   me: RegisteredMe;
   view: ShellView;
-  devices: Device[] | null;
+  /** The machine whose page is shown. */
+  machine?: string;
+  devices: DeviceInfo[] | null;
+  /** The last request for the devices failed. */
+  devicesError: boolean;
+  onRetryDevices: () => void;
+  onNavigate: (to: Route) => void;
   server: ServerLimits;
   /** Live pinned items, from `/me`. */
   pinned: number;
+  /** Live items for this device it has not seen, from `/me`. */
+  unread: number;
 }
 
-/** The desktop sidebar: who this is, the views, the devices, and storage at the bottom. */
-export function Sidebar({ me, view, devices, server, pinned }: Props) {
+/** The desktop sidebar: who this is, the views, the machines and phones, and storage at the bottom. */
+export function Sidebar({ me, view, machine, devices, devicesError, onRetryDevices, onNavigate, server, pinned, unread }: Props) {
   return (
     <aside className="sidebar" aria-label="Drop">
       <div className="sidebar-head">
@@ -29,22 +46,47 @@ export function Sidebar({ me, view, devices, server, pinned }: Props) {
         </span>
       </div>
       <nav className="sidebar-nav" aria-label="Views">
-        <a className="nav-row" href={hrefFor({ view: "feed" })} aria-current={view === "feed" ? "page" : undefined}>
+        <RouteLink
+          className="nav-row"
+          route={{ view: "feed" }}
+          onNavigate={onNavigate}
+          aria-current={view === "feed" ? "page" : undefined}
+        >
           <FeedIcon />
           Feed
-        </a>
-        <PinnedRow view={view} count={pinned} />
+          {/* Named as a graphic, so the row's name is "Feed" then the count's words (the space keeps
+              the two apart). Not a live region: it changes quietly as items are seen. */}
+          {unread > 0 && (
+            <>
+              {" "}
+              <span className="nav-count" role="img" aria-label={unreadCountText(unread)}>
+                {unread}
+              </span>
+            </>
+          )}
+        </RouteLink>
+        <PinnedRow view={view} count={pinned} onNavigate={onNavigate} />
       </nav>
-      <DeviceList me={me} devices={devices} id="sidebar-devices" />
+      <MachineList
+        id="sidebar"
+        me={me}
+        devices={devices}
+        error={devicesError}
+        onRetry={onRetryDevices}
+        onNavigate={onNavigate}
+        current={machine}
+        dropTargets
+      />
       <div className="sidebar-foot">
-        <a
+        <RouteLink
           className="nav-row"
-          href={hrefFor({ view: "settings" })}
+          route={{ view: "settings" }}
+          onNavigate={onNavigate}
           aria-current={view === "settings" ? "page" : undefined}
         >
           <SettingsIcon />
           Settings
-        </a>
+        </RouteLink>
         <section className="sidebar-storage" aria-labelledby="sidebar-storage-title">
           <h2 id="sidebar-storage-title" className="section-label">
             Storage
@@ -57,11 +99,22 @@ export function Sidebar({ me, view, devices, server, pinned }: Props) {
 }
 
 /** The row that opens the Pinned view, with the number of pinned items when there are any. */
-export function PinnedRow({ view, count, onClick }: { view: ShellView; count: number; onClick?: () => void }) {
+export function PinnedRow({
+  view,
+  count,
+  onNavigate,
+  onClick,
+}: {
+  view: ShellView;
+  count: number;
+  onNavigate: (to: Route) => void;
+  onClick?: () => void;
+}) {
   return (
-    <a
+    <RouteLink
       className="nav-row"
-      href={hrefFor({ view: "pinned" })}
+      route={{ view: "pinned" }}
+      onNavigate={onNavigate}
       aria-current={view === "pinned" ? "page" : undefined}
       aria-label={count > 0 ? `Pinned, ${count} ${count === 1 ? "item" : "items"}` : undefined}
       onClick={onClick}
@@ -69,30 +122,6 @@ export function PinnedRow({ view, count, onClick }: { view: ShellView; count: nu
       <StarIcon filled={false} />
       Pinned
       {count > 0 && <span className="nav-count">{count}</span>}
-    </a>
-  );
-}
-
-/** Today's registered devices, this one marked; M2 turns this into Machines and Phones and tablets. */
-export function DeviceList({ me, devices, id }: { me: RegisteredMe; devices: Device[] | null; id: string }) {
-  return (
-    <section className="devices">
-      <h2 id={`${id}-title`} className="section-label">
-        Devices
-      </h2>
-      {devices === null ? (
-        <p className="muted devices-loading">Loading…</p>
-      ) : (
-        <ul className="device-list" aria-labelledby={`${id}-title`}>
-          {devices.map((d) => (
-            <li key={d.id} className="device-row">
-              {d.kind === "phone" ? <PhoneIcon /> : <ComputerIcon />}
-              <span className="device-name">{d.name}</span>
-              {d.id === me.device.id && <span className="device-note">this device</span>}
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
+    </RouteLink>
   );
 }

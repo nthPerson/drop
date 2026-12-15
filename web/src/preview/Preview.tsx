@@ -1,14 +1,22 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from "react";
 import { api, SignedOutError, waitForSignIn } from "../api/client";
-import { ApiError, type Item } from "../api/types";
+import { ApiError, type DeviceInfo, type Item } from "../api/types";
 import { FileTree } from "../feed/FileTree";
 import { ActionRow } from "../feed/ItemActions";
 import { Expiry } from "../feed/ItemCard";
+import { Receipts } from "../feed/Receipts";
 import { baseName, fileUrl, INLINE_TYPES, itemName, safeHttpUrl, singleFile, typeParts } from "../feed/itemInfo";
+import { useSeenOnOpen } from "../feed/useSeen";
 import { BackIcon, CloseIcon, FileIcon } from "../ui/icons";
 
 interface Props {
   id: string;
+  /** The live devices, for "Send to…"; `null` until the first answer. */
+  devices: DeviceInfo[] | null;
+  /** The last request for the devices failed. */
+  devicesError?: boolean;
+  /** Asks for the devices again. */
+  onRetryDevices?: () => void;
   thisDeviceId: string;
   /** Desktop: a 480 px panel over a dimmed page. Phone: the whole screen, with a back arrow. */
   wide: boolean;
@@ -28,7 +36,7 @@ type State =
  * the item, so a folder of more than 50 entries is listed whole and an `#/item/<id>` address
  * opened directly works. Escape, the close button and the back arrow call `onClose`.
  */
-export function Preview({ id, thisDeviceId, wide, onClose, onRemoved }: Props) {
+export function Preview({ id, devices, devicesError, onRetryDevices, thisDeviceId, wide, onClose, onRemoved }: Props) {
   const [state, setState] = useState<State>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -89,6 +97,11 @@ export function Preview({ id, thisDeviceId, wide, onClose, onRemoved }: Props) {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
+  // Opened is acted on: an item for this device is marked seen, however the preview was opened.
+  useSeenOnOpen(state.status === "ready" ? state.item : null);
+
+  const changed = (item: Item) => setState({ status: "ready", item });
+
   const retry = () => {
     setState({ status: "loading" });
     setAttempt((n) => n + 1);
@@ -138,14 +151,28 @@ export function Preview({ id, thisDeviceId, wide, onClose, onRemoved }: Props) {
               <Content item={state.item} />
               <Details item={state.item} thisDeviceId={thisDeviceId} />
               <PreviewSection title="Deliveries">
-                <p className="preview-note">In the feed for every device. Not sent to a folder.</p>
+                {state.item.deliveries.length === 0 ? (
+                  <p className="preview-note">In the feed for every device. Not sent to a folder.</p>
+                ) : (
+                  <Receipts item={state.item} devices={devices} onChanged={changed} all renames />
+                )}
               </PreviewSection>
               {error && (
                 <p className="card-error" role="alert">
                   {error}
                 </p>
               )}
-              <ActionRow item={state.item} place="preview" wide={wide} onRemoved={removed} onError={setError} />
+              <ActionRow
+                item={state.item}
+                place="preview"
+                wide={wide}
+                devices={devices}
+                devicesError={devicesError}
+                onRetryDevices={onRetryDevices}
+                onChanged={changed}
+                onRemoved={removed}
+                onError={setError}
+              />
             </>
           )}
         </div>

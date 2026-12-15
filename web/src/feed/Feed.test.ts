@@ -1,7 +1,8 @@
 import { act, render, screen } from "@testing-library/react";
 import { createElement } from "react";
 import type { FeedEvent, Item, ItemPage } from "../api/types";
-import { applyFetched, Feed, type FeedState, mergePage, refreshMerge, removeItem, upsert } from "./Feed";
+import { makeItem } from "../test/factories";
+import { applyFetched, Feed, type FeedState, mergePage, neighboursOf, refreshMerge, removeItem, upsert } from "./Feed";
 
 /** The event stream, driven by hand: `open()` is a (re)connect, `emit()` an event. */
 const stream = vi.hoisted(() => ({
@@ -16,25 +17,7 @@ vi.mock("../api/events", () => ({
   },
 }));
 
-function item(id: string, over: Partial<Item> = {}): Item {
-  return {
-    id,
-    kind: "text",
-    title: "",
-    text: `item ${id}`,
-    sender: null,
-    target_device: null,
-    origin: "web",
-    total_bytes: 0,
-    file_count: 0,
-    created_at: "2026-12-14T10:42:00Z",
-    expires_at: "2027-01-13T10:42:00Z",
-    pinned: false,
-    entries: [],
-    deliveries: [],
-    ...over,
-  };
-}
+const item = (id: string, over: Partial<Item> = {}): Item => makeItem({ id, text: `item ${id}`, ...over });
 /** A server page: newest first. */
 const page = (ids: string[], next_before: string | null): ItemPage => ({ items: ids.map((id) => item(id)), next_before });
 const state = (ids: string[], nextBefore: string | null, loaded = true): FeedState => ({
@@ -183,6 +166,7 @@ describe("a feed with a query", () => {
         query: "pinned=true",
         matches: (i: Item) => i.pinned,
         empty: "Nothing is pinned.",
+        devices: null,
         thisDeviceId: "01JF0000000000000000000ME0",
         wide: true,
         onOpen: () => {},
@@ -210,5 +194,112 @@ describe("a feed with a query", () => {
     expect(screen.getByText(`item ${B}`)).toBeVisible();
     await act(async () => stream.onEvent?.({ seq: 2, type: "item.deleted", item_id: B, at: "2026-12-14T10:44:00Z" }));
     expect(screen.getByText("Nothing is pinned.")).toBeVisible();
+  });
+});
+
+describe("the unfiltered feed's notices", () => {
+  const NOTICES = "/api/v1/deliveries?status=expired&dismissed=false";
+  let expired: unknown[];
+  let urls: string[];
+
+  beforeEach(() => {
+    urls = [];
+    expired = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        if (url === NOTICES) return new Response(JSON.stringify({ deliveries: expired, next_before: null }), { status: 200 });
+        return new Response(JSON.stringify({ items: [], next_before: null }), { status: 200 });
+      }),
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  test("are fetched on load and again after a delivery.expired event, and sit above the list", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    render(createElement(Feed, { devices: null, thisDeviceId: "01JF0000000000000000000ME0", wide: true, onOpen: () => {} }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(urls.filter((u) => u === NOTICES)).toHaveLength(1);
+    expired = [{
+      id: "01JF8Z3Q4X5Y6Z7A8B9C0DEL01", item_id: null, item_label: "report.pdf",
+      target: { id: "01JF0000000000000000THINKP", name: "thinkpad", kind: "machine" },
+      mode: "folder", root: "inbox", sub: "", status: "expired", attempt: 1, requested_via: "web", requested_by: null,
+      created_at: "2026-12-14T10:40:00Z", updated_at: "2027-01-13T10:40:00Z", result: null,
+      error: { code: "expired", message: "Expired." }, dismissed: false,
+    }];
+    await act(async () => stream.onEvent?.({ seq: 1, type: "delivery.expired", item_id: null, at: "2027-01-13T10:40:00Z" }));
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    expect(urls.filter((u) => u === NOTICES)).toHaveLength(2);
+    const notice = screen.getByText("Not delivered: “report.pdf” expired before thinkpad came online.");
+    const list = document.querySelector(".feed-inner") as HTMLElement;
+    expect(notice.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+test("neighboursOf names the cards below and above, null at the ends, undefined when not listed", () => {
+  const s = state(["A", "B", "C"], null);
+  expect(neighboursOf(s, "B")).toEqual({ after: "C", before: "A" });
+  expect(neighboursOf(s, "A")).toEqual({ after: "B", before: null });
+  expect(neighboursOf(s, "C")).toEqual({ after: null, before: "B" });
+  expect(neighboursOf(s, "Z")).toBeUndefined();
+});
+
+test("dismissing the feed's last notice moves the focus to the view's h1, not to the oldest card", async () => {
+  const notice = {
+    id: "01JF8Z3Q4X5Y6Z7A8B9C0DEL01", item_id: null, item_label: "report.pdf",
+    target: { id: "01JF0000000000000000THINKP", name: "thinkpad", kind: "machine" },
+    mode: "folder", root: "inbox", sub: "", status: "expired", attempt: 1, requested_via: "web", requested_by: null,
+    created_at: "2026-12-14T10:40:00Z", updated_at: "2027-01-13T10:40:00Z", result: null,
+    error: { code: "expired", message: "Expired." }, dismissed: false,
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.startsWith("/api/v1/deliveries?")) return new Response(JSON.stringify({ deliveries: [notice], next_before: null }));
+      if (init?.method === "PUT") return new Response(JSON.stringify({ ...notice, dismissed: true }));
+      return new Response(JSON.stringify(page(["B", "A"], null)));
+    }),
+  );
+  const h1 = document.createElement("h1");
+  h1.tabIndex = -1;
+  document.body.append(h1);
+  const titleRef = { current: h1 };
+  render(createElement(Feed, { devices: null, thisDeviceId: "01JF0000000000000000000ME0", wide: true, onOpen: () => {}, titleRef }));
+  const dismiss = await screen.findByRole("button", { name: "Dismiss" });
+  await screen.findByText("item A");
+  dismiss.focus();
+  await act(async () => dismiss.click());
+  // The first card is the oldest loaded one: focusing it would scroll away from the newest.
+  expect(h1).toHaveFocus();
+  h1.remove();
+  vi.unstubAllGlobals();
+});
+
+describe("a feed loaded afresh (the device this browser is on changed)", () => {
+  const A = "01JF0000000000000000000AAA";
+  const B = "01JF0000000000000000000BBB";
+  afterEach(() => vi.unstubAllGlobals());
+
+  test("takes the item sent before it was mounted from its first page, never the earlier copy", async () => {
+    // The copy the composer got back while this browser was another device: marked for that one.
+    const before = item(A, { for_this_device: true });
+    let answer: ((r: Response) => void) | null = null;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));
+    const props = { devices: null, thisDeviceId: "01JF0000000000000000000ME0", wide: true, onOpen: () => {} };
+    const { rerender } = render(createElement(Feed, { ...props, sent: before }));
+    await act(async () => {});
+    expect(screen.queryByText(`item ${A}`)).toBeNull();
+    expect(document.querySelector(".card-for-me")).toBeNull();
+    await act(async () => answer?.(new Response(JSON.stringify(page([A], null)), { status: 200 })));
+    expect(screen.getByText(`item ${A}`)).toBeVisible();
+    expect(document.querySelector(".card-for-me")).toBeNull();
+
+    // Something sent from now on shows at once, as before.
+    rerender(createElement(Feed, { ...props, sent: item(B) }));
+    expect(screen.getByText(`item ${B}`)).toBeVisible();
   });
 });

@@ -26,6 +26,11 @@ export interface UploadOptions {
 export interface SendOptions extends UploadOptions {
   /** Folders without files, as relative paths; sent with a `dir` item. */
   emptyDirs?: string[];
+  /**
+   * A destination (contract C2) the item is also delivered to, written with it in one transaction;
+   * `null` or left out, the item goes to the feed only and the body has no `deliver` key.
+   */
+  deliver?: object | null;
 }
 
 interface ManifestEntry {
@@ -361,18 +366,25 @@ async function refreshBlobs(entries: PendingEntry[], done: Uploaded, opts: SendO
  * the item. If the server still answers `unknown_blob` (content it reported as stored is gone),
  * every file is sent again without asking first, and the item is posted once more; a second
  * `unknown_blob` fails the send. The item request is repeated after a sign-out but not after a
- * dropped connection, which could otherwise create the item twice.
+ * dropped connection, which could otherwise create the item twice. A refused `deliver` (a machine
+ * removed meanwhile) creates nothing: the server writes the item and its delivery together or not
+ * at all.
  */
 export async function sendEntries(
   entries: PendingEntry[],
   kind: "file" | "files" | "dir",
   opts: SendOptions,
 ): Promise<Item> {
-  const { signal, emptyDirs = [] } = opts;
+  const { signal, emptyDirs = [], deliver = null } = opts;
   let done = await uploadAll(entries, opts);
   await refreshBlobs(entries, done, opts);
   const post = () => {
-    const body = { kind, entries: done.manifest, ...(emptyDirs.length > 0 ? { empty_dirs: emptyDirs } : {}) };
+    const body = {
+      kind,
+      entries: done.manifest,
+      ...(emptyDirs.length > 0 ? { empty_dirs: emptyDirs } : {}),
+      ...(deliver !== null ? { deliver } : {}),
+    };
     return call(() => api<Item>("/items", { method: "POST", body, signal }), signal, false);
   };
   try {

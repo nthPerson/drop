@@ -12,11 +12,27 @@ export class SignedOutError extends Error {
   }
 }
 
+/** No answer within `timeoutMs`: the request was abandoned. The server may still have acted on it. */
+export class RequestTimeoutError extends Error {
+  constructor() {
+    super("The Drop server took too long to answer.");
+    this.name = "RequestTimeoutError";
+  }
+}
+
+/**
+ * How long the owner's one-press actions (send to a machine, retry, cancel, dismiss, delete) wait
+ * for an answer. Each keeps its control busy until the request settles, so one that never settled
+ * would leave it busy for good.
+ */
+export const ACTION_TIMEOUT_MS = 20_000;
+
 /**
  * Like `RequestInit`, but `body` is either binary (sent as is, with the caller's `Content-Type`)
- * or any other value, which is sent as JSON.
+ * or any other value, which is sent as JSON. `timeoutMs` abandons the request, its answer's body
+ * included, after that long with a `RequestTimeoutError`; it replaces any `signal` given.
  */
-export type ApiInit = Omit<RequestInit, "body"> & { body?: Blob | BufferSource | object | null };
+export type ApiInit = Omit<RequestInit, "body"> & { body?: Blob | BufferSource | object | null; timeoutMs?: number };
 
 /** The server's MutationGuard requires `Content-Type: application/json` on these, body or not. */
 const JSON_METHODS = new Set(["POST", "PUT", "PATCH"]);
@@ -59,6 +75,22 @@ function errorDetail(status: number, body: unknown): ApiErrorDetail {
 }
 
 export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
+  const { timeoutMs, ...rest } = init;
+  if (timeoutMs === undefined) return request<T>(path, rest);
+  // A timer of our own rather than `AbortSignal.timeout`, so tests drive it with fake timers.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await request<T>(path, { ...rest, signal: controller.signal });
+  } catch (e) {
+    if (controller.signal.aborted) throw new RequestTimeoutError();
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function request<T>(path: string, init: Omit<ApiInit, "timeoutMs">): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("X-Requested-With", "XMLHttpRequest");
   const device = localStorage.getItem(DEVICE_KEY);

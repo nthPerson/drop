@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useEffect } from "react";
-import type { Device, Me } from "../api/types";
+import type { Device } from "../api/types";
 import { App } from "../App";
+import { makeMe } from "../test/factories";
 
 // The real composer; the feed and the network below it are stand-ins.
 const feedMounts = vi.hoisted(() => ({ count: 0 }));
@@ -18,21 +19,7 @@ vi.mock("../api/uploader", () => ({ sendEntries }));
 
 const THIS: Device = { id: "01JF0000000000000000000ME0", name: "mf-pc", kind: "browser" };
 const ITEM_ID = "01JF8Z3Q4X5Y6Z7A8B9C0D1E2F";
-const ME: Me = {
-  email: "owner@example.com",
-  device: THIS,
-  server: {
-    chunk_bytes: 8388608,
-    max_item_bytes: 104857600,
-    quota_bytes: 21_474_836_480,
-    used_bytes: 0,
-    expiry_days: 30,
-    max_manifest_entries: 10000,
-    max_path_depth: 32,
-    max_segment_bytes: 255,
-  },
-  counts: { pinned: 2 },
-};
+const ME = makeMe({ device: THIS, counts: { pinned: 2, unread: 0 } });
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
 

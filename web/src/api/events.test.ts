@@ -77,6 +77,21 @@ test("named events are delivered once per sequence", () => {
   stop();
 });
 
+test("every event type the server emits is followed, deliveries' and devices' included", () => {
+  const types = [
+    "item.created", "item.updated", "item.deleted", "item.expired", "item.seen",
+    "delivery.created", "delivery.claimed", "delivery.delivered", "delivery.failed",
+    "delivery.cancelled", "delivery.expired", "delivery.requeued",
+    "device.online", "device.offline", "device.updated",
+  ];
+  const seen: string[] = [];
+  const stop = subscribe((e) => seen.push(e.type));
+  latest().open();
+  types.forEach((type, i) => latest().emit(type, i + 1));
+  expect(seen).toEqual(types);
+  stop();
+});
+
 test("onOpen fires on every open, including the browser's own reconnects", () => {
   const onOpen = vi.fn();
   const stop = subscribe(() => {}, { onOpen });

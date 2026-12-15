@@ -1,46 +1,88 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import type { Device, Me } from "../api/types";
+import { DEVICE_KEY } from "../api/client";
+import type { Device, DeviceInfo, Item } from "../api/types";
 import { App } from "../App";
+import { FOLLOW_RETRIES, FOLLOW_RETRY_MS } from "../device/DeviceGate";
+import { BROWSER_DEVICE_KEY } from "../machines/browserOn";
+import { LIMITS, makeDevice, makeItem, makeMe } from "../test/factories";
 
-// The shell is under test, not the feed: no event stream, no item pages.
+// The shell is under test, not the feed: no event stream, no item pages. The tests of deleting from
+// the preview switch the real feed on (`realFeed.on`), with an event stream that never sends.
 const feedActivity = vi.hoisted(() => ({ current: null as (() => void) | null }));
-vi.mock("../feed/Feed", () => ({
-  Feed: ({ query, empty, onActivity }: { query?: string; empty?: string; onActivity?: () => void }) => {
-    if (!query) feedActivity.current = onActivity ?? null;
-    return <main className="feed">{query ? `feed ${query}: ${empty}` : "feed"}</main>;
-  },
-}));
-vi.mock("../feed/Composer", () => ({ Composer: () => <div>composer</div> }));
+const realFeed = vi.hoisted(() => ({ on: false }));
+vi.mock("../feed/Feed", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../feed/Feed")>();
+  return {
+    Feed: (props: Parameters<typeof actual.Feed>[0]) => {
+      if (realFeed.on) return <actual.Feed {...props} />;
+      const { query, empty, onActivity } = props;
+      if (!query) feedActivity.current = onActivity ?? null;
+      return <main className="feed">{query ? `feed ${query}: ${empty}` : "feed"}</main>;
+    },
+  };
+});
+// The composer is a stand-in too, unless a test switches the real one on (`realComposer.on`).
+const realComposer = vi.hoisted(() => ({ on: false }));
+vi.mock("../feed/Composer", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../feed/Composer")>();
+  return {
+    Composer: (props: Parameters<typeof actual.Composer>[0]) =>
+      realComposer.on ? <actual.Composer {...props} /> : <div>composer</div>,
+  };
+});
 
 const THIS: Device = { id: "01JF0000000000000000000ME0", name: "mf-pc", kind: "browser" };
 const OTHER: Device = { id: "01JF0000000000000000000OTH", name: "iPhone", kind: "phone" };
-const ME: Me = {
-  email: "owner@example.com",
-  device: THIS,
-  server: {
-    chunk_bytes: 8388608,
-    max_item_bytes: 104857600,
-    quota_bytes: 21_474_836_480,
-    used_bytes: 2_254_857_830,
-    expiry_days: 30,
-    max_manifest_entries: 10000,
-    max_path_depth: 32,
-    max_segment_bytes: 255,
-  },
-  counts: { pinned: 2 },
-};
+const LARK = makeDevice({ id: "01JF00000000000000000LARK0", name: "lark-server", online: true });
+const THINKPAD = makeDevice({ id: "01JF0000000000000000THNKPD", name: "thinkpad", online: false });
+const ME = makeMe({ device: THIS, server: { ...LIMITS, used_bytes: 2_254_857_830 }, counts: { pinned: 2, unread: 0 } });
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+const asDevice = ({ id, name, kind }: Device): Device => ({ id, name, kind });
+
+/** The server's live devices; `DELETE` and `PATCH` change them. */
+let live: DeviceInfo[];
+let failDevices: boolean;
+/** `/me`'s `counts.unread` for each device id (0 for any other). */
+let unreadFor: Record<string, number>;
+let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
+const calls = (url: string, method = "GET") =>
+  fetchMock.mock.calls.filter((c) => c[0] === url && (c[1]?.method ?? "GET") === method).length;
 
 function serve() {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: string) => {
-      if (url === "/api/v1/me") return json(ME);
-      if (url === "/api/v1/devices") return json({ devices: [THIS, OTHER] });
-      return new Response(null, { status: 404 });
-    }),
-  );
+  live = [
+    makeDevice({ ...THIS, online: null }),
+    makeDevice({ ...OTHER, online: null }),
+    LARK,
+    THINKPAD,
+  ];
+  failDevices = false;
+  unreadFor = {};
+  fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    // `/me` answers for the device the request names, as the server does.
+    const named = live.find((d) => d.id === new Headers(init?.headers).get("X-Drop-Device"));
+    if (url === "/api/v1/me") {
+      const unread = named ? (unreadFor[named.id] ?? 0) : 0;
+      return json({ ...ME, device: named ? asDevice(named) : null, counts: { ...ME.counts, unread } });
+    }
+    if (url === "/api/v1/devices") {
+      if (failDevices) return new Response(JSON.stringify({ error: { code: "internal", message: "No." } }), { status: 500 });
+      return json({ devices: live });
+    }
+    if (url.startsWith("/api/v1/deliveries?")) return json({ deliveries: [], next_before: null });
+    const device = /^\/api\/v1\/devices\/(\w+)$/.exec(url)?.[1];
+    if (device && init?.method === "DELETE") {
+      live = live.filter((d) => d.id !== device);
+      return new Response(null, { status: 204 });
+    }
+    if (device && init?.method === "PATCH") {
+      const { name } = JSON.parse(init.body as string) as { name: string };
+      live = live.map((d) => (d.id === device ? { ...d, name } : d));
+      return json(asDevice(live.find((d) => d.id === device)!));
+    }
+    return new Response(null, { status: 404 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
 }
 
 function narrow() {
@@ -54,12 +96,42 @@ function narrow() {
 
 beforeEach(() => {
   history.replaceState(null, "", "/");
+  localStorage.clear();
+  localStorage.setItem(DEVICE_KEY, THIS.id);
   serve();
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  realFeed.on = false;
+  realComposer.on = false;
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+/**
+ * From here on, `setTimeout` is fake and never advanced, so a refetch that waits out the debounce
+ * never happens. Rendering, promises and fetches still run (React's scheduler uses `setImmediate`).
+ */
+function holdTimers() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+}
+// Node's, which the fake timers leave alone; the test tsconfig has no Node types.
+declare function setImmediate(callback: () => void): unknown;
+/** Lets the fetches in flight answer and React render them, without moving the fake clock. */
+async function settle() {
+  for (let i = 0; i < 20; i++) await act(() => new Promise<void>((done) => setImmediate(done)));
+}
+
+/** Another tab writes `key`: the browser fires `storage` in this one. */
+function otherTabWrites(key: string, value: string | null) {
+  act(() => {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    window.dispatchEvent(new StorageEvent("storage", { key, newValue: value }));
+  });
+}
 
 describe("wide", () => {
-  test("the sidebar links Feed, Pinned and Settings and lists the devices and storage", async () => {
+  test("the sidebar links Feed, Pinned and Settings and lists the machines, the phones and storage", async () => {
     render(<App />);
     const sidebar = await screen.findByRole("complementary");
     expect(within(sidebar).getByRole("link", { name: "Feed" })).toHaveAttribute("href", "#/");
@@ -69,24 +141,28 @@ describe("wide", () => {
     expect(within(sidebar).getByRole("link", { name: "Settings" })).toHaveAttribute("href", "#/settings");
     expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: mf-pc");
 
-    const devices = await within(sidebar).findByRole("list", { name: "Devices" });
-    const rows = within(devices).getAllByRole("listitem");
-    expect(rows.map((r) => r.textContent)).toEqual(["mf-pcthis device", "iPhone"]);
+    const machines = await within(sidebar).findByRole("list", { name: "Machines" });
+    expect(within(machines).getAllByRole("link").map((r) => r.textContent)).toEqual([
+      "lark-server online",
+      "thinkpad offline",
+    ]);
+    const phones = within(sidebar).getByRole("list", { name: "Phones and tablets" });
+    expect(within(phones).getAllByRole("listitem").map((r) => r.textContent)).toEqual(["iPhone"]);
 
     expect(within(sidebar).getByText("2.1 GB of 20 GB used")).toBeVisible();
     expect(within(sidebar).getByRole("meter")).toHaveAttribute("value", "2254857830");
   });
 
-  test("the feed row is marked current; nothing from later milestones shows", async () => {
+  test("the feed row is marked current; the composer has its To: row; search (M6) does not show", async () => {
+    realComposer.on = true;
     render(<App />);
     const sidebar = await screen.findByRole("complementary");
     expect(within(sidebar).getByRole("link", { name: "Feed" })).toHaveAttribute("aria-current", "page");
     expect(within(sidebar).getByRole("link", { name: /^Pinned/ })).not.toHaveAttribute("aria-current");
     expect(screen.queryByRole("searchbox")).toBeNull();
-    expect(screen.queryByText(/Machines/i)).toBeNull();
-    expect(screen.queryByText(/To:/)).toBeNull();
+    expect(screen.getByRole("button", { name: "To: Feed" })).toBeVisible();
     expect(screen.getByRole("heading", { level: 1, name: "Feed" })).toBeVisible();
-    expect(screen.getByText("composer")).toBeVisible();
+    expect(screen.getByPlaceholderText("Type, paste or drop anything…")).toBeVisible();
   });
 
   test("#/settings shows Settings without the composer", async () => {
@@ -115,7 +191,7 @@ describe("wide", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
-        if (url === "/api/v1/me") return json({ ...ME, counts: { pinned } });
+        if (url === "/api/v1/me") return json({ ...ME, counts: { ...ME.counts, pinned } });
         if (url === "/api/v1/devices") return json({ devices: [THIS, OTHER] });
         return new Response(null, { status: 404 });
       }),
@@ -125,7 +201,258 @@ describe("wide", () => {
     expect(link).toHaveTextContent(/^Pinned2$/);
     pinned = 0;
     act(() => feedActivity.current?.());
-    await vi.waitFor(() => expect(link).toHaveTextContent(/^Pinned$/));
+    await vi.waitFor(() => expect(link).toHaveTextContent(/^Pinned$/), { timeout: 2000 });
+  });
+
+  test("a failing /devices shows Could not load devices. and Try again, which refetches, instead of Loading…", async () => {
+    failDevices = true;
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    expect(await within(sidebar).findByText("Could not load devices.")).toBeVisible();
+    expect(within(sidebar).queryByText("Loading…")).toBeNull();
+    failDevices = false;
+    fireEvent.click(within(sidebar).getByRole("button", { name: "Try again" }));
+    expect(await within(sidebar).findByRole("link", { name: "thinkpad offline" })).toBeVisible();
+    expect(within(sidebar).queryByText("Could not load devices.")).toBeNull();
+    expect(calls("/api/v1/devices")).toBe(2);
+  });
+
+  test("the first render moves no focus; the sidebar's Settings link moves it to the h1 Settings", async () => {
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    await within(sidebar).findByRole("list", { name: "Machines" });
+    expect(document.activeElement).toBe(document.body);
+
+    fireEvent.click(within(sidebar).getByRole("link", { name: "Settings" }));
+    expect(location.hash).toBe("#/settings");
+    const title = screen.getByRole("heading", { level: 1, name: "Settings" });
+    expect(title).toHaveAttribute("tabindex", "-1");
+    expect(title).toHaveFocus();
+  });
+
+  test("an address typed or a Back of the browser's own moves no focus", async () => {
+    render(<App />);
+    await screen.findByRole("complementary");
+    // Every fetch answered first: a late answer must not be what decides where the focus is.
+    await settle();
+    act(() => {
+      history.pushState(null, "", "#/settings");
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).not.toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  test("a machine row opens its page: the name is the title and the row is current", async () => {
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    fireEvent.click(await within(sidebar).findByRole("link", { name: "thinkpad offline" }));
+    expect(location.hash).toBe("#/machine/thinkpad");
+    const title = screen.getByRole("heading", { level: 1, name: "thinkpad" });
+    expect(title).toHaveFocus();
+    expect(within(sidebar).getByRole("link", { name: "thinkpad offline" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByText("composer")).not.toBeVisible();
+    expect(screen.getByRole("button", { name: "Send something here" })).toBeVisible();
+  });
+
+  test('"Send something here" returns to the feed and moves focus to its title', async () => {
+    history.replaceState(null, "", "/#/machine/thinkpad");
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Send something here" }));
+    expect(location.hash).toBe("#/");
+    expect(screen.getByRole("heading", { level: 1, name: "Feed" })).toHaveFocus();
+    expect(screen.getByText("composer")).toBeVisible();
+  });
+
+  test('"Send something here" sets the composer\'s To: to that machine\'s inbox, which sticks', async () => {
+    realComposer.on = true;
+    history.replaceState(null, "", "/#/machine/thinkpad");
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Send something here" }));
+    expect(location.hash).toBe("#/");
+    expect(screen.getByRole("button", { name: "To: thinkpad › inbox" })).toBeVisible();
+    expect(JSON.parse(localStorage.getItem("drop.to") ?? "null")).toMatchObject({ id: THINKPAD.id, root: "inbox" });
+  });
+
+  test("files dropped on a sidebar machine are sent to its inbox, once, from the feed", async () => {
+    realComposer.on = true;
+    const posted: unknown[] = [];
+    const served = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/blobs/check") return json({ present: JSON.parse(init?.body as string).sha256 });
+      if (url === "/api/v1/items" && init?.method === "POST") {
+        posted.push(JSON.parse(init.body as string));
+        return new Response(JSON.stringify(makeItem({ id: "01JFDROPPED0000000000000000", kind: "file" })), { status: 201 });
+      }
+      return served(url, init);
+    });
+    history.replaceState(null, "", "/#/settings");
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    const row = await within(sidebar).findByRole("link", { name: "thinkpad offline" });
+    const dataTransfer = { types: ["Files"], items: [], files: [new File(["a"], "a.txt")] };
+    fireEvent.dragEnter(window, { dataTransfer });
+    expect(row).toHaveClass("drop-target");
+    expect(screen.getByText("Drop on a machine to send it to its inbox.")).toBeVisible();
+    fireEvent.drop(row, { dataTransfer });
+    expect(location.hash).toBe("#/"); // shown where its pending card is
+    await vi.waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]).toMatchObject({ kind: "file", deliver: { to: THINKPAD.id, mode: "folder", root: "inbox", sub: "" } });
+    expect(row).not.toHaveClass("drop-target");
+    expect(screen.queryByText("Drop to send")).toBeNull();
+  });
+
+  test("removing a machine lands on the feed and the list drops it at once", async () => {
+    history.replaceState(null, "", "/#/machine/thinkpad");
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    await within(sidebar).findByRole("link", { name: "thinkpad offline" });
+    fireEvent.click(await screen.findByRole("button", { name: "Remove this machine" }));
+    holdTimers(); // not after the 500 ms the refetches after events wait
+    fireEvent.click(within(screen.getByRole("group")).getByRole("button", { name: "Remove" }));
+    await settle();
+    expect(location.hash).toBe("#/");
+    expect(calls(`/api/v1/devices/${THINKPAD.id}`, "DELETE")).toBe(1);
+    expect(screen.getByRole("heading", { level: 1, name: "Feed" })).toHaveFocus();
+    expect(within(sidebar).queryByText("thinkpad")).toBeNull();
+  });
+
+  test("renaming this browser refetches the devices at once", async () => {
+    history.replaceState(null, "", "/#/settings");
+    render(<App />);
+    await screen.findByRole("list", { name: "Machines" });
+    expect(calls("/api/v1/devices")).toBe(1);
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "mf-pc-chrome" } });
+    holdTimers(); // not after the 500 ms the refetches after events wait
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await settle();
+    expect(screen.getByText(/this device:/)).toHaveTextContent("this device: mf-pc-chrome");
+    expect(calls("/api/v1/devices")).toBe(2);
+  });
+
+  test("a switch made in another tab is followed here: storage events on the device key", async () => {
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: mf-pc");
+
+    otherTabWrites(BROWSER_DEVICE_KEY, THIS.id); // "This browser is on: lark-server" there
+    otherTabWrites(DEVICE_KEY, LARK.id);
+    await vi.waitFor(() => expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: lark-server"));
+
+    otherTabWrites(BROWSER_DEVICE_KEY, null); // and back
+    otherTabWrites(DEVICE_KEY, THIS.id);
+    await vi.waitFor(() => expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: mf-pc"));
+  });
+
+  test("a storage event for another key fetches nothing", async () => {
+    render(<App />);
+    await screen.findByRole("complementary");
+    await settle(); // the start's own fetches answered, so none is counted as the event's
+    const before = calls("/api/v1/me");
+    otherTabWrites("drop.to", "x");
+    await settle();
+    expect(calls("/api/v1/me")).toBe(before);
+  });
+
+  test("the storage listener goes with the app", async () => {
+    const { unmount } = render(<App />);
+    await screen.findByRole("complementary");
+    const remove = vi.spyOn(window, "removeEventListener");
+    unmount();
+    expect(remove.mock.calls.map((c) => c[0])).toContain("storage");
+    remove.mockRestore();
+  });
+});
+
+describe("a browser on a machine", () => {
+  beforeEach(() => {
+    localStorage.setItem(BROWSER_DEVICE_KEY, THIS.id);
+    localStorage.setItem(DEVICE_KEY, LARK.id);
+  });
+
+  test("is that machine: this device names it, and its row says so", async () => {
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: lark-server");
+    expect(await within(sidebar).findByRole("link", { name: "lark-server this device online" })).toBeVisible();
+  });
+
+  test("removing that machine here falls back to the browser's own device, without an error", async () => {
+    history.replaceState(null, "", "/#/machine/lark-server");
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove this machine" }));
+    fireEvent.click(within(screen.getByRole("group")).getByRole("button", { name: "Remove" }));
+    const sidebar = screen.getByRole("complementary");
+    await vi.waitFor(() => expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: mf-pc"));
+    expect(location.hash).toBe("#/");
+    expect(localStorage.getItem(DEVICE_KEY)).toBe(THIS.id);
+    expect(localStorage.getItem(BROWSER_DEVICE_KEY)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/Couldn't/)).toBeNull();
+  });
+
+  test("a machine removed elsewhere falls back once the device list follows the event", async () => {
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    await within(sidebar).findByRole("link", { name: "lark-server this device online" });
+    live = live.filter((d) => d.id !== LARK.id); // revoked by another tab or the CLI
+    act(() => feedActivity.current?.()); // its device.updated event
+    await vi.waitFor(() => expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: mf-pc"), {
+      timeout: 2000,
+    });
+    expect(localStorage.getItem(DEVICE_KEY)).toBe(THIS.id);
+  });
+
+  test("when the browser's own device is gone too, a name is asked for", async () => {
+    live = live.filter((d) => d.id !== THIS.id);
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    live = live.filter((d) => d.id !== LARK.id);
+    act(() => feedActivity.current?.());
+    expect(await screen.findByLabelText("Name this device", {}, { timeout: 2000 })).toBeVisible();
+    expect(sidebar).not.toBeInTheDocument();
+    expect(localStorage.getItem(DEVICE_KEY)).toBeNull();
+  });
+
+  test("when another tab has already fallen back, this one follows it: no name sheet, the device key kept", async () => {
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    await within(sidebar).findByRole("link", { name: "lark-server this device online" });
+    // The other tab learnt first and restored the browser device; its storage event is not here yet.
+    localStorage.setItem(DEVICE_KEY, THIS.id);
+    localStorage.removeItem(BROWSER_DEVICE_KEY);
+    live = live.filter((d) => d.id !== LARK.id);
+    act(() => feedActivity.current?.());
+    await vi.waitFor(() => expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: mf-pc"), {
+      timeout: 2000,
+    });
+    expect(screen.queryByLabelText("Name this device")).toBeNull();
+    expect(localStorage.getItem(DEVICE_KEY)).toBe(THIS.id);
+  });
+
+  test("the other tab's fallback reaching this tab as a storage event is followed too", async () => {
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    await within(sidebar).findByRole("link", { name: "lark-server this device online" });
+    live = live.filter((d) => d.id !== LARK.id);
+    otherTabWrites(BROWSER_DEVICE_KEY, null);
+    otherTabWrites(DEVICE_KEY, THIS.id);
+    await vi.waitFor(() => expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: mf-pc"));
+    // The list catching up later changes nothing.
+    act(() => feedActivity.current?.());
+    await new Promise((done) => setTimeout(done, 700));
+    expect(screen.queryByLabelText("Name this device")).toBeNull();
+    expect(localStorage.getItem(DEVICE_KEY)).toBe(THIS.id);
+  });
+
+  test("a stored machine that was removed while the page was closed falls back at start", async () => {
+    live = live.filter((d) => d.id !== LARK.id);
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: mf-pc");
+    expect(screen.queryByLabelText("Name this device")).toBeNull();
+    expect(localStorage.getItem(DEVICE_KEY)).toBe(THIS.id);
+    expect(localStorage.getItem(BROWSER_DEVICE_KEY)).toBeNull();
   });
 });
 
@@ -139,7 +466,7 @@ describe("narrow", () => {
     expect(screen.getByText("composer")).toBeVisible();
   });
 
-  test("Menu opens a sheet with Settings, devices and storage; Escape and the backdrop close it", async () => {
+  test("Menu opens a sheet with Settings, machines, phones and storage; Escape and the backdrop close it", async () => {
     render(<App />);
     const menu = await screen.findByRole("button", { name: "Menu" });
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -150,7 +477,7 @@ describe("narrow", () => {
     expect(within(sheet).getByRole("link", { name: /^Pinned/ })).toHaveAttribute("href", "#/pinned");
     expect(within(sheet).getByRole("link", { name: /^Pinned/ })).toHaveTextContent(/^Pinned2$/);
     expect(await within(sheet).findByText("iPhone")).toBeVisible();
-    expect(within(sheet).getByText("this device")).toBeVisible();
+    expect(within(sheet).getByRole("link", { name: "thinkpad offline" })).toHaveAttribute("href", "#/machine/thinkpad");
     expect(within(sheet).getByText("2.1 GB of 20 GB used")).toBeVisible();
     expect(location.hash).toBe("#/");
 
@@ -188,6 +515,40 @@ describe("narrow", () => {
     expect(await screen.findByText(/this device:/)).toBeVisible();
   });
 
+  test("the phone's back arrow moves focus to the feed's h1", async () => {
+    history.replaceState(null, "", "/#/settings");
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "Settings" });
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    // On the phone the feed's title is "Drop" with this device beside it (UI §7).
+    const title = screen.getByRole("heading", { level: 1, name: "Drop" });
+    expect(title).toHaveAttribute("tabindex", "-1");
+    expect(title).toHaveFocus();
+  });
+
+  test("a machine row in the menu closes the sheet and opens the page, focus on its title", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Menu" }));
+    const sheet = screen.getByRole("dialog", { name: "Menu" });
+    fireEvent.click(await within(sheet).findByRole("link", { name: "lark-server online" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(location.hash).toBe("#/machine/lark-server");
+    expect(screen.getByRole("heading", { level: 1, name: "lark-server" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Back" })).toBeVisible();
+  });
+
+  test("the menu shows a failing /devices with Try again", async () => {
+    failDevices = true;
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Menu" }));
+    const sheet = screen.getByRole("dialog", { name: "Menu" });
+    expect(await within(sheet).findByText("Could not load devices.")).toBeVisible();
+    failDevices = false;
+    fireEvent.click(within(sheet).getByRole("button", { name: "Try again" }));
+    expect(await within(sheet).findByRole("link", { name: "thinkpad offline" })).toBeVisible();
+  });
+
   test("widening the window closes the menu sheet for good: narrowing again does not reopen it", async () => {
     let wide = false;
     const listeners = new Set<() => void>();
@@ -214,5 +575,464 @@ describe("narrow", () => {
     resize(false);
     expect(await screen.findByRole("button", { name: "Menu" })).toBeVisible();
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+describe("deleting from the preview", () => {
+  const A = "01JF0000000000000000000AAA";
+  const B = "01JF0000000000000000000BBB";
+  const C = "01JF0000000000000000000CCC";
+  const fileItem = (id: string, name: string): Item =>
+    makeItem({
+      id,
+      kind: "file",
+      sender: THIS,
+      total_bytes: 10,
+      file_count: 1,
+      entries: [{ idx: 0, path: name, type: "file", size: 10, mime: "application/pdf", has_thumb: false }],
+    });
+  let items: Item[];
+  /** The real feed's event stream: open, and silent unless a test emits on it. */
+  let emit: ((type: string, itemId: string) => void) | null;
+  /** The server's `item.deleted` reaches the page before the DELETE's own answer, as it can. */
+  let eventFirst: boolean;
+
+  /** Serves `/items` (newest first) and the items, with the shell's routes from `serve()`. */
+  function serveItems(...listed: Item[]) {
+    items = listed;
+    const shellRoutes = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/items?limit=50") return json({ items: [...items].reverse(), next_before: null });
+      const id = /^\/api\/v1\/items\/(\w+)$/.exec(url)?.[1];
+      const found = items.find((x) => x.id === id);
+      if (found && init?.method === "DELETE") {
+        items = items.filter((x) => x.id !== id); // the server deletes it
+        if (eventFirst) act(() => emit?.("item.deleted", found.id));
+        return new Response(null, { status: 204 });
+      }
+      if (found) return json(found);
+      return shellRoutes(url, init);
+    });
+  }
+
+  beforeEach(() => {
+    realFeed.on = true;
+    emit = null;
+    eventFirst = false;
+    let seq = 0;
+    vi.stubGlobal(
+      "EventSource",
+      class {
+        static CLOSED = 2;
+        readyState = 1;
+        listeners = new Map<string, (e: MessageEvent<string>) => void>();
+        constructor() {
+          emit = (type, itemId) =>
+            this.listeners.get(type)?.(
+              new MessageEvent(type, { data: JSON.stringify({ seq: ++seq, type, item_id: itemId, at: "2026-12-14T10:43:00Z" }) }),
+            );
+        }
+        addEventListener(type: string, cb: (e: MessageEvent<string>) => void) {
+          this.listeners.set(type, cb);
+        }
+        close() {}
+      },
+    );
+  });
+
+  async function deleteInPreview(name: string) {
+    fireEvent.click(await screen.findByRole("button", { name }));
+    const preview = await screen.findByRole("dialog", { name });
+    await within(preview).findByTestId("preview-actions");
+    fireEvent.click(within(preview).getByRole("button", { name: "Delete" }));
+    await act(async () => {
+      fireEvent.click(within(within(preview).getByTestId("delete-confirm")).getByRole("button", { name: "Delete" }));
+    });
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  }
+
+  test("the preview closes, the card is gone before any event, and focus is on the next card's name", async () => {
+    serveItems(fileItem(A, "a.pdf"), fileItem(B, "b.pdf"), fileItem(C, "c.pdf"));
+    render(<App />);
+    await deleteInPreview("b.pdf");
+    expect(location.hash).toBe("#/");
+    expect(screen.queryByRole("button", { name: "b.pdf" })).toBeNull();
+    expect(screen.getAllByTestId("item-card")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "c.pdf" })).toHaveFocus();
+  });
+
+  test("when item.deleted arrives before the DELETE's answer, focus still moves to the next card", async () => {
+    serveItems(fileItem(A, "a.pdf"), fileItem(B, "b.pdf"), fileItem(C, "c.pdf"));
+    eventFirst = true;
+    render(<App />);
+    await deleteInPreview("b.pdf");
+    expect(screen.queryByRole("button", { name: "b.pdf" })).toBeNull();
+    expect(screen.getByRole("button", { name: "c.pdf" })).toHaveFocus();
+  });
+
+  test("deleting the newest card moves focus to the card before it", async () => {
+    serveItems(fileItem(A, "a.pdf"), fileItem(B, "b.pdf"));
+    render(<App />);
+    await deleteInPreview("b.pdf");
+    expect(screen.queryByRole("button", { name: "b.pdf" })).toBeNull();
+    expect(screen.getByRole("button", { name: "a.pdf" })).toHaveFocus();
+  });
+
+  test("deleting the last card puts focus on the feed's h1", async () => {
+    serveItems(fileItem(A, "a.pdf"));
+    render(<App />);
+    await deleteInPreview("a.pdf");
+    expect(screen.queryByTestId("item-card")).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "Feed" })).toHaveFocus();
+  });
+
+  test("on the phone, dismissing the feed's last notice puts focus on the top bar's h1, not on the page", async () => {
+    narrow();
+    const notice = {
+      id: "01JF8Z3Q4X5Y6Z7A8B9C0DEL01", item_id: null, item_label: "report.pdf",
+      target: { id: THINKPAD.id, name: "thinkpad", kind: "machine" },
+      mode: "folder", root: "inbox", sub: "", status: "expired", attempt: 1, requested_via: "web", requested_by: null,
+      created_at: "2026-12-14T10:40:00Z", updated_at: "2027-01-13T10:40:00Z", result: null,
+      error: { code: "expired", message: "Expired." }, dismissed: false,
+    };
+    let dismissed = false;
+    serveItems(fileItem(A, "a.pdf"));
+    const routes = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.startsWith("/api/v1/deliveries?")) return json({ deliveries: dismissed ? [] : [notice], next_before: null });
+      if (url === `/api/v1/deliveries/${notice.id}/dismissed` && init?.method === "PUT") {
+        dismissed = true;
+        return json({ ...notice, dismissed: true });
+      }
+      return routes(url, init);
+    });
+    render(<App />);
+    const dismiss = await screen.findByRole("button", { name: "Dismiss" });
+    await screen.findByRole("button", { name: "a.pdf" });
+    dismiss.focus();
+    await act(async () => dismiss.click());
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    const title = screen.getByRole("heading", { level: 1, name: "Drop" });
+    expect(title).toHaveAttribute("tabindex", "-1");
+    expect(title).toHaveFocus();
+    expect(document.activeElement).not.toBe(document.body);
+  });
+});
+
+// ---- Task 14: the unread count, following the device -----------------------------------------
+
+describe("the unread count on the Feed row", () => {
+  const feedRow = async () => within(await screen.findByRole("complementary")).getByRole("link", { name: /^Feed/ });
+
+  test("counts.unread: 2 shows 2 on the Feed row, labelled 2 unread for this device", async () => {
+    unreadFor[THIS.id] = 2;
+    render(<App />);
+    const row = await feedRow();
+    await vi.waitFor(() => expect(row).toHaveTextContent(/^Feed 2$/));
+    const count = within(row).getByText("2");
+    expect(count).toHaveAttribute("aria-label", "2 unread for this device");
+    expect(row).toHaveAccessibleName("Feed 2 unread for this device");
+  });
+
+  test("0 shows nothing", async () => {
+    render(<App />);
+    const row = await feedRow();
+    await settle();
+    expect(row).toHaveTextContent(/^Feed$/);
+    expect(row).toHaveAccessibleName("Feed");
+    expect(screen.queryByLabelText(/unread for this device/)).toBeNull();
+  });
+
+  test("it follows /me after feed activity, and is no live region that speaks on each change", async () => {
+    unreadFor[THIS.id] = 2;
+    render(<App />);
+    const row = await feedRow();
+    await vi.waitFor(() => expect(row).toHaveTextContent(/^Feed 2$/));
+    for (let el: HTMLElement | null = within(row).getByText("2"); el; el = el.parentElement) {
+      expect(el).not.toHaveAttribute("aria-live");
+      expect(el.getAttribute("role") ?? "").not.toMatch(/status|alert|log/);
+    }
+    unreadFor[THIS.id] = 1;
+    act(() => feedActivity.current?.());
+    await vi.waitFor(() => expect(row).toHaveTextContent(/^Feed 1$/), { timeout: 2000 });
+    expect(within(row).getByText("1")).toHaveAttribute("aria-label", "1 unread for this device");
+    unreadFor[THIS.id] = 0;
+    act(() => feedActivity.current?.());
+    await vi.waitFor(() => expect(row).toHaveTextContent(/^Feed$/), { timeout: 2000 });
+  });
+
+  test("the phone layout shows no count, in the bar or the menu", async () => {
+    narrow();
+    unreadFor[THIS.id] = 2;
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Menu" }));
+    await settle();
+    expect(screen.queryByLabelText(/unread for this device/)).toBeNull();
+    expect(screen.queryByText(/unread/i)).toBeNull();
+  });
+});
+
+describe("when the device this browser is on changes", () => {
+  const ITEM = "01JF00000000000000000ITEM1";
+  /** One text, delivered to lark-server: for this device only when the request names lark-server. */
+  function serveFeed() {
+    const shellRoutes = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const viewer = new Headers(init?.headers).get("X-Drop-Device");
+      const item = makeItem({ id: ITEM, kind: "text", text: "for lark", sender: OTHER, for_this_device: viewer === LARK.id });
+      if (url === "/api/v1/items?limit=50") return json({ items: [item], next_before: null });
+      if (url === `/api/v1/items/${ITEM}`) return json(item);
+      return shellRoutes(url, init);
+    });
+  }
+  const label = () => document.querySelector(".card-for-me");
+  const sidebarDevice = () => within(screen.getByRole("complementary")).getByText(/this device:/);
+
+  beforeEach(() => {
+    realFeed.on = true;
+    vi.stubGlobal(
+      "EventSource",
+      class {
+        static CLOSED = 2;
+        readyState = 1;
+        addEventListener() {}
+        close() {}
+      },
+    );
+    localStorage.setItem(BROWSER_DEVICE_KEY, THIS.id);
+    localStorage.setItem(DEVICE_KEY, LARK.id);
+    unreadFor[LARK.id] = 1;
+    serveFeed();
+  });
+
+  test("picked in Settings or cleared there: the feed and /me are fetched again at once, no stale mark stays", async () => {
+    unreadFor[THINKPAD.id] = 3;
+    history.replaceState(null, "", "/#/settings");
+    render(<App />);
+    await vi.waitFor(() => expect(label()).not.toBeNull());
+    expect(screen.getByRole("img", { name: "Unread", hidden: true })).toBeInTheDocument();
+    const row = within(screen.getByRole("complementary")).getByRole("link", { name: /^Feed/ });
+    await vi.waitFor(() => expect(row).toHaveTextContent(/^Feed 1$/));
+    await screen.findByRole("option", { name: "thinkpad" });
+
+    holdTimers(); // nothing below may wait for the 500 ms refetch after events
+    const browserOn = screen.getByLabelText("This browser is on");
+    fireEvent.change(browserOn, { target: { value: THINKPAD.id } }); // another machine
+    await settle();
+    expect(sidebarDevice()).toHaveTextContent("this device: thinkpad");
+    expect(label()).toBeNull();
+    expect(screen.queryByText("for this device")).toBeNull();
+    expect(screen.queryByRole("img", { name: "Unread", hidden: true })).toBeNull();
+    expect(row).toHaveTextContent(/^Feed 3$/); // thinkpad's own count, fetched at once
+
+    fireEvent.change(browserOn, { target: { value: "" } }); // Not on a machine
+    await settle();
+    expect(sidebarDevice()).toHaveTextContent("this device: mf-pc");
+    expect(label()).toBeNull();
+    expect(row).toHaveTextContent(/^Feed$/);
+
+    unreadFor[LARK.id] = 2; // changed meanwhile: an old answer would say 1
+    fireEvent.change(browserOn, { target: { value: LARK.id } });
+    await settle();
+    expect(sidebarDevice()).toHaveTextContent("this device: lark-server");
+    expect(label()).not.toBeNull();
+    expect(row).toHaveTextContent(/^Feed 2$/);
+  });
+
+  test("followed from another tab: the same", async () => {
+    unreadFor[THINKPAD.id] = 3;
+    render(<App />);
+    await vi.waitFor(() => expect(label()).not.toBeNull());
+    const row = within(screen.getByRole("complementary")).getByRole("link", { name: /^Feed/ });
+    await vi.waitFor(() => expect(row).toHaveTextContent(/^Feed 1$/));
+    holdTimers();
+    otherTabWrites(DEVICE_KEY, THINKPAD.id);
+    await settle();
+    expect(sidebarDevice()).toHaveTextContent("this device: thinkpad");
+    expect(label()).toBeNull();
+    expect(screen.queryByText("for this device")).toBeNull();
+    expect(row).toHaveTextContent(/^Feed 3$/);
+  });
+});
+
+describe("following another tab's device", () => {
+  /** Holds `/me` answers while `held` is set; `release()` lets them through. */
+  let held: (() => void)[];
+  let holding: boolean;
+  let failMe: number;
+  beforeEach(() => {
+    held = [];
+    holding = false;
+    failMe = 0;
+    const routes = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/me" && failMe > 0) {
+        failMe--;
+        return new Response(JSON.stringify({ error: { code: "internal", message: "No." } }), { status: 500 });
+      }
+      if (url === "/api/v1/me" && holding) {
+        const answer = await routes(url, init); // answered for the device named now
+        return new Promise<Response>((resolve) => held.push(() => resolve(answer)));
+      }
+      return routes(url, init);
+    });
+  });
+  const shown = () => within(screen.getByRole("complementary")).getByText(/this device:/);
+
+  test("a late answer to a follow never overwrites a choice made in this tab since", async () => {
+    history.replaceState(null, "", "/#/settings");
+    render(<App />);
+    await screen.findByRole("complementary");
+    await screen.findByRole("option", { name: "thinkpad" });
+    await settle();
+    holding = true;
+    otherTabWrites(DEVICE_KEY, LARK.id); // another tab: "This browser is on: lark-server"
+    await settle();
+    expect(held.length).toBeGreaterThan(0);
+    holding = false;
+    // Here, before that answer: the owner picks thinkpad.
+    fireEvent.change(screen.getByLabelText("This browser is on"), { target: { value: THINKPAD.id } });
+    expect(shown()).toHaveTextContent("this device: thinkpad");
+    await act(async () => held.splice(0).forEach((release) => release()));
+    await settle();
+    expect(shown()).toHaveTextContent("this device: thinkpad");
+    expect(localStorage.getItem(DEVICE_KEY)).toBe(THINKPAD.id);
+  });
+
+  test(`a failed follow is tried again, up to ${FOLLOW_RETRIES} times, ${FOLLOW_RETRY_MS} ms apart and doubling`, async () => {
+    render(<App />);
+    await screen.findByRole("complementary");
+    await settle();
+    holdTimers();
+    failMe = 1;
+    otherTabWrites(BROWSER_DEVICE_KEY, THIS.id);
+    otherTabWrites(DEVICE_KEY, LARK.id);
+    await settle();
+    expect(shown()).toHaveTextContent("this device: mf-pc"); // the first try failed
+    act(() => vi.advanceTimersByTime(FOLLOW_RETRY_MS));
+    await settle();
+    expect(shown()).toHaveTextContent("this device: lark-server");
+  });
+
+  test("signed out during a follow: it waits for the sign-in, then follows with every retry still to spend", async () => {
+    render(<App />);
+    await screen.findByRole("complementary");
+    await settle();
+    holdTimers();
+    // The follow is signed out; the sign-in poll then succeeds; the follow fails three times more.
+    const answers = ["signed-out", "ok", "fail", "fail", "fail"];
+    const routes = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const next = url === "/api/v1/me" ? answers.shift() : undefined;
+      if (next === "signed-out") return new Response(null, { status: 401 });
+      if (next === "fail") return new Response(JSON.stringify({ error: { code: "internal", message: "No." } }), { status: 500 });
+      return routes(url, init);
+    });
+    otherTabWrites(BROWSER_DEVICE_KEY, THIS.id);
+    otherTabWrites(DEVICE_KEY, LARK.id);
+    await settle();
+    expect(screen.getByText("You're signed out. Uploads pause until you sign in again.")).toBeVisible();
+    act(() => vi.advanceTimersByTime(3000)); // the sign-in poll
+    await settle();
+    expect(answers).toEqual(["fail", "fail"]); // signed in, and the follow tried again at once (and failed)
+    for (const wait of [1000, 2000, 4000]) {
+      expect(shown()).toHaveTextContent("this device: mf-pc");
+      act(() => vi.advanceTimersByTime(wait));
+      await settle();
+    }
+    expect(answers).toEqual([]);
+    expect(shown()).toHaveTextContent("this device: lark-server");
+  });
+
+  test("a follow that keeps failing stops after the last retry", async () => {
+    render(<App />);
+    await screen.findByRole("complementary");
+    await settle();
+    holdTimers();
+    failMe = 1000;
+    const before = calls("/api/v1/me");
+    otherTabWrites(DEVICE_KEY, LARK.id);
+    await settle();
+    const tries = () => calls("/api/v1/me") - before;
+    expect(tries()).toBe(1);
+    // 1 s, then 2 s, then 4 s.
+    for (let retry = 0; retry < FOLLOW_RETRIES; retry++) {
+      act(() => vi.advanceTimersByTime(FOLLOW_RETRY_MS * 2 ** retry - 1));
+      await settle();
+      expect(tries()).toBe(1 + retry);
+      act(() => vi.advanceTimersByTime(1));
+      await settle();
+      expect(tries()).toBe(2 + retry);
+    }
+    for (let i = 0; i < 10; i++) {
+      act(() => vi.advanceTimersByTime(60_000));
+      await settle();
+    }
+    expect(tries()).toBe(1 + FOLLOW_RETRIES);
+    expect(shown()).toHaveTextContent("this device: mf-pc");
+  });
+});
+
+describe("a seen recorded here (fix round 1)", () => {
+  const ITEM = "01JF0000000000000000SEEN02";
+  let seen: boolean;
+  let puts: number;
+  beforeEach(() => {
+    realFeed.on = true;
+    seen = false;
+    puts = 0;
+    vi.stubGlobal(
+      "EventSource",
+      class {
+        static CLOSED = 2;
+        readyState = 1;
+        addEventListener() {}
+        close() {} // silent: no item.seen event ever arrives
+      },
+    );
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn(async () => {}) } });
+    localStorage.setItem(BROWSER_DEVICE_KEY, THIS.id);
+    localStorage.setItem(DEVICE_KEY, LARK.id);
+    unreadFor[LARK.id] = 1;
+    const shellRoutes = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const viewer = new Headers(init?.headers).get("X-Drop-Device");
+      const item = makeItem({ id: ITEM, kind: "text", text: "for lark", sender: OTHER, for_this_device: viewer === LARK.id, seen });
+      if (url === `/api/v1/items/${ITEM}/seen` && init?.method === "PUT") {
+        puts++;
+        seen = true;
+        unreadFor[LARK.id] = 0;
+        return json({ item_id: ITEM, seen_at: "2026-12-14T10:43:00Z" });
+      }
+      if (url === "/api/v1/items?limit=50") return json({ items: [item], next_before: null });
+      if (url === `/api/v1/items/${ITEM}`) return json(item);
+      return shellRoutes(url, init);
+    });
+  });
+  const feedRow = () => within(screen.getByRole("complementary")).getByRole("link", { name: /^Feed/ });
+
+  test("its preview opened by address marks it once; the card behind and the count follow without any event", async () => {
+    history.replaceState(null, "", `/#/item/${ITEM}`);
+    render(<App />);
+    await screen.findByTestId("preview-actions");
+    await settle();
+    expect(puts).toBe(1);
+    const card = document.querySelector(`[data-item-id="${ITEM}"]`) as HTMLElement;
+    expect(card).toHaveClass("card-for-me");
+    expect(card).not.toHaveClass("card-unread");
+    expect(within(card).queryByRole("img", { name: "Unread", hidden: true })).toBeNull();
+    expect(feedRow()).toHaveTextContent(/^Feed$/);
+  });
+
+  test("a card used: the count is fetched again at once, not when the event comes", async () => {
+    render(<App />);
+    const card = await screen.findByTestId("item-card");
+    await vi.waitFor(() => expect(feedRow()).toHaveTextContent(/^Feed 1$/));
+    holdTimers(); // the 500 ms refetch after events cannot help
+    await act(async () => fireEvent.click(within(card).getByRole("button", { name: "Copy" })));
+    await settle();
+    expect(puts).toBe(1);
+    expect(card).not.toHaveClass("card-unread");
+    expect(feedRow()).toHaveTextContent(/^Feed$/);
   });
 });
