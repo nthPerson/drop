@@ -18,11 +18,13 @@ def test_item_and_delivery_are_created_together(dclient, machine, upload_bytes):
     assert (d["status"], d["root"], d["sub"], d["requested_via"]) == ("pending", "inbox", "receipts", "web")
     assert item["target_device"]["name"] == "lark-dev"
 
-def test_a_bad_destination_creates_no_item(dclient, machine):
+def test_a_bad_destination_creates_no_item(dclient, machine, conn):
     r = dclient.post("/api/v1/items", json={"kind": "text", "text": "x",
         "deliver": {"to": _machine_id(dclient), "mode": "folder", "root": "desktop"}})
     assert (r.status_code, r.json()["error"]["code"], r.json()["error"]["roots"]) == (422, "unknown_root", ["inbox", "downloads"])
     assert dclient.get("/api/v1/items").json()["items"] == []
+    assert conn.execute("SELECT count(*) FROM events WHERE type IN"
+                        " ('item.created', 'delivery.created')").fetchone()[0] == 0
 
 def test_text_with_notify(dclient, machine):
     item = dclient.post("/api/v1/items", json={"kind": "text", "text": "Parking code is 4471#",
@@ -163,3 +165,58 @@ def test_a_destination_of_the_wrong_shape_creates_no_item(dclient, machine):
         r = dclient.post("/api/v1/items", json={"kind": "text", "text": "x", "deliver": deliver})
         assert (r.status_code, r.json()["error"]["code"]) == (422, "bad_destination"), deliver
     assert dclient.get("/api/v1/items").json()["items"] == []
+
+
+def test_an_item_delivered_through_t_is_requested_by_the_machine(mclient, machine, other_machine):
+    r = mclient.post("/api/v1/items", json={"kind": "text", "text": "t",
+        "deliver": {"to": other_machine.device["id"], "mode": "notify"}})
+    assert r.status_code == 201, r.text
+    (d,) = r.json()["deliveries"]
+    assert d["requested_via"] == "cli"
+    assert d["requested_by"] == machine.device
+    assert d["target"] == other_machine.device
+
+
+def test_deliver_from_an_origin_without_deliveries_is_refused(app, dclient, machine, conn):
+    # No listener sets such an origin yet (`share` is the phone's, M4): set it as T sets `cli`.
+    app.state.item_origin = "share"
+    r = dclient.post("/api/v1/items", json={"kind": "text", "text": "x",
+        "deliver": {"to": machine.device["id"], "mode": "notify"}})
+    assert r.status_code == 422
+    assert set(r.json()) == {"error"} and r.json()["error"]["code"] == "cannot_deliver"
+    assert conn.execute("SELECT count(*) FROM items").fetchone()[0] == 0
+    # without a delivery the item is taken
+    r = dclient.post("/api/v1/items", json={"kind": "text", "text": "x"})
+    assert (r.status_code, r.json()["origin"]) == (201, "share")
+
+
+def test_list_pages_cut_long_rename_lists(dclient, machine, conn):
+    import json
+
+    item = _sent(dclient)
+    (d,) = item["deliveries"]
+    placed = [f"f{i}.txt" for i in range(150)]
+    renames = [{"from": f"f{i}?.txt", "to": f"f{i}.txt"} for i in range(150)]
+    conn.execute("UPDATE deliveries SET status = 'delivered', result = ? WHERE id = ?",
+                 (json.dumps({"path": "/home/o/Drop", "placed": placed, "renames": renames}),
+                  d["id"]))
+    listed = dclient.get("/api/v1/items").json()["items"][0]["deliveries"][0]["result"]
+    assert listed["renames"] == renames[:100] and listed["placed"] == placed
+    assert dclient.get(f"/api/v1/items/{item['id']}").json()["deliveries"][0]["result"][
+        "renames"] == renames
+    assert dclient.get(f"/api/v1/deliveries/{d['id']}").json()["result"]["renames"] == renames
+    page = dclient.get(f"/api/v1/deliveries?target={machine.device['id']}").json()
+    assert page["deliveries"][0]["result"]["renames"] == renames
+    r = dclient.put(f"/api/v1/deliveries/{d['id']}/dismissed", json={})
+    assert r.json()["result"]["renames"] == renames
+
+
+def test_delivering_an_item_from_an_origin_without_deliveries_is_refused(app, dclient, machine,
+                                                                        conn):
+    item = dclient.post("/api/v1/items", json={"kind": "text", "text": "t"}).json()
+    app.state.item_origin = "share"  # as in the test above: no listener sets it yet
+    r = dclient.post(f"/api/v1/items/{item['id']}/deliveries",
+                     json={"to": machine.device["id"], "mode": "notify"})
+    assert (r.status_code, r.json()["error"]["code"]) == (422, "cannot_deliver")
+    assert set(r.json()) == {"error"}
+    assert conn.execute("SELECT count(*) FROM deliveries").fetchone()[0] == 0

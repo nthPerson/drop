@@ -12,7 +12,7 @@ import threading
 import time
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Any
 
 import jwt
@@ -46,6 +46,9 @@ class AuthError(Exception):
 class Identity:
     email: str
     device_id: str | None
+    # On T, the hash of the token the request presented, so a stream can tell when it has been
+    # replaced; None on W.
+    token_hash: str | None = field(default=None, repr=False)
 
 
 class SignedOut(Exception):

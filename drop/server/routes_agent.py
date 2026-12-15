@@ -32,6 +32,7 @@ from drop.common.timeutil import now_utc
 from drop.server import db, deliveries, items
 from drop.server.access import Identity
 from drop.server.device_auth import require_device
+from drop.server.device_names import taken_by_another
 from drop.server.errors import ApiError, not_found
 from drop.server.events import EventLog
 from drop.server.presence import Presence, Ticket
@@ -151,16 +152,6 @@ async def _state_body(request: Request) -> bytes:
     return bytes(body)
 
 
-def _alias_taken(conn: sqlite3.Connection, device_id: str, alias: str) -> bool:
-    """Another live device has `alias` as its name or one of its aliases (ignoring case)."""
-    return conn.execute(
-        "SELECT 1 FROM devices d WHERE d.id != ? AND d.revoked_at IS NULL AND"
-        " (d.name = ? COLLATE NOCASE OR EXISTS (SELECT 1 FROM json_each(d.aliases) j"
-        " WHERE j.type = 'text' AND j.value = ? COLLATE NOCASE))",
-        (device_id, alias, alias),
-    ).fetchone() is not None
-
-
 @router.put("/agent/state")
 def put_state(
     request: Request,
@@ -176,7 +167,7 @@ def put_state(
     stored_state = json.dumps(state, sort_keys=True)
     events = _events(request, conn)
     with events.tx():
-        refused = [a for a in asked if _alias_taken(conn, me, a)]
+        refused = [a for a in asked if taken_by_another(conn, a, except_id=me)]
         stored_aliases = json.dumps([a for a in asked if a not in refused])
         before = conn.execute(
             "SELECT agent_state, aliases FROM devices WHERE id = ?", (me,)
@@ -303,11 +294,13 @@ class _AgentStream(_EventStream):
     be live); it ends after `events.MAX_STREAM_S`, when the client goes away, or at once when the
     machine is revoked."""
 
-    def __init__(self, log: EventLog, since: int, presence: Presence, device_id: str) -> None:
+    def __init__(self, log: EventLog, since: int, presence: Presence, device_id: str,
+                 token_hash: str | None) -> None:
         def accept(event: dict[str, Any]) -> bool:
             return event["type"].startswith("delivery.") and event["device_id"] == device_id
 
-        super().__init__(log, since, presence=presence, device_id=device_id, accept=accept)
+        super().__init__(log, since, presence=presence, device_id=device_id,
+                         token_hash=token_hash, accept=accept)
         self._joined = False
 
     def _admit(self, presence: Presence, ticket: Ticket) -> bool:
@@ -328,4 +321,5 @@ async def agent_events(request: Request, identity: Machine) -> StreamingResponse
     # Its own connection, as `/events` has; from now on: the agent lists what is pending on
     # every connect.
     events_log, last = await run_in_threadpool(_open_log, request)
-    return _AgentStream(events_log, last, request.app.state.presence, identity.device_id)
+    return _AgentStream(events_log, last, request.app.state.presence, identity.device_id,
+                        identity.token_hash)

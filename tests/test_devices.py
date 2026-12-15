@@ -99,3 +99,21 @@ def test_rename_with_non_string_name(client, name):
     did = _create(client).json()["id"]
     r = client.patch(f"/api/v1/devices/{did}", json={"name": name})
     assert r.status_code == 422 and r.json()["error"]["code"] == "bad_name"
+
+
+def test_browser_rename_is_unique_without_case(client, device):
+    other = client.post("/api/v1/devices", json={"name": "Second", "kind": "browser"}).json()
+    r = client.patch(f"/api/v1/devices/{other['id']}", json={"name": "TEST BROWSER"})
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "name_taken")
+    assert client.patch(f"/api/v1/devices/{device['id']}",
+                        json={"name": "TEST BROWSER"}).status_code == 200
+
+
+def test_a_machine_keeps_its_name(client, machine, device):
+    r = client.patch(f"/api/v1/devices/{machine.device['id']}", json={"name": "My Box: home"})
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "machine_name_fixed")
+    assert r.json()["error"]["message"] == "A machine keeps the name it was enrolled with."
+    names = {d["id"]: d["name"] for d in client.get("/api/v1/devices").json()["devices"]}
+    assert names[machine.device["id"]] == "lark-dev"
+    r = client.patch(f"/api/v1/devices/{device['id']}", json={"name": "Kitchen"})
+    assert r.status_code == 200 and r.json()["name"] == "Kitchen"

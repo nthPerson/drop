@@ -58,7 +58,7 @@ def create_device(body: JsonObject, conn: Conn) -> dict[str, str]:
                 "INSERT INTO devices (id, name, kind, platform, created_at) VALUES (?, ?, ?, ?, ?)",
                 (device_id, name, kind, platform.strip(), to_iso(now_utc())),
             )
-    except sqlite3.IntegrityError:
+    except sqlite3.IntegrityError:  # the name, ignoring case, is another device's
         raise _name_taken() from None
     return {"id": device_id, "name": name, "kind": kind}
 
@@ -162,14 +162,21 @@ def rename_device(device_id: str, body: JsonObject, conn: Conn) -> dict[str, str
     name = _name(body.get("name"))
     try:
         with db.tx(conn):
+            row = conn.execute(
+                "SELECT kind FROM devices WHERE id = ? AND revoked_at IS NULL", (device_id,)
+            ).fetchone()
+            if row is None:
+                raise not_found()
+            # A machine's name is its address everywhere (--to NAME:ROOT, aliases, receipts,
+            # the name its own drop and agent report): it changes only by enrolling again.
+            if row["kind"] == "machine":
+                raise ApiError(409, "machine_name_fixed",
+                               "A machine keeps the name it was enrolled with.")
             # fetchall, not fetchone: an unfinished RETURNING statement would block the COMMIT.
             rows = conn.execute(
-                "UPDATE devices SET name = ? WHERE id = ? AND revoked_at IS NULL "
-                "RETURNING id, name, kind",
+                "UPDATE devices SET name = ? WHERE id = ? RETURNING id, name, kind",
                 (name, device_id),
             ).fetchall()
-    except sqlite3.IntegrityError:
+    except sqlite3.IntegrityError:  # the name, ignoring case, is another device's
         raise _name_taken() from None
-    if not rows:
-        raise not_found()
     return dict(rows[0])

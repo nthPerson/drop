@@ -37,7 +37,7 @@ def test_for_this_device_and_seen_follow_the_viewer(app, client, dclient, device
     assert tuple(row) == (item_id, machine.device["id"])
 
 
-def test_a_cancelled_delivery_is_not_for_this_device(app, dclient, machine):
+def test_a_cancelled_delivery_is_not_for_this_device(app, dclient, machine, conn):
     item_id = _notified(dclient, machine)
     (d,) = dclient.get(f"/api/v1/items/{item_id}").json()["deliveries"]
     assert dclient.post(f"/api/v1/deliveries/{d['id']}/cancel", json={}).status_code == 200
@@ -45,9 +45,27 @@ def test_a_cancelled_delivery_is_not_for_this_device(app, dclient, machine):
     got = as_machine.get(f"/api/v1/items/{item_id}").json()
     assert (got["for_this_device"], got["seen"]) == (False, False)
     assert as_machine.get("/api/v1/me").json()["counts"]["unread"] == 0
-    # seen is recorded all the same, but means nothing while the item is not for this device
-    assert as_machine.put(f"/api/v1/items/{item_id}/seen", json={}).status_code == 200
+    # answered, but not recorded: the item is not for this device
+    r = as_machine.put(f"/api/v1/items/{item_id}/seen", json={})
+    assert (r.status_code, r.json()) == (200, {"item_id": item_id, "seen_at": None})
     assert as_machine.get(f"/api/v1/items/{item_id}").json()["seen"] is False
+    assert conn.execute("SELECT count(*) FROM item_seen").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM events WHERE type='item.seen'").fetchone()[0] == 0
+
+
+def test_seen_while_not_a_target_then_delivered_is_unread(app, dclient, machine, conn):
+    item_id = dclient.post("/api/v1/items", json={"kind": "text", "text": "later"}).json()["id"]
+    as_machine = _as(app, machine)
+    r = as_machine.put(f"/api/v1/items/{item_id}/seen", json={})
+    assert (r.status_code, r.json()["seen_at"]) == (200, None)
+    r = dclient.post(f"/api/v1/items/{item_id}/deliveries",
+                     json={"to": machine.device["id"], "mode": "notify"})
+    assert r.status_code == 201
+    got = as_machine.get(f"/api/v1/items/{item_id}").json()
+    assert (got["for_this_device"], got["seen"]) == (True, False)
+    assert as_machine.get("/api/v1/me").json()["counts"]["unread"] == 1
+    assert as_machine.put(f"/api/v1/items/{item_id}/seen", json={}).json()["seen_at"] is not None
+    assert as_machine.get("/api/v1/me").json()["counts"]["unread"] == 0
 
 
 def test_a_deleted_item_is_not_unread(app, dclient, machine):
