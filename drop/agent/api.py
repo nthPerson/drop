@@ -40,6 +40,14 @@ class AgentApi:
             raise bad_response()
         return refused
 
+    def devices(self) -> list[dict]:
+        """The devices the server lists (`GET /api/v1/devices` on T); `bad_response` for any
+        answer that is not a list of objects."""
+        devices = self.api.get_json("/api/v1/devices").get("devices")
+        if not isinstance(devices, list) or not all(isinstance(d, dict) for d in devices):
+            raise bad_response()
+        return devices
+
     def pending(self) -> list[dict[str, Any]]:
         """This machine's pending deliveries, oldest first."""
         deliveries = self.api.get_json("/api/v1/agent/deliveries").get("deliveries")

@@ -885,3 +885,266 @@ def test_the_state_is_not_reported_again_after_a_clean_rollover(agent, monkeypat
     agent.sleep = sleep
     assert agent.run(stop) == 0
     assert order == ["state", "sleep"]
+
+
+# --- M5 Task 2: pause, arrival hooks, notifies, web_url -----------------------------------------
+
+
+class _Hooks:
+    """An `AgentHooks` that records what it is given; `raises` is raised from `delivered`."""
+
+    def __init__(self, notifies=True):
+        self.notifies = notifies
+        self.delivered_calls, self.machines_calls, self.raises = [], [], None
+
+    def delivered(self, c, result):
+        self.delivered_calls.append((c.delivery["id"], result))
+        if self.raises is not None:
+            raise self.raises
+
+    def machines(self, devices):
+        self.machines_calls.append(devices)
+
+
+def _pause_switch(agent, paused=True):
+    """`agent.paused` reads `switch["paused"]`; returns the switch."""
+    switch = {"paused": paused}
+    agent.paused = lambda: switch["paused"]
+    return switch
+
+
+def test_paused_agent_claims_nothing(agent, deliver_to_machine, dclient, monkeypatch):
+    d = deliver_to_machine("a.txt", b"a")
+    _pause_switch(agent)
+    claims = []
+    monkeypatch.setattr(agent.api, "claim", lambda delivery_id: claims.append(delivery_id))
+    stop = threading.Event()
+
+    def sleep(seconds):
+        agent.sleeps.append(seconds)
+        if len(agent.sleeps) == 3:
+            stop.set()
+
+    agent.sleep = sleep
+    assert agent.run(stop) == 0
+    assert agent.sleeps == [runner.PAUSE_POLL_S] * 3 and claims == [] and agent.performed == []
+    assert dclient.get(f"/api/v1/deliveries/{d['id']}").json()["status"] == "pending"
+    # a drain that starts while paused claims nothing either
+    assert agent.drain() == 0 and claims == []
+
+
+def test_pause_closes_stream_at_next_frame(agent, monkeypatch):
+    agent.clock = _FakeClock()
+    switch = _pause_switch(agent, paused=False)
+    read, closed = [], []
+    ping = SseEvent("ping", "", None)
+
+    @contextlib.contextmanager
+    def stream():
+        def events():
+            try:
+                for n in range(3):
+                    read.append(n)
+                    switch["paused"] = True  # paused while waiting for this frame
+                    yield ping
+            finally:
+                closed.append(True)
+
+        yield events()
+
+    monkeypatch.setattr(agent.api, "stream", stream)
+    stop = threading.Event()
+
+    def sleep(seconds):
+        agent.sleeps.append(seconds)
+        stop.set()
+
+    agent.sleep = sleep
+    assert agent.run(stop) == 0
+    assert read == [0] and closed == [True]  # the stream ended after the one frame
+    assert agent.sleeps == [runner.PAUSE_POLL_S]  # no back-off: a pause is not a failure
+
+
+def test_resume_drains_pending(agent, deliver_to_machine, dclient, stop_after_first_drain):
+    d = deliver_to_machine("a.txt", b"a")
+    switch = _pause_switch(agent)
+
+    def sleep(seconds):
+        agent.sleeps.append(seconds)
+        assert _status_of(agent)["paused"] is True
+        switch["paused"] = False  # resumed during the wait
+
+    agent.sleep = sleep
+    assert agent.run(stop_after_first_drain) == 0
+    assert dclient.get(f"/api/v1/deliveries/{d['id']}").json()["status"] == "delivered"
+    assert agent.sleeps == [runner.PAUSE_POLL_S] and _status_of(agent)["paused"] is False
+
+
+def test_status_says_paused(agent):
+    _pause_switch(agent)
+    stop = threading.Event()
+    agent.sleep = lambda seconds: stop.set()
+    assert agent.run(stop) == 0
+    status = _status_of(agent)
+    assert (status["paused"], status["connected"]) == (True, False)
+
+
+def test_a_pause_while_writing_finishes_the_delivery(agent, deliver_to_machine, dclient):
+    sent = [deliver_to_machine(f"{n}.txt", n.encode()) for n in "ab"]
+    switch = _pause_switch(agent, paused=False)
+    perform = agent.perform
+
+    def perform_then_pause(c):
+        switch["paused"] = True  # paused while the first delivery is being written
+        return perform(c)
+
+    agent.perform = perform_then_pause
+    assert agent.drain() == 1
+    assert _statuses(dclient, sent) == ["delivered", "pending"]
+
+
+def test_delivered_hook_once_per_reported_delivery(agent, deliver_to_machine, dclient,
+                                                   monkeypatch):
+    hooks = agent.hooks = _Hooks()
+    good, refused, lapsed = (deliver_to_machine(f"{n}.txt", n.encode()) for n in "abc")
+    perform = agent.perform
+
+    def perform_some(c):
+        if c.delivery["id"] == refused["id"]:
+            raise WriteRefused("denied", "x")
+        return perform(c)
+
+    complete = agent.api.complete
+    monkeypatch.setattr(agent.api, "complete", lambda c, result: (
+        False if c.delivery["id"] == lapsed["id"] else complete(c, result)))
+    agent.perform = perform_some
+    assert agent.drain() == 3
+    assert [i for i, _ in hooks.delivered_calls] == [good["id"]]
+    assert hooks.delivered_calls[0][1].placed == ["a.txt"]
+
+
+def test_hook_error_keeps_receipt_delivered(agent, deliver_to_machine, dclient, caplog):
+    caplog.set_level(logging.INFO)
+    hooks = agent.hooks = _Hooks()
+    hooks.raises = RuntimeError("secret-name.txt")
+    d = deliver_to_machine("a.txt", b"a")
+    assert agent.drain() == 1
+    assert dclient.get(f"/api/v1/deliveries/{d['id']}").json()["status"] == "delivered"
+    assert agent.journal.lookup(d["id"], 1).state == "reported"
+    assert "RuntimeError" in caplog.text and "secret-name" not in caplog.text
+
+
+def test_a_hook_error_that_goes_up_is_raised_after_the_receipt(agent, deliver_to_machine,
+                                                              dclient):
+    hooks = agent.hooks = _Hooks()
+    hooks.raises = CliError("unreachable", "The Drop server cannot be reached.", exit_code=4)
+    d = deliver_to_machine("a.txt", b"a")
+    with pytest.raises(CliError):
+        agent.drain()
+    assert dclient.get(f"/api/v1/deliveries/{d['id']}").json()["status"] == "delivered"
+
+
+def _recording_reports(agent, monkeypatch, order):
+    def report(state):
+        order.append(("state", state))
+        return []
+
+    monkeypatch.setattr(agent.api, "report_state", report)
+
+
+@pytest.mark.parametrize("hooks,version,sent", [
+    (_Hooks(notifies=True), "0.6.0", True), (_Hooks(notifies=True), "0.5.0", False),
+    (_Hooks(notifies=True), "1.0.0", True), (_Hooks(notifies=False), "0.6.0", False),
+    (None, "0.6.0", False)])
+def test_notifies_sent_only_with_hooks_and_server_0_6(agent, monkeypatch,
+                                                      stop_after_first_drain, hooks, version,
+                                                      sent):
+    agent.hooks, order = hooks, []
+    monkeypatch.setattr(agent.api, "me", lambda: {"server": {"version": version}})
+    _recording_reports(agent, monkeypatch, order)
+    assert agent.run(stop_after_first_drain) == 0
+    (_, state), = order
+    assert ("notifies" in state) is sent and state.get("notifies", True) is True
+
+
+def test_build_state_says_notifies_only_when_true():
+    state, _ = runner.build_state(_policy_with([]), "startup")
+    assert "notifies" not in state
+    state, _ = runner.build_state(_policy_with([]), "startup", notifies=False)
+    assert "notifies" not in state
+    state, _ = runner.build_state(_policy_with([]), "startup", notifies=True)
+    assert state["notifies"] is True
+
+
+def test_machines_hook_gets_devices_after_state_report(agent, monkeypatch,
+                                                       stop_after_first_drain):
+    hooks, order = _Hooks(), []
+    agent.hooks = hooks
+    _recording_reports(agent, monkeypatch, order)
+    machines = hooks.machines
+    monkeypatch.setattr(hooks, "machines", lambda devices: order.append(("machines", devices))
+                        or machines(devices))
+    assert agent.run(stop_after_first_drain) == 0
+    assert [kind for kind, _ in order] == ["state", "machines"]
+    assert "lark-dev" in [d["name"] for d in hooks.machines_calls[0]]
+
+
+def test_machines_hook_refreshes_at_most_every_machines_s(agent, monkeypatch):
+    agent.clock = _FakeClock()
+    hooks = agent.hooks = _Hooks()
+    ping = SseEvent("ping", "", None)
+    _fake_stream(agent, monkeypatch, [[ping, 100, ping, runner.MACHINES_S, ping, 10, ping]])
+    stop = threading.Event()
+    agent.sleep = lambda seconds: stop.set()
+    assert agent.run(stop) == 0
+    assert len(hooks.machines_calls) == 2  # after the report; once more 300 s later
+
+
+def test_machines_hook_errors_are_logged_by_type(agent, monkeypatch, stop_after_first_drain,
+                                                 caplog):
+    caplog.set_level(logging.INFO)
+    hooks = agent.hooks = _Hooks()
+
+    def broken(devices):
+        raise ValueError("secret-machine")
+
+    hooks.machines = broken
+    assert agent.run(stop_after_first_drain) == 0
+    assert "ValueError" in caplog.text and "secret-machine" not in caplog.text
+
+
+@pytest.mark.parametrize("url,recorded", [
+    ("https://drop.example.com", "https://drop.example.com"),
+    ("http://127.0.0.1:8760", "http://127.0.0.1:8760"),
+    ("https://drop.example.com/", "https://drop.example.com"),
+    ("https://[::1]:8760", "https://[::1]:8760"),
+    ("javascript:x", None), ("https://h/p", None), ("https://h\x1b", None),
+    ("https://h\x1b[31m", None), ("file:///etc/passwd", None), ("https://u@h", None),
+    ("https://h:99999999", None), ("ftp://h", None), ("https://", None), (" https://h", None),
+    ("https://h?q", None), ("https://h#f", None), ("https://" + "h" * 200, None),
+    (None, None), (42, None)])
+def test_web_url_recorded_only_when_http_origin(agent, monkeypatch, caplog, url, recorded):
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(agent.api, "me", lambda: {"server": {"version": "0.6.0",
+                                                             "web_url": url}})
+    agent._check_server()
+    assert _status_of(agent)["web_url"] == recorded
+    assert "drop.example.com" not in caplog.text and "127.0.0.1" not in caplog.text
+
+
+def test_agent_api_devices(agent):
+    devices = agent.api.devices()
+    assert "lark-dev" in [d["name"] for d in devices]
+
+
+@pytest.mark.parametrize("body", [{}, {"devices": None}, {"devices": {}}, {"devices": [1]},
+                                  {"devices": [{"id": "x"}, "y"]}, [], "x"])
+def test_agent_api_devices_refuses_other_shapes(body):
+    def answer(request):
+        return httpx.Response(200, json=body)
+
+    with httpx.Client(transport=httpx.MockTransport(answer)) as http:
+        api = AgentApi(ApiClient("http://127.0.0.1:8761", "token", http=http))
+        with pytest.raises(CliError) as caught:
+            api.devices()
+    assert caught.value.code == "bad_response"

@@ -1,6 +1,7 @@
 """`drop agent init|roots|deny|alias`: the folders this machine accepts deliveries into
 (`agent.toml`, `drop.agent.policy`); nothing there talks to the server. `drop agent run`: the
-agent itself, which receives deliveries into those folders until it is stopped."""
+agent itself, which receives deliveries into those folders until it is stopped. `drop agent
+pause|resume`: the flag file the running agent polls."""
 
 import argparse
 import functools
@@ -33,8 +34,9 @@ from drop.cli.errors import (
 )
 from drop.cli.output import Context, Result
 from drop.common.destinations import MACHINE_NAME, is_root_alias
+from drop.common.fsops import write_atomically
 from drop.common.paths import has_unsafe_chars
-from drop.common.timeutil import now_utc
+from drop.common.timeutil import now_utc, to_iso
 
 _RESTART = "Restart the agent for this to take effect."
 RUNS_AS = ("systemd", "startup", "foreground")
@@ -75,7 +77,13 @@ def register(subparsers: Any) -> None:
                    help="read the token from the file store, as DROP_TOKEN_STORE=file does")
     p.add_argument("--config-dir", metavar="DIR",
                    help="use this configuration folder, as DROP_CONFIG_DIR=DIR does")
+    p.add_argument("--desktop", action="store_true",
+                   help="also tell the Windows desktop of each arrival (Windows only)")
     p.set_defaults(func=run)
+
+    _leaf(actions, "pause", "stop taking deliveries until resume; they wait on the server") \
+        .set_defaults(func=pause)
+    _leaf(actions, "resume", "take deliveries again after a pause").set_defaults(func=resume)
 
     alias = _leaf(actions, "alias", "other names this machine answers to")
     alias_actions = alias.add_subparsers(dest="alias_action", metavar="ACTION", required=True)
@@ -364,10 +372,46 @@ def service_command(args: argparse.Namespace, ctx: Context) -> Result:
     return Result(report, [report["detail"]])
 
 
+# --- pause and resume ------------------------------------------------------------------------
+
+PAUSED = "Paused: deliveries wait on the server until drop agent resume."
+RESUMED = "Resumed: the agent takes deliveries again."
+
+
+def _flag_unwritable(path: Path, error: OSError) -> CliError:
+    return CliError("config_unwritable", f"Drop cannot change {path} ({type(error).__name__}).",
+                    exit_code=EXIT_AUTH, hint="Check that folder's owner and permissions.")
+
+
+def pause(args: argparse.Namespace, ctx: Context) -> Result:
+    """Writes the pause flag. A running agent sees it at the stream's next frame (pings come
+    every 20 s), finishes any delivery it is writing, and closes its stream."""
+    files = agent_files(_config_dir(ctx))
+    try:
+        files.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_atomically(files.paused, to_iso(now_utc()) + "\n", newline="\n")
+    except OSError as error:
+        raise _flag_unwritable(files.paused, error) from None
+    return Result({"paused": True}, [PAUSED])
+
+
+def resume(args: argparse.Namespace, ctx: Context) -> Result:
+    """Removes the pause flag; the agent reconnects within `PAUSE_POLL_S` and drains."""
+    files = agent_files(_config_dir(ctx))
+    try:
+        files.paused.unlink(missing_ok=True)
+    except OSError as error:
+        raise _flag_unwritable(files.paused, error) from None
+    return Result({"paused": False}, [RESUMED])
+
+
 # --- run -------------------------------------------------------------------------------------
 
 
 def run(args: argparse.Namespace, ctx: Context) -> Result:
+    if args.desktop and sys.platform != "win32":
+        raise CliError("windows_only", "drop agent run --desktop runs on Windows only.",
+                       exit_code=EXIT_REFUSED, hint="Run it without --desktop.")
     # A Startup shortcut cannot set these variables itself.
     if args.token_store == "file":
         ctx.environ = {**ctx.environ, "DROP_TOKEN_STORE": "file"}
@@ -389,8 +433,13 @@ def run(args: argparse.Namespace, ctx: Context) -> Result:
             # The server's address is recorded on each file (Windows' Mark of the Web).
             perform = functools.partial(deliver.perform, policy=policy, api=agent_api,
                                         host_url=ctx.config().server_url)
+            hooks = None
+            if args.desktop:  # Windows only (refused above): nothing imports drop.desktop else
+                from drop.desktop.hooks import for_agent
+                hooks = for_agent(config_dir, policy, ctx.environ)
             agent = Agent(agent_api, Journal(files.journal), perform, policy=policy,
-                          runs_as=args.runs_as, status_path=files.status, sleep=stop.wait)
+                          runs_as=args.runs_as, status_path=files.status, sleep=stop.wait,
+                          hooks=hooks, paused=files.paused.exists)
             with _stop_on_signals(stop, agent):
                 code = agent.run(stop)
             try:

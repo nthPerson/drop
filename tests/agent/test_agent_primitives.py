@@ -303,3 +303,41 @@ def test_rotation_that_cannot_rename_keeps_writing_and_tries_again_later(tmp_pat
         assert "record after" in files.log.read_text("utf-8")
     finally:
         handler.close()
+
+
+def test_agent_files_for_the_desktop(tmp_path):
+    files = agent_files(tmp_path / "cfg")
+    folder = tmp_path / "cfg" / "agent"
+    assert (files.paused, files.recent, files.tray_lock, files.desktop_log) == (
+        folder / "paused", folder / "recent.json", folder / "tray.lock", folder / "desktop.log")
+
+
+def test_status_accepts_paused_and_web_url(tmp_path):
+    path = tmp_path / "status.json"
+    write_status(path, paused=True, web_url="https://drop.example.com")
+    assert read_status(path) == {"paused": True, "web_url": "https://drop.example.com"}
+    write_status(path, paused=False, web_url=None)
+    assert read_status(path) == {"paused": False, "web_url": None}
+    for bad in ({"paused": "yes"}, {"paused": 1}, {"web_url": 5}, {"web_url": ["x"]}):
+        with pytest.raises(ValueError):
+            write_status(path, **bad)
+
+
+def test_open_log_named_file(tmp_path):
+    files = agent_files(tmp_path / "cfg")
+    agent_handler = open_log(tmp_path / "cfg")
+    desktop = open_log(tmp_path / "cfg", name="desktop.log")
+    try:
+        assert desktop is not agent_handler
+        assert open_log(tmp_path / "cfg", name="desktop.log") is desktop
+        assert desktop.baseFilename == os.path.abspath(files.desktop_log)
+        assert (desktop.maxBytes, desktop.backupCount) == (1024 * 1024, 3)
+        desktop.doRollover()  # rotates desktop.log only
+        assert files.log.exists() and not (files.folder / "agent.log.1").exists()
+        assert (files.folder / "desktop.log.1").exists()
+    finally:
+        desktop.close()
+        agent_handler.close()
+    for bad in ("", ".", "..", "../x.log", "sub/x.log", "sub\\x.log"):
+        with pytest.raises(ValueError):
+            open_log(tmp_path / "cfg", name=bad)

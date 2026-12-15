@@ -946,3 +946,48 @@ def test_show_keeps_the_text_lines_readable(enrolled_cli, mclient):
     mclient.post("/api/v1/items", json={"kind": "text", "text": "one\r\ntwo\nthree\u202e"})
     out = enrolled_cli("show", "latest").out
     assert re.search(rf'">\none\ntwo\nthree\\u202e\n</drop-item-{BOUNDARY}>\n\Z', out)
+
+
+# --- M5 Task 2: drop agent pause|resume, run --desktop, doctor --------------------------------
+
+
+def test_agent_pause_resume_flag_file(cli, tmp_path):
+    flag = tmp_path / "cfg" / "agent" / "paused"
+    r = cli("agent", "pause", "--json")
+    assert (r.code, r.out["paused"]) == (0, True) and flag.is_file()
+    r = cli("agent", "pause")
+    assert r.code == 0 and "Paused: deliveries wait on the server until drop agent resume." in r.out
+    assert [p.name for p in flag.parent.iterdir() if p.name.startswith(".paused")] == []
+    r = cli("agent", "resume", "--json")
+    assert (r.code, r.out["paused"]) == (0, False) and not flag.exists()
+    assert cli("agent", "resume").code == 0  # resuming an agent that is not paused is fine
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the refusal is for every other platform")
+def test_run_desktop_refused_off_windows(cli):
+    r = cli("agent", "run", "--desktop", "--json")
+    assert r.code == 5 and r.out["error"]["code"] == "windows_only"
+
+
+def test_doctor_says_paused(enrolled_cli, tailnet_app, tmp_path):
+    import os
+
+    from drop.agent.files import agent_files
+    from drop.agent.policy import save_config
+    from drop.agent.status import write_status
+
+    home = tmp_path / "home"
+    (home / "Drop").mkdir(parents=True)
+    environ = {"DROP_CONFIG_DIR": str(tmp_path / "cfg"), "DROP_TOKEN_STORE": "file",
+               "HOME": str(home), "USERPROFILE": str(home)}
+    save_config(tmp_path / "cfg", {"inbox": "~/Drop"}, [], [])
+    write_status(agent_files(tmp_path / "cfg").status, pid=os.getpid(), runs_as="startup",
+                 started_at=now_utc(), heartbeat_at=now_utc(), connected=False, paused=True)
+    out = io.StringIO()
+    with TestClient(tailnet_app, base_url="http://127.0.0.1:8761") as http:
+        code = main(["doctor", "--json"], http=http, environ=environ, stdin=io.StringIO(""),
+                    stdout=out, stderr=io.StringIO())
+    checks = {c["name"]: c for c in json.loads(out.getvalue())["checks"]}
+    assert code == 0, checks
+    assert checks["agent"]["ok"] and "Paused (drop agent resume)." in checks["agent"]["detail"]
+    assert checks["presence"]["ok"]  # a paused agent's stream is closed: not a failure
