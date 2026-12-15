@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { Delivery } from "../api/types";
 import type { RegisteredMe } from "../device/DeviceGate";
+import { ComposerContext, type ComposerApi } from "../feed/ComposerContext";
 import { makeDevice, makeMe } from "../test/factories";
 import { MachinePage } from "./MachinePage";
 
@@ -125,6 +126,21 @@ test('"Send something here" calls onSendHere with the machine', () => {
   const props = page();
   fireEvent.click(screen.getByRole("button", { name: "Send something here" }));
   expect(props.onSendHere).toHaveBeenCalledWith(THINKPAD);
+});
+
+test('"Send something here" points the composer at the machine\'s inbox, else its first folder', () => {
+  const composer: ComposerApi = { sendDropped: vi.fn(), setTarget: vi.fn() };
+  const noInbox = makeDevice({ ...THINKPAD, agent: { ...THINKPAD.agent!, roots: [DOWNLOADS] } });
+  for (const [machine, root] of [[THINKPAD, "inbox"], [noInbox, "downloads"]] as const) {
+    const { unmount } = render(
+      <ComposerContext value={composer}>
+        <MachinePage {...{ name: "thinkpad", me: ME, devices: [machine], error: false, onRetry: vi.fn(), refreshKey: 0, onSendHere: vi.fn(), onRemoved: vi.fn() }} />
+      </ComposerContext>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send something here" }));
+    expect(composer.setTarget).toHaveBeenLastCalledWith({ kind: "machine", id: THINKPAD.id, name: "thinkpad", mode: "folder", root });
+    unmount();
+  }
 });
 
 test("recent deliveries: GET /deliveries for this machine, one receipt line each, item label first", async () => {

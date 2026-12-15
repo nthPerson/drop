@@ -21,6 +21,11 @@ interface Props {
   value: Target | null;
   /** Desktop: a popover above the element it is rendered in. Phone: a bottom sheet. */
   wide: boolean;
+  /**
+   * The popover always opens above, never flipping below (the composer, at the bottom of the
+   * view, where below is off-screen); its stylesheet keeps it inside the window.
+   */
+  above?: boolean;
   onPick: (t: Target) => void;
   onClose: () => void;
 }
@@ -53,14 +58,14 @@ function clipTop(el: HTMLElement): number {
 /**
  * The "To:" picker (UI §5.3): the Feed, then each machine with its presence and one button per
  * choice, "notify" and then each folder it accepts. Desktop: a popover above the element it is
- * rendered in (below when there is no room above); a press outside that element closes it, and a
- * press inside it is its opener's to handle, and so does focus leaving for outside it, so at most
- * one popover is open. Phone: a bottom sheet over a dimmed screen with a close button; everything
+ * rendered in (below when there is no room above, unless `above`); a press outside that element
+ * closes it, and a press inside it is its opener's to handle, and so does focus leaving for
+ * outside it, so at most one popover is open. Phone: a bottom sheet over a dimmed screen with a close button; everything
  * behind it is inert while it is open. Escape closes either and goes no further, so a preview
  * behind it stays open. A repeated Enter or Space inside it activates nothing. Not a history
  * entry. Rows never take a fill, so presence dots stay on `--surface`.
  */
-export function ToPicker({ title, includeFeed, devices, error, onRetry, value, wide, onPick, onClose }: Props) {
+export function ToPicker({ title, includeFeed, devices, error, onRetry, value, wide, above = false, onPick, onClose }: Props) {
   const titleId = useId();
   const ref = useRef<HTMLDivElement>(null);
   const layerRef = useRef<HTMLDivElement>(null);
@@ -109,10 +114,10 @@ export function ToPicker({ title, includeFeed, devices, error, onRetry, value, w
 
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!wide || !el) return;
+    if (!wide || !el || above) return;
     if (!below && el.getBoundingClientRect().top < clipTop(el)) setBelow(true);
     else el.scrollIntoView?.({ block: "nearest" });
-  }, [wide, below]);
+  }, [wide, below, above]);
 
   const machines = (devices ?? []).filter((d) => d.kind === "machine").sort(byName);
   const list = (
@@ -152,7 +157,7 @@ export function ToPicker({ title, includeFeed, devices, error, onRetry, value, w
     return (
       <div
         ref={ref}
-        className={below ? "picker-popover picker-below" : "picker-popover"}
+        className={below ? "picker-popover picker-below" : above ? "picker-popover picker-above" : "picker-popover"}
         role="dialog"
         aria-labelledby={titleId}
         onBlur={(e) => {

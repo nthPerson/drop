@@ -20,7 +20,15 @@ vi.mock("../feed/Feed", async (importOriginal) => {
     },
   };
 });
-vi.mock("../feed/Composer", () => ({ Composer: () => <div>composer</div> }));
+// The composer is a stand-in too, unless a test switches the real one on (`realComposer.on`).
+const realComposer = vi.hoisted(() => ({ on: false }));
+vi.mock("../feed/Composer", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../feed/Composer")>();
+  return {
+    Composer: (props: Parameters<typeof actual.Composer>[0]) =>
+      realComposer.on ? <actual.Composer {...props} /> : <div>composer</div>,
+  };
+});
 
 const THIS: Device = { id: "01JF0000000000000000000ME0", name: "mf-pc", kind: "browser" };
 const OTHER: Device = { id: "01JF0000000000000000000OTH", name: "iPhone", kind: "phone" };
@@ -87,6 +95,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   realFeed.on = false;
+  realComposer.on = false;
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -137,15 +146,16 @@ describe("wide", () => {
     expect(within(sidebar).getByRole("meter")).toHaveAttribute("value", "2254857830");
   });
 
-  test("the feed row is marked current; nothing from later milestones shows", async () => {
+  test("the feed row is marked current; the composer has its To: row; search (M6) does not show", async () => {
+    realComposer.on = true;
     render(<App />);
     const sidebar = await screen.findByRole("complementary");
     expect(within(sidebar).getByRole("link", { name: "Feed" })).toHaveAttribute("aria-current", "page");
     expect(within(sidebar).getByRole("link", { name: /^Pinned/ })).not.toHaveAttribute("aria-current");
     expect(screen.queryByRole("searchbox")).toBeNull();
-    expect(screen.queryByText(/To:/)).toBeNull();
+    expect(screen.getByRole("button", { name: "To: Feed" })).toBeVisible();
     expect(screen.getByRole("heading", { level: 1, name: "Feed" })).toBeVisible();
-    expect(screen.getByText("composer")).toBeVisible();
+    expect(screen.getByPlaceholderText("Type, paste or drop anything…")).toBeVisible();
   });
 
   test("#/settings shows Settings without the composer", async () => {
@@ -243,6 +253,44 @@ describe("wide", () => {
     expect(location.hash).toBe("#/");
     expect(screen.getByRole("heading", { level: 1, name: "Feed" })).toHaveFocus();
     expect(screen.getByText("composer")).toBeVisible();
+  });
+
+  test('"Send something here" sets the composer\'s To: to that machine\'s inbox, which sticks', async () => {
+    realComposer.on = true;
+    history.replaceState(null, "", "/#/machine/thinkpad");
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Send something here" }));
+    expect(location.hash).toBe("#/");
+    expect(screen.getByRole("button", { name: "To: thinkpad › inbox" })).toBeVisible();
+    expect(JSON.parse(localStorage.getItem("drop.to") ?? "null")).toMatchObject({ id: THINKPAD.id, root: "inbox" });
+  });
+
+  test("files dropped on a sidebar machine are sent to its inbox, once, from the feed", async () => {
+    realComposer.on = true;
+    const posted: unknown[] = [];
+    const served = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/blobs/check") return json({ present: JSON.parse(init?.body as string).sha256 });
+      if (url === "/api/v1/items" && init?.method === "POST") {
+        posted.push(JSON.parse(init.body as string));
+        return new Response(JSON.stringify(makeItem({ id: "01JFDROPPED0000000000000000", kind: "file" })), { status: 201 });
+      }
+      return served(url, init);
+    });
+    history.replaceState(null, "", "/#/settings");
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    const row = await within(sidebar).findByRole("link", { name: "thinkpad offline" });
+    const dataTransfer = { types: ["Files"], items: [], files: [new File(["a"], "a.txt")] };
+    fireEvent.dragEnter(window, { dataTransfer });
+    expect(row).toHaveClass("drop-target");
+    expect(screen.getByText("Drop on a machine to send it to its inbox.")).toBeVisible();
+    fireEvent.drop(row, { dataTransfer });
+    expect(location.hash).toBe("#/"); // shown where its pending card is
+    await vi.waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]).toMatchObject({ kind: "file", deliver: { to: THINKPAD.id, mode: "folder", root: "inbox", sub: "" } });
+    expect(row).not.toHaveClass("drop-target");
+    expect(screen.queryByText("Drop to send")).toBeNull();
   });
 
   test("removing a machine lands on the feed and the list drops it at once", async () => {

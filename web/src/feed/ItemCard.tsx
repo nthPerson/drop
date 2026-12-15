@@ -1,9 +1,10 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useState, type DragEvent, type PointerEvent, type ReactNode } from "react";
 import { api, SignedOutError } from "../api/client";
 import { ApiError, type DeviceInfo, type Entry, type Item } from "../api/types";
 import { expiryLabel, splitName, timeLabel } from "../lib/format";
 import { ClockIcon, FileIcon, FilesIcon, FolderIcon, ImageIcon, LinkIcon, StarIcon } from "../ui/icons";
 import { FileTree } from "./FileTree";
+import { ITEM_TYPE } from "./ComposerContext";
 import { ActionRow } from "./ItemActions";
 import { Receipts } from "./Receipts";
 import { baseName, fileUrl, INLINE_TYPES, itemName, singleFile, thumbUrl, typeParts } from "./itemInfo";
@@ -69,6 +70,8 @@ export function ItemCard({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [filesShown, setFilesShown] = useState(false);
+  // A press on a text card's words selects them: a draggable element's text cannot be selected.
+  const [grabbable, setGrabbable] = useState(true);
 
   const togglePin = async () => {
     setBusy(true);
@@ -96,8 +99,24 @@ export function ItemCard({
       : { onToggle: () => onOpen(item.id) }; // too many to list here: the preview fetches them all
   const sent = item.sender !== null && item.sender.id === thisDeviceId;
 
+  // Desktop only: the card can be dragged onto a machine in the sidebar (UI §5.3), grabbed anywhere
+  // but on a text's words. Its "Send to…" does the same from the keyboard.
+  const onPointerDown = (e: PointerEvent<HTMLElement>) =>
+    setGrabbable(!(e.target instanceof Element && e.target.closest(".card-text")));
+  const onDragStart = (e: DragEvent<HTMLElement>) => {
+    e.dataTransfer.setData(ITEM_TYPE, item.id);
+    e.dataTransfer.effectAllowed = "copy";
+  };
+
   return (
-    <article className={sent ? "card card-sent" : "card card-received"} data-testid="item-card" data-item-id={item.id}>
+    <article
+      className={sent ? "card card-sent" : "card card-received"}
+      data-testid="item-card"
+      data-item-id={item.id}
+      draggable={wide ? grabbable : undefined}
+      onPointerDown={wide ? onPointerDown : undefined}
+      onDragStart={wide ? onDragStart : undefined}
+    >
       <header className="card-head">
         <span className="card-from">
           <strong className="card-sender">{item.sender?.name ?? "Unknown device"}</strong>

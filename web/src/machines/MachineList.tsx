@@ -1,8 +1,12 @@
-import type { HTMLAttributes } from "react";
+import { useContext, useEffectEvent, useLayoutEffect, useState, type DragEvent as ReactDragEvent } from "react";
+import { ACTION_TIMEOUT_MS, api } from "../api/client";
+import { DROP_HINT, noInboxText } from "../api/deliveries";
 import type { DeviceInfo } from "../api/types";
 import type { RegisteredMe } from "../device/DeviceGate";
+import { ComposerContext, dragKind, ITEM_TYPE } from "../feed/ComposerContext";
 import { byName } from "../lib/names";
 import type { Route } from "../lib/route";
+import { deliverBody, deliverErrorText, rootsOf, type Target } from "../picker/target";
 import { RouteLink } from "../shell/RouteLink";
 import { ComputerIcon, PhoneIcon } from "../ui/icons";
 
@@ -20,8 +24,51 @@ interface Props {
   current?: string;
   /** Called when a machine row is followed (the menu sheet closes). */
   onOpen?: () => void;
-  /** Makes a machine row a drop target (Task 13). */
-  dropProps?: (machine: DeviceInfo) => HTMLAttributes<HTMLAnchorElement>;
+  /** The desktop sidebar: the machine rows are drop targets (UI §5.3). */
+  dropTargets?: boolean;
+}
+
+/** A drop sends to the machine's `inbox`. */
+const DROP_ROOT = "inbox";
+
+/**
+ * Whether something Drop can send is being dragged over the page (a card, or files from outside),
+ * and when it is not. Counted per element entered, as the browser reports them, and ended by any
+ * drop (seen on the way down, before a row stops it) or the end of a card drag.
+ */
+function useDragInProgress(enabled: boolean, onStart: () => void): boolean {
+  const [dragging, setDragging] = useState(false);
+  const started = useEffectEvent(onStart);
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    let depth = 0;
+    const enter = (e: DragEvent) => {
+      if (dragKind(e.dataTransfer) === null) return;
+      if (depth === 0) started();
+      depth += 1;
+      setDragging(true);
+    };
+    const leave = (e: DragEvent) => {
+      if (dragKind(e.dataTransfer) === null) return;
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) setDragging(false);
+    };
+    const end = () => {
+      depth = 0;
+      setDragging(false);
+    };
+    window.addEventListener("dragenter", enter);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", end, true);
+    window.addEventListener("dragend", end);
+    return () => {
+      window.removeEventListener("dragenter", enter);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", end, true);
+      window.removeEventListener("dragend", end);
+    };
+  }, [enabled]);
+  return dragging;
 }
 
 /**
@@ -29,7 +76,11 @@ interface Props {
  * sidebar and the phone's menu sheet. Browsers are not listed: this one shows as "this device"
  * above. Presence dots are drawn on `--surface` only, which both containers are.
  */
-export function MachineList({ id, me, devices, error, onRetry, onNavigate, current, onOpen, dropProps }: Props) {
+export function MachineList({ id, me, devices, error, onRetry, onNavigate, current, onOpen, dropTargets = false }: Props) {
+  const composer = useContext(ComposerContext);
+  // Why the last drop sent nothing; a new drag takes it away.
+  const [failure, setFailure] = useState<string | null>(null);
+  const dragging = useDragInProgress(dropTargets, () => setFailure(null));
   const machines = (devices ?? []).filter((d) => d.kind === "machine").sort(byName);
   const phones = (devices ?? []).filter((d) => d.kind === "phone").sort(byName);
   const thisDevice = (d: DeviceInfo) =>
@@ -39,6 +90,47 @@ export function MachineList({ id, me, devices, error, onRetry, onNavigate, curre
         <span className="device-note">this device</span>
       </>
     );
+
+  /** A card: one delivery request, its refusal said in `deliveryErrorText`'s words. */
+  const sendItem = async (itemId: string, to: Target) => {
+    try {
+      await api(`/items/${itemId}/deliveries`, { method: "POST", body: deliverBody(to), timeoutMs: ACTION_TIMEOUT_MS });
+      // The card's receipt arrives with the `delivery.created` event, as for "Send to…" elsewhere.
+    } catch (e) {
+      setFailure(deliverErrorText(e, to));
+    }
+  };
+
+  /**
+   * A drop on a machine row (UI §5.3: to its `inbox`): taken here, so the composer's window
+   * listener does not also send it to its own target. Files go through the composer (its pending
+   * cards, one item per folder plus one for the loose files); a card is one delivery request. A
+   * machine whose agent reports no `inbox` gets nothing, and a sentence.
+   */
+  const onDrop = (e: ReactDragEvent<HTMLAnchorElement>, machine: DeviceInfo) => {
+    const kind = dragKind(e.dataTransfer);
+    if (kind === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!rootsOf(machine).includes(DROP_ROOT)) {
+      setFailure(noInboxText(machine.name));
+      return;
+    }
+    setFailure(null);
+    const to: Target = { kind: "machine", id: machine.id, name: machine.name, mode: "folder", root: DROP_ROOT };
+    if (kind === "item") void sendItem(e.dataTransfer.getData(ITEM_TYPE), to);
+    else composer.sendDropped(e.dataTransfer, to);
+  };
+
+  /** Accepts a drag Drop can send, as a copy; anything else is left to the browser. */
+  const accept = (e: ReactDragEvent<HTMLAnchorElement>) => {
+    if (dragKind(e.dataTransfer) === null) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  };
+
+  const dropProps = (d: DeviceInfo) =>
+    dropTargets ? { onDragEnter: accept, onDragOver: accept, onDrop: (e: ReactDragEvent<HTMLAnchorElement>) => onDrop(e, d) } : {};
 
   return (
     <>
@@ -57,12 +149,12 @@ export function MachineList({ id, me, devices, error, onRetry, onNavigate, curre
               return (
                 <li key={d.id}>
                   <RouteLink
-                    className="nav-row machine-row"
+                    className={dragging ? "nav-row machine-row drop-target" : "nav-row machine-row"}
                     route={{ view: "machine", name: d.name }}
                     onNavigate={onNavigate}
                     onClick={onOpen}
                     aria-current={d.name === current ? "page" : undefined}
-                    {...dropProps?.(d)}
+                    {...dropProps(d)}
                   >
                     <ComputerIcon />
                     <span className="device-name">{d.name}</span>
@@ -80,6 +172,17 @@ export function MachineList({ id, me, devices, error, onRetry, onNavigate, curre
               );
             })}
           </ul>
+        )}
+        {dragging && machines.length > 0 && <p className="muted drop-hint">{DROP_HINT}</p>}
+        {failure && (
+          <div className="drop-failure">
+            <p className="field-error" role="alert">
+              {failure}
+            </p>
+            <button type="button" className="text-btn" onClick={() => setFailure(null)}>
+              Dismiss
+            </button>
+          </div>
         )}
         {error && (
           <div className="devices-error">

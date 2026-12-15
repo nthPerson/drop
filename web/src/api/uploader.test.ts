@@ -522,6 +522,15 @@ test("unknown_blob from POST /items sends every file again once, then posts agai
   expect(s.checks).toHaveLength(2);
 });
 
+test("sendEntries puts `deliver` in the item body, and leaves the key out without one", async () => {
+  const deliver = { to: "01JF0000000000000000THINKP", mode: "folder", root: "inbox", sub: "" };
+  const s = fakeServer({ present: true });
+  await sendEntries([entry("a.txt", "aaa")], "file", { chunkBytes: 8, deliver });
+  await sendEntries([entry("b.txt", "bbb")], "file", { chunkBytes: 8 });
+  expect(s.items[0]).toMatchObject({ kind: "file", deliver });
+  expect(s.items[1]).not.toHaveProperty("deliver");
+});
+
 test("a second unknown_blob fails the send", async () => {
   const s = fakeServer({ unknownBlobOnItems: 2 });
   const error = await sendEntries([entry("a.txt", "aaa")], "file", { chunkBytes: 8 }).catch((e: unknown) => e);

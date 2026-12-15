@@ -3,6 +3,7 @@ import { DEVICE_KEY, onSignedOut, waitForSignIn } from "./api/client";
 import type { Device, Item } from "./api/types";
 import { DeviceGate, type RegisteredMe } from "./device/DeviceGate";
 import { Composer } from "./feed/Composer";
+import { ComposerContext, useComposerBridge } from "./feed/ComposerContext";
 import { Feed } from "./feed/Feed";
 import { useRoute } from "./lib/route";
 import { useWide } from "./lib/useWide";
@@ -80,6 +81,8 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
   // Both refetch after any activity in the feed: every live event, a pin or unpin elsewhere included.
   // The user's own changes to the devices reload them at once instead.
   const { devices, error: devicesError, reload: reloadDevices } = useDevices(activity);
+  // The composer's sending and its "To:", for the machine list's drop targets and a machine's page.
+  const composer = useComposerBridge();
   const { server, pinned } = useFigures(me, activity);
 
   const onActivity = useCallback(() => setActivity((n) => n + 1), []);
@@ -157,7 +160,7 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
   const removedProps = { removed: previewId === null ? removed : null, titleRef };
 
   return (
-    <>
+    <ComposerContext value={composer.api}>
       <div className={wide ? "shell shell-wide" : "shell"} inert={sheetOpen || previewId !== null || undefined}>
         {wide ? (
           <>
@@ -195,7 +198,17 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
           />
           <footer className="composer-slot">
             <Toast />
-            <Composer limits={me.server} signedOut={signedOut} onSent={onSent} onFiles={showFeed} />
+            <Composer
+              limits={me.server}
+              signedOut={signedOut}
+              onSent={onSent}
+              onFiles={showFeed}
+              devices={devices}
+              devicesError={devicesError}
+              onRetryDevices={reloadDevices}
+              wide={wide}
+              handle={composer.handle}
+            />
           </footer>
         </div>
         {view === "pinned" && (
@@ -267,6 +280,6 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
           {...deviceProps}
         />
       )}
-    </>
+    </ComposerContext>
   );
 }

@@ -160,3 +160,48 @@ test("renames: the count is a control at least the control height, the names tex
   expect(name).toContain("overflow-wrap: anywhere");
   expect(name).toContain("color: var(--text)");
 });
+
+// ---- Task 13: drop targets, the composer's To: row and its picker ---------------------------
+
+test("a machine row in the drop-target state: --selected fill and a dashed --primary outline", () => {
+  // UI §5.1: "Drop target: --selected fill and a dashed --primary outline".
+  const target = ruleFor(css, ".machine-row.drop-target");
+  expect(target).toContain("background: var(--selected)");
+  expect(target).toMatch(/outline: 2px dashed var\(--primary\)/);
+  expect(mediaBlocks("(forced-colors: active)").join("\n")).toMatch(/\.machine-row\.drop-target[^{]*{[^}]*outline-color: Highlight/);
+});
+
+test("on a drop-target row the presence dot keeps its --surface ring and interior, as on a selected row", () => {
+  // The fill is --selected, where --offline is 2.99:1: the dot's own ring and interior (Task 11b)
+  // must reach it unchanged. Nothing may restyle a dot inside a drop target or a filled row.
+  expect(ruleFor(css, ".dot")).toContain("box-shadow: 0 0 0 3px var(--surface)");
+  expect(ruleFor(css, ".dot-offline")).toContain("background: var(--surface)");
+  expect(css).not.toMatch(/\.(drop-target|nav-row|machine-row)[^{,]*\s\.dot/);
+  expect(ruleFor(css, ".machine-row.drop-target")).not.toContain("box-shadow");
+});
+
+test("the hint under the machines is muted words, no status colour", () => {
+  const hint = ruleFor(css, ".drop-hint");
+  expect(hint).toContain("font-size");
+  expect(hint).not.toMatch(/var\(--(online|offline|connecting|transferring|completed|failed)\)/);
+});
+
+test("on desktop the file drop strip leaves the sidebar's machines visible", () => {
+  const wide = mediaBlocks("(min-width: 900px)").join("\n");
+  expect(ruleFor(wide, ".drop-overlay")).toContain("left: 264px");
+});
+
+test("the composer's picker opens above its button and fits under the window's top whatever the text field's height", () => {
+  // The To: row sits right above the text field, which grows to 30vh; below that the composer has
+  // 12 px of padding, and the popover keeps 6 px from the button: 70dvh - 90px always fits.
+  const above = ruleFor(css, ".picker-above");
+  expect(above).toContain("max-height: min(440px, calc(70dvh - 90px))");
+  expect(ruleFor(css, ".composer-text")).toContain("max-height: 30vh");
+  expect(ruleFor(css, ".composer-to")).toContain("position: relative");
+});
+
+test("a busy or empty Send (aria-disabled) looks disabled and takes no hover fill", () => {
+  expect(css).toMatch(/\.primary-btn\[aria-disabled="true"\][^{]*{[^}]*background: var\(--border\)/);
+  expect(css).toMatch(/\.primary-btn:hover:enabled:not\(\[aria-disabled="true"\]\)/);
+  expect(css).not.toMatch(/\.primary-btn:hover:enabled\s*[,{]/);
+});

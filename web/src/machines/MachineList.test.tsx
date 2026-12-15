@@ -1,5 +1,6 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { RegisteredMe } from "../device/DeviceGate";
+import { ComposerContext, type ComposerApi } from "../feed/ComposerContext";
 import { makeDevice, makeMe } from "../test/factories";
 import { PhoneIcon } from "../ui/icons";
 import { MachineList } from "./MachineList";
@@ -29,6 +30,24 @@ function list(over: Partial<Parameters<typeof MachineList>[0]> = {}) {
   render(<MachineList {...props} />);
   return props;
 }
+
+/** The desktop sidebar's list: drop targets, inside a composer that records what it is given. */
+function dropList(over: Partial<Parameters<typeof MachineList>[0]> = {}) {
+  const composer: ComposerApi = { sendDropped: vi.fn(), setTarget: vi.fn() };
+  const props = { id: "test", me: ME, devices: DEVICES, error: false, onRetry: vi.fn(), onNavigate: vi.fn(), dropTargets: true, ...over };
+  render(
+    <ComposerContext value={composer}>
+      <MachineList {...props} />
+    </ComposerContext>,
+  );
+  return { ...props, composer };
+}
+
+const HINT = "Drop on a machine to send it to its inbox.";
+const machineRows = () => within(screen.getByRole("list", { name: "Machines" })).getAllByRole("link");
+const filesDrag = () => ({ types: ["Files"], items: [], files: [new File(["a"], "a.txt")] });
+const cardDrag = (id: string) => ({ types: ["application/x-drop-item"], getData: (t: string) => (t === "application/x-drop-item" ? id : "") });
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
 
 test("machines are listed by name, each a link to its page with a presence dot", () => {
   list();
@@ -128,4 +147,152 @@ test("devices are sorted by name ignoring case (phones may have capitals)", () =
   });
   const rows = within(screen.getByRole("list", { name: "Phones and tablets" })).getAllByRole("listitem");
   expect(rows.map((r) => r.textContent)).toEqual(["iPhone", "Tab S10"]);
+});
+
+describe("on desktop, machines are drop targets while a drag is in progress", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  test("a dragenter with files on the window marks every machine row and shows the hint; the drag ending takes both away", () => {
+    dropList();
+    expect(screen.queryByText(HINT)).toBeNull();
+    fireEvent.dragEnter(window, { dataTransfer: filesDrag() });
+    expect(machineRows().every((r) => r.classList.contains("drop-target"))).toBe(true);
+    expect(screen.getByText(HINT)).toBeVisible();
+    // The hint is under the list.
+    const list = screen.getByRole("list", { name: "Machines" });
+    expect(list.compareDocumentPosition(screen.getByText(HINT)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.dragLeave(window, { dataTransfer: filesDrag() });
+    expect(machineRows().some((r) => r.classList.contains("drop-target"))).toBe(false);
+    expect(screen.queryByText(HINT)).toBeNull();
+  });
+
+  test("a card drag marks them too, and its end (dropped anywhere, or given up) clears them", () => {
+    dropList();
+    fireEvent.dragEnter(window, { dataTransfer: cardDrag("01JFAKEITEM0000000000000000") });
+    expect(machineRows().every((r) => r.classList.contains("drop-target"))).toBe(true);
+    fireEvent.dragEnd(window);
+    expect(screen.queryByText(HINT)).toBeNull();
+    fireEvent.dragEnter(window, { dataTransfer: filesDrag() });
+    fireEvent.drop(window, { dataTransfer: filesDrag() });
+    expect(screen.queryByText(HINT)).toBeNull();
+  });
+
+  test("a drag of anything else (text, a link) marks nothing; the phone's list is never a drop target", () => {
+    dropList();
+    fireEvent.dragEnter(window, { dataTransfer: { types: ["text/plain", "text/uri-list"] } });
+    expect(screen.queryByText(HINT)).toBeNull();
+    expect(machineRows()[0]).not.toHaveClass("drop-target");
+  });
+
+  test("the menu sheet's list (no dropTargets) ignores drags", () => {
+    list();
+    fireEvent.dragEnter(window, { dataTransfer: filesDrag() });
+    expect(screen.queryByText(HINT)).toBeNull();
+    expect(machineRows()[0]).not.toHaveClass("drop-target");
+  });
+
+  test("a row accepts the drag (dragover is cancelled, a copy)", () => {
+    dropList();
+    const dataTransfer = { ...filesDrag(), dropEffect: "none" };
+    expect(fireEvent.dragOver(screen.getByRole("link", { name: "thinkpad offline" }), { dataTransfer })).toBe(false);
+    expect(dataTransfer.dropEffect).toBe("copy");
+    expect(fireEvent.dragOver(screen.getByRole("link", { name: "thinkpad offline" }), { dataTransfer: { types: ["text/plain"] } })).toBe(true);
+  });
+
+  test("files dropped on thinkpad go to sendDropped with thinkpad › inbox, and the drop goes no further", () => {
+    const { composer } = dropList();
+    const onWindow = vi.fn();
+    window.addEventListener("drop", onWindow);
+    const dataTransfer = filesDrag();
+    fireEvent.dragEnter(window, { dataTransfer });
+    const dropped = fireEvent.drop(screen.getByRole("link", { name: "thinkpad offline" }), { dataTransfer });
+    window.removeEventListener("drop", onWindow);
+    expect(dropped).toBe(false); // default prevented: the browser does not open the file
+    expect(composer.sendDropped).toHaveBeenCalledOnce();
+    expect(composer.sendDropped).toHaveBeenCalledWith(dataTransfer, {
+      kind: "machine", id: THINKPAD.id, name: "thinkpad", mode: "folder", root: "inbox",
+    });
+    // The composer's window listener never sees it, so the files are not also sent to the feed.
+    expect(onWindow).not.toHaveBeenCalled();
+    expect(screen.queryByText(HINT)).toBeNull();
+  });
+
+  test("a card dropped on thinkpad posts /items/<id>/deliveries to its inbox", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => json(201, { delivery: {}, item: {} }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { composer } = dropList();
+    const row = screen.getByRole("link", { name: "thinkpad offline" });
+    await act(async () => fireEvent.drop(row, { dataTransfer: cardDrag("01JFAKEITEM0000000000000000") }));
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/v1/items/01JFAKEITEM0000000000000000/deliveries");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(init?.body as string)).toEqual({ to: THINKPAD.id, mode: "folder", root: "inbox", sub: "" });
+    expect(composer.sendDropped).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  test("a card dragged by its picture (Files as well) is still the card", async () => {
+    const fetchMock = vi.fn(async () => json(201, { delivery: {}, item: {} }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { composer } = dropList();
+    const dataTransfer = { ...cardDrag("01JFAKEITEM0000000000000000"), types: ["application/x-drop-item", "Files"] };
+    await act(async () => fireEvent.drop(screen.getByRole("link", { name: "thinkpad offline" }), { dataTransfer }));
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(composer.sendDropped).not.toHaveBeenCalled();
+  });
+
+  test("a machine removed meanwhile (in another tab): a sentence, no crash, and it can be dismissed", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => json(422, { error: { code: "bad_target", message: "No such machine.", machines: ["lark-server"] } })),
+    );
+    dropList();
+    await act(async () =>
+      fireEvent.drop(screen.getByRole("link", { name: "thinkpad offline" }), { dataTransfer: cardDrag("01JFAKEITEM0000000000000000") }),
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't send: thinkpad is no longer one of your machines.");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  test("a card deleted meanwhile: a sentence", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json(404, { error: { code: "not_found", message: "No such item." } })));
+    dropList();
+    await act(async () =>
+      fireEvent.drop(screen.getByRole("link", { name: "thinkpad offline" }), { dataTransfer: cardDrag("01JFAKEITEM0000000000000000") }),
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't send: this item is no longer in the feed.");
+  });
+
+  test("a machine without an inbox folder: a sentence naming the keyboard ways, and nothing is sent", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const noInbox = makeDevice({
+      id: "01JF00000000000000000LARK0",
+      name: "lark-server",
+      online: true,
+      agent: { version: "0.3.0", platform: "linux", runs_as: "systemd", home: "/home/o", roots: [{ alias: "downloads", path: "/home/o/Downloads", configured: "~/Downloads" }] },
+    });
+    const { composer } = dropList({ devices: [noInbox, THINKPAD] });
+    const row = screen.getByRole("link", { name: "lark-server online" });
+    await act(async () => fireEvent.drop(row, { dataTransfer: filesDrag() }));
+    await act(async () => fireEvent.drop(row, { dataTransfer: cardDrag("01JFAKEITEM0000000000000000") }));
+    expect(composer.sendDropped).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      'Couldn\'t send: lark-server has no inbox folder. Pick one of its folders with "Send to…" or the "To:" button.',
+    );
+  });
+
+  test("a new drag takes an old sentence away", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json(404, { error: { code: "not_found", message: "No such item." } })));
+    dropList();
+    await act(async () =>
+      fireEvent.drop(screen.getByRole("link", { name: "thinkpad offline" }), { dataTransfer: cardDrag("01JFAKEITEM0000000000000000") }),
+    );
+    expect(screen.getByRole("alert")).toBeVisible();
+    fireEvent.dragEnter(window, { dataTransfer: filesDrag() });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });

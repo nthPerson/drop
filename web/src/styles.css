@@ -141,7 +141,7 @@ h2 {
   cursor: pointer;
 }
 
-.primary-btn:hover:enabled,
+.primary-btn:hover:enabled:not([aria-disabled="true"]),
 a.primary-btn:hover {
   background: var(--primary-hover);
 }
@@ -192,8 +192,10 @@ a.text-btn:hover,
 }
 
 /* Disabled: border-coloured fill, muted label, no response to the pointer. `aria-disabled` keeps
-   focus on a control that is busy for a moment ("Send to…" while its request is in flight). */
+   focus on a control that is busy for a moment ("Send to…" while its request is in flight, Send
+   while it sends or has nothing to send). */
 .primary-btn:disabled,
+.primary-btn[aria-disabled="true"],
 .text-btn:disabled,
 .text-btn[aria-disabled="true"],
 .icon-btn:disabled {
@@ -475,6 +477,32 @@ a.text-btn:hover,
   white-space: nowrap;
 }
 
+/* While something is dragged over the page (desktop): every machine row is a drop target, with a
+   selected fill and a dashed primary outline inside its edge (UI §5.1). Its dot keeps its own
+   --surface ring and interior (.dot). */
+.machine-row.drop-target {
+  background: var(--selected);
+  outline: 2px dashed var(--primary);
+  outline-offset: -2px;
+}
+
+/* "Drop on a machine to send it to its inbox.", under the machines while a drag is in progress. */
+.drop-hint {
+  margin: 6px 0 0;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+/* Why the last drop on a machine sent nothing, with Dismiss. */
+.drop-failure {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 0 10px;
+}
+
 .device-note {
   color: var(--muted);
   font-size: 13px;
@@ -487,9 +515,9 @@ a.text-btn:hover,
 }
 
 /* Presence: a filled online dot, a hollow offline circle. Only ever on --surface (sidebar, menu
-   sheet, machine page): --offline is below 3:1 on a tinted card or row. A row's selected or hover
-   fill reaches under it, so the dot carries its own --surface ring (UI §5.1: "the presence dot
-   stays separate from both"). */
+   sheet, machine page): --offline is below 3:1 on a tinted card or row. A row's selected, hover or
+   drop-target fill reaches under it, so the dot carries its own --surface ring and interior (UI
+   §5.1: "the presence dot stays separate from both"); nothing restyles a dot inside a row. */
 .dot {
   flex: none;
   width: 10px;
@@ -1663,6 +1691,35 @@ audio.preview-media {
   overflow-wrap: anywhere;
 }
 
+/* The "To:" row (UI §5.3): the button, and on desktop what the choice means. It places the
+   picker's popover, which opens above it. */
+.composer-to {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.to-btn {
+  max-width: 100%;
+  padding-left: 6px;
+}
+
+.to-line {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* The composer is at the bottom of the view: its popover opens above the To: row whatever the room,
+   and is no taller than the space between that row and the window's top. The text field below the
+   row grows to 30vh, the composer keeps 12 px under it and the popover 6 px above the button, so
+   70dvh - 90px always fits; it scrolls inside when its list is longer. */
+.picker-above {
+  max-height: min(440px, calc(70dvh - 90px));
+}
+
 .composer-row {
   display: flex;
   align-items: flex-end;
@@ -1833,6 +1890,20 @@ audio.preview-media {
   .page-inner {
     padding: 24px 24px 32px;
   }
+
+  /* The sidebar's machines are drop targets of their own: the strip for the feed leaves them in
+     view (the sidebar is 264 px). */
+  .drop-overlay {
+    left: 264px;
+  }
+}
+
+/* On the phone the "To:" button spans the row, its chevron at the far end (UI §7). */
+@media (max-width: 899.98px) {
+  .to-btn {
+    flex: 1;
+    justify-content: space-between;
+  }
 }
 
 /* ---- Motion and contrast ---- */
@@ -1861,6 +1932,7 @@ audio.preview-media {
   }
 
   .primary-btn:disabled,
+  .primary-btn[aria-disabled="true"],
   .text-btn:disabled,
   .text-btn[aria-disabled="true"],
   .icon-btn:disabled {
@@ -1873,6 +1945,10 @@ audio.preview-media {
   .choice[aria-current="true"] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+
+  .machine-row.drop-target {
+    outline-color: Highlight;
   }
 
   .bottom-sheet,

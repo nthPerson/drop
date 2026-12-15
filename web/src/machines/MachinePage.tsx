@@ -1,10 +1,12 @@
-import { Fragment, useEffect, useId, useRef, useState } from "react";
+import { Fragment, useContext, useEffect, useId, useRef, useState } from "react";
 import { api, SignedOutError } from "../api/client";
 import { receiptText } from "../api/deliveries";
 import { ApiError, type AgentInfo, type Delivery, type DeviceInfo } from "../api/types";
 import type { RegisteredMe } from "../device/DeviceGate";
+import { ComposerContext } from "../feed/ComposerContext";
 import { formatAgo } from "../lib/format";
 import { sameName } from "../lib/names";
+import { rootsOf, type Target } from "../picker/target";
 import { TrashIcon } from "../ui/icons";
 import { useRefreshed } from "./useDevices";
 
@@ -18,7 +20,7 @@ interface Props {
   onRetry: () => void;
   /** Goes up on every live event; the recent deliveries are fetched again after it. */
   refreshKey: number;
-  /** "Send something here". */
+  /** "Send something here", after the composer's "To:" was set to the machine. */
   onSendHere: (machine: DeviceInfo) => void;
   /** The machine was removed (revoked) on the server. */
   onRemoved: (machine: DeviceInfo) => void;
@@ -67,9 +69,21 @@ function LoadError({ onRetry }: { onRetry: () => void }) {
 
 type MachineProps = Omit<Props, "name" | "devices" | "error" | "onRetry"> & { machine: DeviceInfo };
 
+/**
+ * Where "Send something here" points the composer (UI §8): the machine's `inbox`, else (an agent
+ * that reports none) its first folder, else a notification.
+ */
+function sendHereTarget(machine: DeviceInfo): Target {
+  const { id, name } = machine;
+  const roots = rootsOf(machine);
+  const root = roots.includes("inbox") ? "inbox" : roots[0];
+  return root === undefined ? { kind: "machine", id, name, mode: "notify" } : { kind: "machine", id, name, mode: "folder", root };
+}
+
 function Machine({ machine, me, refreshKey, onSendHere, onRemoved }: MachineProps) {
   const online = machine.online === true;
   const ids = useId();
+  const composer = useContext(ComposerContext);
   return (
     <>
       <section className="page-section" aria-label="Status">
@@ -79,7 +93,14 @@ function Machine({ machine, me, refreshKey, onSendHere, onRemoved }: MachineProp
           {machine.id === me.device.id && <span className="device-note">this device</span>}
         </p>
         <div>
-          <button type="button" className="primary-btn" onClick={() => onSendHere(machine)}>
+          <button
+            type="button"
+            className="primary-btn"
+            onClick={() => {
+              composer.setTarget(sendHereTarget(machine));
+              onSendHere(machine);
+            }}
+          >
             Send something here
           </button>
         </div>

@@ -1,7 +1,9 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Item } from "../api/types";
-import { LIMITS, makeItem } from "../test/factories";
+import type { Target } from "../picker/target";
+import { LIMITS, makeDevice, makeItem } from "../test/factories";
 import { Composer } from "./Composer";
+import type { ComposerApi } from "./ComposerContext";
 
 const item = (over: Partial<Item> = {}): Item => makeItem({ id: "01JFAKE", text: "hi", ...over });
 
@@ -242,4 +244,329 @@ test("a folder holding only skipped things is not sent, and says so", () => {
   expect(screen.getByRole("alert")).toHaveTextContent('Nothing to send in "p": 1 skipped.');
   expect(screen.queryByTestId("pending-card")).toBeNull();
   expect(f).not.toHaveBeenCalled();
+});
+
+// ---- M2: the "To:" row, and files sent straight to a machine (Task 13) ----------------------
+
+describe("the To: row", () => {
+  const THINKPAD = makeDevice({ id: "01JF0000000000000000THINKP", name: "thinkpad", online: false });
+  const LARK = makeDevice({ id: "01JF00000000000000000LARK0", name: "lark-server", online: true });
+  const DEVICES = [THINKPAD, LARK];
+  const TO_INBOX = { to: THINKPAD.id, mode: "folder", root: "inbox", sub: "" };
+
+  beforeEach(() => localStorage.clear());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function composer(over: Partial<Parameters<typeof Composer>[0]> = {}) {
+    const props = { limits: LIMITS, signedOut: false, onSent: vi.fn(), devices: DEVICES, wide: true, ...over };
+    const view = render(<Composer {...props} />);
+    return { ...props, ...view };
+  }
+  const toButton = () => screen.getByRole("button", { name: /^To: / });
+  const box = () => screen.getByPlaceholderText("Type, paste or drop anything…");
+
+  /** Opens the picker from the To: button and picks `root` on `machine`. */
+  function pick(machine: string, root: string) {
+    fireEvent.click(toButton());
+    const picker = screen.getByRole("dialog", { name: "Send to" });
+    fireEvent.click(within(within(picker).getByRole("group", { name: new RegExp(`^${machine} `) })).getByRole("button", { name: root }));
+  }
+
+  test('reads "To: Feed" with its line on desktop; the phone has the button and no line', () => {
+    const { unmount } = composer();
+    expect(toButton()).toHaveTextContent(/^To: Feed$/);
+    expect(screen.getByText("Every device sees it. Nothing is written to disk.")).toBeVisible();
+    unmount();
+    composer({ wide: false });
+    expect(toButton()).toHaveTextContent(/^To: Feed$/);
+    expect(screen.queryByText("Every device sees it. Nothing is written to disk.")).toBeNull();
+  });
+
+  test("the To: row sits above Add files, the text field and Send", () => {
+    composer();
+    const order = [toButton(), screen.getByRole("button", { name: "Add files" }), box(), screen.getByRole("button", { name: "Send" })];
+    for (let i = 1; i < order.length; i++) {
+      expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+  });
+
+  test("after picking thinkpad › inbox a text send carries deliver, and the choice sticks", async () => {
+    const f = serve(async () => json(201, item()));
+    const { unmount } = composer();
+    pick("thinkpad", "inbox");
+    expect(toButton()).toHaveTextContent(/^To: thinkpad › inbox$/);
+    expect(screen.getByText("Written into that folder. Never overwrites a file.")).toBeVisible();
+    fireEvent.change(box(), { target: { value: "hi" } });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    await vi.waitFor(() => expect(f).toHaveBeenCalledTimes(1));
+    expect(f.mock.calls[0][1]?.body).toBe('{"kind":"text","text":"hi","deliver":{"to":"01JF0000000000000000THINKP","mode":"folder","root":"inbox","sub":""}}');
+    unmount();
+    composer();
+    expect(toButton()).toHaveTextContent(/^To: thinkpad › inbox$/);
+  });
+
+  test("until the devices are known it reads To: Feed, then the kept choice", () => {
+    localStorage.setItem("drop.to", JSON.stringify({ kind: "machine", id: THINKPAD.id, name: "thinkpad", mode: "folder", root: "inbox" }));
+    const { rerender, ...props } = composer({ devices: null });
+    expect(toButton()).toHaveTextContent(/^To: Feed$/);
+    rerender(<Composer limits={props.limits} signedOut={false} onSent={props.onSent} devices={DEVICES} wide />);
+    expect(toButton()).toHaveTextContent(/^To: thinkpad › inbox$/);
+  });
+
+  test("picked files go with deliver too", async () => {
+    const posted: unknown[] = [];
+    serve(async (path, init) => {
+      if (path === "/blobs/check") return json(200, { present: JSON.parse(init.body as string).sha256 });
+      posted.push(JSON.parse(init.body as string));
+      return json(201, item({ kind: "file" }));
+    });
+    const { onSent } = composer();
+    pick("thinkpad", "inbox");
+    fireEvent.change(screen.getByTestId("file-input"), { target: { files: [new File(["a"], "a.txt")] } });
+    await vi.waitFor(() => expect(onSent).toHaveBeenCalled());
+    expect(posted).toEqual([expect.objectContaining({ kind: "file", deliver: TO_INBOX })]);
+  });
+
+  describe("the picker in the composer", () => {
+    test("opens above its button even with no room above, and is the composer's (titled Send to, with Feed)", () => {
+      // The popover's top is above the window: on a card it would flip below; in the composer, below is off-screen.
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -200, 300, 400));
+      composer();
+      fireEvent.click(toButton());
+      const picker = screen.getByRole("dialog", { name: "Send to" });
+      expect(picker).toHaveClass("picker-popover");
+      expect(picker).not.toHaveClass("picker-below");
+      expect(within(picker).getByRole("button", { name: "Feed" })).toHaveAttribute("aria-current", "true");
+      expect(toButton()).toHaveAttribute("aria-expanded", "true");
+    });
+
+    test("keeps its keyboard behaviour: focus on the current choice, Escape closes it and gives the focus back", () => {
+      composer();
+      toButton().focus();
+      fireEvent.click(toButton());
+      const picker = screen.getByRole("dialog", { name: "Send to" });
+      expect(within(picker).getByRole("button", { name: "Feed" })).toHaveFocus();
+      fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(toButton()).toHaveFocus();
+    });
+
+    test("a pick closes it and gives the focus back to the button", () => {
+      composer();
+      toButton().focus();
+      fireEvent.click(toButton());
+      pickIn("lark-server", "downloads");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(toButton()).toHaveTextContent(/^To: lark-server › downloads$/);
+      expect(toButton()).toHaveFocus();
+    });
+
+    function pickIn(machine: string, root: string) {
+      const picker = screen.getByRole("dialog", { name: "Send to" });
+      fireEvent.click(within(within(picker).getByRole("group", { name: new RegExp(`^${machine} `) })).getByRole("button", { name: root }));
+    }
+
+    test("a held Enter on the To: button opens it once", () => {
+      composer();
+      expect(fireEvent.keyDown(toButton(), { key: "Enter", repeat: true })).toBe(false);
+    });
+  });
+
+  describe("Send: one request per press", () => {
+    test("two Enters before it re-renders send once; while in flight Send is aria-disabled and keeps the focus", () => {
+      const f = serve(() => new Promise<Response>(() => {}));
+      composer();
+      fireEvent.change(box(), { target: { value: "hi" } });
+      const send = screen.getByRole("button", { name: "Send" });
+      send.focus();
+      act(() => {
+        send.click();
+        send.click();
+      });
+      expect(f).toHaveBeenCalledTimes(1);
+      expect(send).toHaveAttribute("aria-disabled", "true");
+      expect(send).not.toBeDisabled();
+      expect(send).toHaveFocus();
+      fireEvent.keyDown(box(), { key: "Enter" });
+      expect(f).toHaveBeenCalledTimes(1);
+    });
+
+    test("a held Enter in the text field sends once", async () => {
+      let answer: (r: Response) => void = () => {};
+      const f = serve(() => new Promise<Response>((r) => (answer = r)));
+      composer();
+      fireEvent.change(box(), { target: { value: "hi" } });
+      fireEvent.keyDown(box(), { key: "Enter" });
+      expect(fireEvent.keyDown(box(), { key: "Enter", repeat: true })).toBe(false);
+      await act(async () => answer(json(201, item())));
+      // The field still holds the text when a late repeat arrives after the answer: still nothing.
+      fireEvent.change(box(), { target: { value: "hi again" } });
+      expect(fireEvent.keyDown(box(), { key: "Enter", repeat: true })).toBe(false);
+      expect(f).toHaveBeenCalledTimes(1);
+    });
+
+    test("a held Enter or Space on Send presses nothing", () => {
+      composer();
+      const send = screen.getByRole("button", { name: "Send" });
+      expect(fireEvent.keyDown(send, { key: "Enter", repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(send, { key: " ", repeat: true })).toBe(false);
+    });
+
+    test("an empty field: Send is aria-disabled, not disabled, and sends nothing", () => {
+      const f = serve(async () => json(201, item()));
+      composer();
+      const send = screen.getByRole("button", { name: "Send" });
+      expect(send).toHaveAttribute("aria-disabled", "true");
+      expect(send).not.toBeDisabled();
+      fireEvent.click(send);
+      expect(f).not.toHaveBeenCalled();
+    });
+
+    test("a send that never answers is given up after 20 seconds with a sentence; the text stays", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      serve(hangUntilAborted);
+      composer();
+      fireEvent.change(box(), { target: { value: "hi" } });
+      fireEvent.keyDown(box(), { key: "Enter" });
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(screen.getByRole("alert")).toHaveTextContent("The Drop server took too long to answer. If nothing changes here, try again.");
+      expect(box()).toHaveValue("hi");
+      expect(screen.getByRole("button", { name: "Send" })).not.toHaveAttribute("aria-disabled");
+    });
+  });
+
+  describe("a refused deliver says why in deliveryErrorText's words, and nothing is sent twice", () => {
+    const gone = () => json(422, { error: { code: "bad_target", message: "No such machine.", machines: ["lark-server"] } });
+
+    test("a text", async () => {
+      const f = serve(async () => gone());
+      composer();
+      pick("thinkpad", "inbox");
+      fireEvent.change(box(), { target: { value: "hi" } });
+      fireEvent.keyDown(box(), { key: "Enter" });
+      expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't send: thinkpad is no longer one of your machines.");
+      expect(box()).toHaveValue("hi");
+      expect(f).toHaveBeenCalledTimes(1);
+    });
+
+    test("files: the pending card says it", async () => {
+      serve(async (path, init) => {
+        if (path === "/blobs/check") return json(200, { present: JSON.parse(init.body as string).sha256 });
+        return gone();
+      });
+      composer();
+      pick("thinkpad", "inbox");
+      fireEvent.change(screen.getByTestId("file-input"), { target: { files: [new File(["a"], "a.txt")] } });
+      expect(await within(screen.getByTestId("pending-card")).findByRole("alert")).toHaveTextContent(
+        "Couldn't send: thinkpad is no longer one of your machines.",
+      );
+    });
+  });
+
+  describe("sendDropped and setTarget, for the machine list and the machine page", () => {
+    const toThinkpad: Target = { kind: "machine", id: THINKPAD.id, name: "thinkpad", mode: "folder", root: "inbox" };
+
+    function withHandle(over: Partial<Parameters<typeof Composer>[0]> = {}) {
+      const handle: { current: ComposerApi | null } = { current: null };
+      const props = composer({ handle, ...over });
+      return { handle, ...props };
+    }
+
+    function serveItems() {
+      const posted: { kind: string; entries: { path: string }[]; deliver?: unknown }[] = [];
+      serve(async (path, init) => {
+        if (path === "/blobs/check") return json(200, { present: JSON.parse(init.body as string).sha256 });
+        posted.push(JSON.parse(init.body as string));
+        return json(201, item({ id: `I${posted.length}` }));
+      });
+      return posted;
+    }
+
+    /** A drop as `DataTransfer` gives it, of files a folder picker or a desktop would list. */
+    const dropOf = (files: File[]) => ({ items: [], files, types: ["Files"] }) as unknown as DataTransfer;
+
+    test("several files dropped on a machine are one item delivered to it; the composer's own choice is unchanged", async () => {
+      const posted = serveItems();
+      const onFiles = vi.fn();
+      const { handle, onSent } = withHandle({ onFiles });
+      act(() => handle.current?.sendDropped(dropOf([new File(["a"], "a.txt"), new File(["b"], "b.txt")]), toThinkpad));
+      expect(onFiles).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+      expect(posted).toEqual([expect.objectContaining({ kind: "files", deliver: TO_INBOX })]);
+      expect(posted[0].entries.map((e) => e.path)).toEqual(["a.txt", "b.txt"]);
+      expect(toButton()).toHaveTextContent(/^To: Feed$/);
+    });
+
+    test("two folders dropped on a machine are two items, each delivered to it: none is left out", async () => {
+      const posted = serveItems();
+      const { handle, onSent } = withHandle();
+      act(() =>
+        handle.current?.sendDropped(
+          dropOf([inFolder("p/a.txt", new File(["a"], "a.txt")), inFolder("q/b.txt", new File(["b"], "b.txt")), new File(["c"], "c.txt")]),
+          toThinkpad,
+        ),
+      );
+      await vi.waitFor(() => expect(onSent).toHaveBeenCalledTimes(3));
+      expect(posted).toHaveLength(3);
+      for (const body of posted) expect(body.deliver).toEqual(TO_INBOX);
+      expect(posted.map((b) => b.entries.map((e) => e.path)).flat().sort()).toEqual(["c.txt", "p/a.txt", "q/b.txt"]);
+    });
+
+    test("setTarget changes the To: button and is kept", () => {
+      const { handle, unmount } = withHandle();
+      act(() => handle.current?.setTarget(toThinkpad));
+      expect(toButton()).toHaveTextContent(/^To: thinkpad › inbox$/);
+      unmount();
+      composer();
+      expect(toButton()).toHaveTextContent(/^To: thinkpad › inbox$/);
+    });
+
+    test("files dropped on the window go to the composer's choice", async () => {
+      const posted = serveItems();
+      const { onSent } = composer();
+      pick("thinkpad", "inbox");
+      const dataTransfer = dropOf([new File(["a"], "a.txt")]);
+      fireEvent.dragEnter(window, { dataTransfer });
+      fireEvent.drop(window, { dataTransfer });
+      await vi.waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+      expect(posted).toEqual([expect.objectContaining({ deliver: TO_INBOX })]);
+    });
+  });
+});
+
+describe("card drags are not file drops", () => {
+  test("a window drag carrying only application/x-drop-item shows no drop strip", () => {
+    render(<Composer limits={LIMITS} signedOut={false} onSent={() => {}} />);
+    fireEvent.dragEnter(window, { dataTransfer: { types: ["application/x-drop-item"] } });
+    expect(screen.queryByText("Drop to send")).toBeNull();
+    fireEvent.dragEnter(window, { dataTransfer: { types: ["Files"] } });
+    expect(screen.getByText("Drop to send")).toBeInTheDocument();
+  });
+
+  test("a card's picture dragged in Chrome carries Files as well as the item: still no strip, nothing sent", () => {
+    const f = serve(async () => json(500, {}));
+    render(<Composer limits={LIMITS} signedOut={false} onSent={() => {}} />);
+    const dataTransfer = { types: ["application/x-drop-item", "Files"], items: [], files: [new File(["x"], "pic.png")] };
+    fireEvent.dragEnter(window, { dataTransfer });
+    expect(screen.queryByText("Drop to send")).toBeNull();
+    fireEvent.drop(window, { dataTransfer });
+    expect(f).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("pending-card")).toBeNull();
+  });
+
+  test("a drop that a machine row stopped still takes the strip away", () => {
+    render(<Composer limits={LIMITS} signedOut={false} onSent={() => {}} />);
+    fireEvent.dragEnter(window, { dataTransfer: { types: ["Files"] } });
+    expect(screen.getByText("Drop to send")).toBeInTheDocument();
+    const row = document.createElement("a");
+    document.body.append(row);
+    row.addEventListener("drop", (e) => e.stopPropagation());
+    fireEvent.drop(row, { dataTransfer: { types: ["Files"], items: [], files: [] } });
+    expect(screen.queryByText("Drop to send")).toBeNull();
+    row.remove();
+  });
 });

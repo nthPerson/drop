@@ -62,6 +62,7 @@ export function Sidebar({ me, view, machine, devices, devicesError, onRetryDevic
         onRetry={onRetryDevices}
         onNavigate={onNavigate}
         current={machine}
+        dropTargets
       />
       <div className="sidebar-foot">
         <RouteLink

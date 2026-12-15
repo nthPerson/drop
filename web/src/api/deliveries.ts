@@ -85,6 +85,17 @@ export function deliveryErrorText(
   return e.message ? `${failed}: ${e.message}` : `${failed}. Try again.`;
 }
 
+/** Under the machine list while something is dragged over the desktop page (UI §5.3). */
+export const DROP_HINT = "Drop on a machine to send it to its inbox.";
+
+/**
+ * A drop on a machine whose agent reports no `inbox` folder: nothing is sent. Names the keyboard
+ * ways to choose another of its folders, which work for anything a drag can carry.
+ */
+export function noInboxText(machine: string): string {
+  return `Couldn't send: ${machine} has no inbox folder. Pick one of its folders with "Send to…" or the "To:" button.`;
+}
+
 /** Why deleting an item failed, as a sentence; `null` when signed out (the app-wide banner says so). */
 export function deleteErrorText(e: unknown): string | null {
   if (e instanceof SignedOutError) return null;

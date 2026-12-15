@@ -526,3 +526,32 @@ test("two presses on the confirming Delete before it re-renders delete once; a h
   fireEvent.click(cancel);
   expect(screen.getByTestId("delete-confirm")).toBeVisible();
 });
+
+describe("dragging a card onto a machine (desktop)", () => {
+  const props = { devices: DEVICES, thisDeviceId: me, onOpen: () => {} };
+
+  test("a desktop card is draggable and carries its id as application/x-drop-item, a copy", () => {
+    render(<ItemCard item={text({ id: "01JFDRAGGED0000000000000000" })} wide {...props} />);
+    const card = screen.getByTestId("item-card");
+    expect(card).toHaveAttribute("draggable", "true");
+    const data = new Map<string, string>();
+    const dataTransfer = { setData: (t: string, v: string) => data.set(t, v), effectAllowed: "all" };
+    fireEvent.dragStart(card, { dataTransfer });
+    expect([...data]).toEqual([["application/x-drop-item", "01JFDRAGGED0000000000000000"]]);
+    expect(dataTransfer.effectAllowed).toBe("copy");
+  });
+
+  test("a phone card is not draggable", () => {
+    render(<ItemCard item={text()} wide={false} {...props} />);
+    expect(screen.getByTestId("item-card")).not.toHaveAttribute("draggable");
+  });
+});
+
+test("pressing on a text card's words keeps them selectable (not draggable); pressing anywhere else grabs the card", () => {
+  render(<ItemCard item={text()} wide devices={DEVICES} thisDeviceId={me} onOpen={() => {}} />);
+  const card = screen.getByTestId("item-card");
+  fireEvent.pointerDown(screen.getByText("hello"));
+  expect(card).toHaveAttribute("draggable", "false");
+  fireEvent.pointerDown(card.querySelector(".card-head") as Element);
+  expect(card).toHaveAttribute("draggable", "true");
+});

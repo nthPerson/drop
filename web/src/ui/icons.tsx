@@ -24,6 +24,13 @@ function Icon({ children, filled = false, className }: { children: ReactNode; fi
   );
 }
 
+/** A chevron pointing down: a button that opens a list (the composer's "To:"). */
+export const ChevronDownIcon = () => (
+  <Icon>
+    <path d="m7 10 5 5 5-5" />
+  </Icon>
+);
+
 /** A tray: the feed. */
 export const FeedIcon = () => (
   <Icon>
