@@ -76,8 +76,8 @@ def _policy_error(error: agent_policy.PolicyError, config_dir: Path) -> CliError
     return CliError("bad_agent_config",
                     f"This machine's agent configuration {path} is damaged: {error.detail}.",
                     exit_code=EXIT_AUTH,
-                    hint="Fix the file, or run drop agent init --force to write the defaults "
-                         "over it.")
+                    hint="Fix the file by hand, or run drop agent init --force to replace it "
+                         "with the defaults: that loses every root, denied path and alias in it.")
 
 
 def _load(ctx: Context) -> tuple[agent_policy.AgentConfig, agent_policy.Policy]:

@@ -167,7 +167,7 @@ def check(target: PurePath, rels: list[str], denied_paths: Sequence[PurePath], *
             _refuse("home_dotfile")
         if not allow_tool_files and is_tool_name(segments[0]):
             _refuse("tool_name")
-    if not allow_tool_files and _completes_git_layout(list(tops), existing):
+    if not allow_tool_files and completes_git_layout(list(tops), existing):
         _refuse("git_layout")
 
 
@@ -188,12 +188,15 @@ def _in_tool_folder(target: PurePath, worktree: PurePath | None) -> bool:
     return any(is_tool_name(part) for i, part in enumerate(parts) if i not in exempt)
 
 
-def _completes_git_layout(tops: list[str], existing: Collection[str]) -> bool:
+def completes_git_layout(names: Collection[str], existing: Collection[str] = ()) -> bool:
+    """Whether one folder holding `names` (what is written into it) next to `existing` (what is
+    there already) would hold `HEAD` with `objects` and `refs`, or `HEAD` with `commondir`, with
+    at least one of those names among `names`. Names compare as `is_tool_name` compares them."""
     def has(names: Collection[str], keys: tuple[str, str]) -> bool:
         return any(_same(name, keys) for name in names)
 
-    return any(any(has(tops, keys) for keys in layout)
-               and all(has(tops, keys) or has(existing, keys) for keys in layout)
+    return any(any(has(names, keys) for keys in layout)
+               and all(has(names, keys) or has(existing, keys) for keys in layout)
                for layout in _GIT_LAYOUTS)
 
 

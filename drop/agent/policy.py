@@ -341,13 +341,20 @@ def check_target(policy: Policy) -> Vet:
 
 def connector_vet(target: Path, rels: list[str]) -> None:
     """A `vet` for connector-requested deliveries: no tool name (`.git`, `.claude`, `.vscode`,
-    `CLAUDE.md`, ...) at any depth, no shortcut, script or executable type."""
+    `CLAUDE.md`, ...) at any depth, no folder inside the item laid out as a git repository, and
+    no shortcut, script or executable type. (The target's own top level, with the names already
+    there, is `deny.check`'s.)"""
+    children: dict[tuple[str, ...], dict[str, None]] = {}
     for rel in rels:
         segments = rel.split("/")
         if any(deny.is_tool_name(s) for s in segments):
             raise WriteRefused("denied", "tool_name")
         if windows_extension(segments[-1]) in CONNECTOR_BLOCKED_SUFFIXES:
             raise WriteRefused("blocked_type", rel)
+        for depth in range(1, len(segments)):  # every folder inside the item, and its children
+            children.setdefault(tuple(segments[:depth]), {})[segments[depth]] = None
+    if any(deny.completes_git_layout(list(names)) for names in children.values()):
+        raise WriteRefused("denied", "git_layout")
 
 
 def windows_extension(name: str) -> str:

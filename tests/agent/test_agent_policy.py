@@ -143,6 +143,41 @@ def test_connector_refuses_a_tool_name_at_any_depth(tmp_path, rel):
     assert (e.value.code, e.value.detail) == ("denied", "tool_name")
 
 
+@pytest.mark.parametrize("rels", [
+    ["proj/HEAD", "proj/objects/x", "proj/refs/x"],
+    ["proj/HEAD", "proj/commondir"],
+    ["a/b/head", "a/b/Commondir"],                       # at depth, names compared as tool names
+    ["proj/HEAD", "proj/objects", "proj/refs"],           # empty folders: the vet is given them
+    ["proj/HEAD", "proj/objects/pack/p", "proj/refs/heads"],
+])
+def test_connector_refuses_a_git_repository_layout_inside_the_item(tmp_path, rels):
+    with pytest.raises(WriteRefused) as e:
+        connector_vet(tmp_path, rels)
+    assert (e.value.code, e.value.detail) == ("denied", "git_layout")
+
+
+@pytest.mark.parametrize("rels", [
+    ["proj/HEAD"],
+    ["proj/objects/x", "proj/refs/x"],
+    ["proj/HEAD", "proj/sub/objects/x", "proj/sub/refs/x"],  # the names in different folders
+    ["HEAD", "objects/x", "refs/x"],  # the top level is `deny.check`'s, with the names there
+])
+def test_connector_passes_part_of_a_layout(tmp_path, rels):
+    assert connector_vet(tmp_path, rels) is None
+
+
+def test_the_writer_gives_the_vet_empty_folders(tmp_path):
+    from drop.common.safewrite import write_item
+
+    seen: list[list[str]] = []
+    with pytest.raises(WriteRefused) as e:
+        write_item(tmp_path, [], ["proj/HEAD", "proj/objects", "proj/refs"], lambda f, sink: None,
+                   vet=lambda target, rels: (seen.append(rels), connector_vet(target, rels)))
+    assert seen == [["proj/HEAD", "proj/objects", "proj/refs"]]
+    assert (e.value.code, e.value.detail) == ("denied", "git_layout")
+    assert list(tmp_path.iterdir()) == []  # refused before anything was created
+
+
 def test_connector_judges_a_deep_file_by_its_suffix_only(tmp_path):
     with pytest.raises(WriteRefused) as e:
         connector_vet(tmp_path, ["proj/src/main.py"])
@@ -262,6 +297,8 @@ def test_damaged_file_through_the_cli(agent_cli, agent_environ):
     r = agent_cli("agent", "roots", "--json")
     assert r.code == 3 and r.out["error"]["code"] == "bad_agent_config"
     assert "drop agent init --force" in r.out["error"]["hint"]
+    # The hint says what --force costs.
+    assert "every root, denied path and alias" in r.out["error"]["hint"]
 
 
 def test_variables_and_tilde_are_expanded_from_the_given_environ(tmp_path, agent_home):
