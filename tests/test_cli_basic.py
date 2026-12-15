@@ -1,4 +1,5 @@
 import hashlib
+import importlib.metadata
 import io
 import json
 import re
@@ -23,7 +24,7 @@ from drop.cli.main import build_parser, main
 from drop.cli.output import terminal_safe
 from drop.cli.refs import parse_since
 from drop.common.timeutil import now_utc
-from drop.common.version import VERSION
+from drop.common.version import VERSION, parse_version
 from drop.server import enrollment
 
 WHEEL = "nth_drop-0.2.0-py3-none-any.whl"
@@ -350,7 +351,8 @@ def test_no_arguments_prints_help_and_exits_1(cli):
 def test_version():
     out = io.StringIO()
     assert main(["--version"], stdout=out, stderr=io.StringIO()) == 0
-    assert out.getvalue() == f"drop {VERSION}\n" and VERSION == "0.2.0"
+    assert out.getvalue() == f"drop {VERSION}\n" and VERSION == importlib.metadata.version("nth-drop")
+    assert parse_version(VERSION) >= (0, 3, 0)
 
 
 def test_the_parser_takes_json_after_the_command():
@@ -384,10 +386,12 @@ def test_doctor_reports_an_old_client(enrolled_cli, monkeypatch):
 
 
 def test_doctor_reports_a_newer_server_and_stays_ok(enrolled_cli, monkeypatch):
-    monkeypatch.setattr("drop.server.app_tailnet.VERSION", "0.3.0")
+    major, minor, _ = parse_version(VERSION)
+    newer = f"{major}.{minor + 1}.0"
+    monkeypatch.setattr("drop.server.app_tailnet.VERSION", newer)
     d = enrolled_cli("doctor", "--json")
     version = d.out["checks"][3]
-    assert d.code == 0 and version["ok"] and "0.3.0" in version["detail"]
+    assert d.code == 0 and version["ok"] and newer in version["detail"]
 
 
 def _cli_with_server_clock(tailnet_app, cfg_dir, when: datetime):

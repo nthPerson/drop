@@ -440,7 +440,7 @@ wheels = [
 
 [[package]]
 name = "nth-drop"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
@@ -462,7 +462,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "keyring", marker = "sys_platform == 'win32'", specifier = ">=25" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10.1" },
-    { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.36.0" },
 ]
 
 [package.metadata.requires-dev]

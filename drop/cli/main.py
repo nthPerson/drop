@@ -12,7 +12,7 @@ import os
 import re
 import sys
 from collections.abc import Mapping, Sequence
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from typing import Any, NoReturn, TextIO
 
 import httpx
@@ -96,11 +96,25 @@ def main(
     stderr: TextIO | None = None,
 ) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    stdout = _utf8(sys.stdout) if stdout is None else stdout
-    stderr = _utf8(sys.stderr) if stderr is None else stderr
-    # Piped stdin is decoded with the ANSI code page on Windows unless told otherwise. Strict:
-    # `drop text -` refuses bytes that are not UTF-8 rather than send altered text.
-    stdin = _utf8(sys.stdin, errors="strict") if stdin is None else stdin
+    with ExitStack() as sinks:
+        stdout = _console(sys.stdout, sinks) if stdout is None else stdout
+        stderr = _console(sys.stderr, sinks) if stderr is None else stderr
+        # Piped stdin is decoded with the ANSI code page on Windows unless told otherwise. Strict:
+        # `drop text -` refuses bytes that are not UTF-8 rather than send altered text.
+        stdin = _utf8(sys.stdin, errors="strict") if stdin is None else stdin
+        return _main(args, http=http, environ=environ, stdin=stdin, stdout=stdout, stderr=stderr)
+
+
+def _console(stream: TextIO | None, sinks: ExitStack) -> TextIO:
+    """`sys.stdout` or `sys.stderr` in UTF-8; a sink when there is none, as under `pythonw.exe`
+    (the agent's Windows Startup shortcut), whose output goes to its log instead."""
+    if stream is None:
+        return sinks.enter_context(open(os.devnull, "w", encoding="utf-8"))
+    return _utf8(stream)
+
+
+def _main(args: list[str], *, http: httpx.Client | None, environ: Mapping[str, str] | None,
+          stdin: TextIO, stdout: TextIO, stderr: TextIO) -> int:
     as_json = "--json" in args
     if not args:
         build_parser().print_help(stderr)
@@ -128,6 +142,6 @@ def main(
     if as_json:
         _emit({"ok": True, **result.data}, stdout)
     else:
-        for line in result.lines:  # lines carry names from other devices: escape controls
-            stdout.write(terminal_safe(line) + "\n")
+        # Lines carry names from other devices: escape controls.
+        stdout.writelines(terminal_safe(line) + "\n" for line in result.lines)
     return result.exit_code
