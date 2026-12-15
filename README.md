@@ -170,7 +170,7 @@ reached over SSH, Windows sessions where Credential Manager is not available
 | `drop status ID` | shows where an item's deliveries have got to; ID is a delivery id or an item reference |
 | `drop ls` | lists the feed, newest first. `--limit N` (1 to 100, default 20), `--kind text,link,file,files,dir,image`, `--from DEVICE`, `--since 2h` (or `30m`, `3d`, `2w`, a date or a time), `--pinned` |
 | `drop show REF` | shows one item: its details, its files and its text |
-| `drop get REF` | writes an item's files, or its text as a `.txt` file, into the current folder; `--out DIR` names another existing folder. `--allow-tool-files` lets an item named `CLAUDE.md`, `.claude`, `.vscode` and the like land directly in the `--out` folder; a project folder holding them never needs it, and it never lifts the protected folders |
+| `drop get REF` | writes an item's files, or its text as a `.txt` file, into the current folder; `--out DIR` names another existing folder. `--allow-tool-files` lets an item named `CLAUDE.md`, `.claude`, `.vscode` and the like land directly in the `--out` folder, and lets an item make it a git repository; a project folder holding them never needs it, and it never allows writing into such a folder or a protected one, nor a dot name straight into your home folder |
 | `drop pin REF`, `drop unpin REF` | keeps an item, or lets it expire again |
 | `drop rm ID` | deletes an item for every device; it takes an id only, never `latest` |
 | `drop machines` | lists the devices that use the feed; for a machine, whether its agent is online and the folders it accepts |
@@ -279,10 +279,11 @@ deliveries; ID is a delivery id, an item id, `latest` or `latest:KIND`.
   `build-output (1)`), and the receipt lists every rename.
 - **A project folder arrives whole,** `CLAUDE.md`, `.vscode/` and the like inside it included
   (`drop send` itself leaves `.git` out unless you add `--no-default-excludes`). What is refused
-  (`denied`): anything that would land in a protected folder (the same list as `drop get`'s, in
-  [docs/SETUP.md](docs/SETUP.md), Part H), and an item that is itself named like a file tools
-  load on their own (`CLAUDE.md`, `.claude`, `.mcp.json`, `.vscode`, `.envrc`, `.git`). Send the
-  folder that holds it instead, or fetch it on that machine with `drop get --allow-tool-files`.
+  (`denied`): anything that would land in a protected folder (`drop get`'s list plus the paths
+  the machine's `agent.toml` adds, in [docs/SETUP.md](docs/SETUP.md), Part H), and an item that
+  is itself named like a file tools load on their own (`CLAUDE.md`, `.claude`, `.mcp.json`,
+  `.vscode`, `.envrc`, `.git`). Send the folder that holds it instead, or fetch it on that
+  machine with `drop get --allow-tool-files`.
 - **Every file is checked** against its checksum before it is put in place. On Windows each file
   gets the Mark of the Web; on Linux a file's executable bit is kept. Nothing is opened or run
   when it arrives. A text sent to a folder is written as a `.txt` file.
@@ -484,7 +485,8 @@ drop ──HTTPS on the tailnet──▶ tailscale serve :8443 ──▶ 127.0.0
 - **Agents** are the `drop` command line running as a per-user service on each machine (a
   systemd user unit on Linux, a Startup-folder shortcut on Windows). Each keeps a stream open to
   T, which is how the server knows the machine is online; takes the deliveries meant for it;
-  and writes them through the same checked writer as `drop get`, with the same deny list.
+  and writes them through the same checked writer as `drop get`, with the same built-in deny
+  list plus the paths that machine's `agent.toml` adds.
 - **Files are stored once per content** (by SHA-256), so duplicates cost no space.
 - **Live updates** are a server-sent event stream; tabs also re-read the event log, so they
   catch up after a gap.

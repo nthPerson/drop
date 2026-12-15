@@ -636,6 +636,14 @@ lists the folders and says why any of them cannot be used; `drop agent service i
 the agent start at logon and starts it now; `drop doctor` should then print eight `ok` lines,
 the agent's three among them (G4, step 3).
 
+`service install` returns as soon as the agent has been started, before it has connected. Wait
+a few seconds before `drop doctor` (longer on a Windows machine that has just logged on). While
+the agent is still starting, its two checks can say `FAIL`: `agent` with "The agent has not run
+on this machine." (the first time), "The agent has stopped." (the previous run's status, after
+a reinstall) or "The agent runs but is not connected to the server.", and `presence` with "The
+server does not see this machine online: no agent of it is connected." Run `drop doctor` again
+after ten seconds; if a line still says `FAIL`, follow its hint.
+
 | | Linux | Windows |
 | --- | --- | --- |
 | `agent.toml` | `~/.config/drop/agent.toml` (`$XDG_CONFIG_HOME/drop/` when that is set) | `%APPDATA%\Drop\agent.toml` |
@@ -682,10 +690,10 @@ again: it restarts the agent.
 
 | Command | What it does |
 | --- | --- |
-| `drop agent roots` | lists the folders (`--json`: each with `alias`, `configured`, `path`, `usable`, and `problems`) |
+| `drop agent roots` | lists the folders and, after them, why any of them cannot be used (`--json`: `roots`, each with `alias`, `configured`, `path` and `usable`, and one list `problems` of those sentences) |
 | `drop agent roots add ALIAS PATH` | adds a folder, or points `ALIAS` at another one. `ALIAS` is 1 to 32 lower-case letters, digits, `-` or `_`, starting with a letter, and never `notify`. The folder must exist |
 | `drop agent roots remove ALIAS` | stops deliveries into it; `inbox` can be pointed elsewhere but not removed |
-| `drop agent deny add PATH`, `drop agent deny remove PATH` | adds a path deliveries never go into on this machine, or removes one added this way; stored expanded and absolute |
+| `drop agent deny add PATH`, `drop agent deny remove PATH` | adds a path deliveries never go into on this machine, or removes one added this way; stored expanded and absolute. `drop get` does not read these (H3) |
 | `drop agent alias add NAME`, `drop agent alias remove NAME` | another machine name this machine answers to in `--to` (for example the name of a WSL or a host you reach it by) |
 | `drop agent init --force` | writes the defaults over the file, losing every folder, denied path and alias in it |
 
@@ -706,16 +714,21 @@ taken over; `drop machines` shows the aliases a machine was given.
 
 ### H3. Where the agent never writes
 
-One deny list serves the agent and `drop get`. `agent.toml` can add to it, never take from it.
-A delivery that would write into any of these fails with `denied` ("Drop never writes there: a
-protected folder, or a file tools load on their own."), and a folder inside one cannot be a
-root (`drop agent roots add` refuses it; one written by hand is listed as not usable).
+Two things write files on a machine: the agent, for deliveries, and `drop get`. Both refuse the
+built-in list below. **The agent also refuses the `[deny]` entries of that machine's
+`agent.toml`** (`drop agent deny add`); **`drop get` uses the built-in list only**, so a path
+you deny in `agent.toml` is safe from deliveries but not from `drop get --out`. Nothing can take
+an entry off the built-in list. A write into any of these fails with `denied` ("Drop never
+writes there: a protected folder, or a file tools load on their own."), and a folder inside one
+cannot be a root (`drop agent roots add` refuses it; one written by hand is listed as not
+usable).
 
 - **On every system:** `~/.ssh`, `~/.claude`, `~/.gnupg`, `~/.gitconfig`, the bash and zsh
-  start-up files, under `~/.config` (on Linux, or `$XDG_CONFIG_HOME`) the folders `drop`,
-  `git`, `fish`, `autostart`, `systemd`, `environment.d` and `powershell`, and Drop's own
+  start-up files, the folders `drop`, `git`, `fish`, `autostart`, `systemd`, `environment.d`
+  and `powershell` under `~/.config` (on Windows too, below your profile), and Drop's own
   configuration folder (token and `agent.toml`).
-- **On Linux** also `~/.local/share/systemd` and `~/.local/share/applications` (or under
+- **Off Windows** (Linux and WSL) also the same `~/.config` folders under `$XDG_CONFIG_HOME`
+  when it is set, `~/.local/share/systemd` and `~/.local/share/applications` (or the same under
   `$XDG_DATA_HOME`), `~/.local/bin`, `~/bin`, `~/.pam_environment`, `~/.xprofile`,
   `~/.xsessionrc`, and the zsh files under `$ZDOTDIR`.
 - **On Windows** also the Start Menu (with Startup) under `%APPDATA%` and `%PROGRAMDATA%`,
@@ -723,23 +736,36 @@ root (`drop agent roots add` refuses it; one written by hand is listed as not us
 - **Dot names in the home folder:** nothing whose name starts with a dot is written straight
   into your home folder, nor into a dot folder of it, unless the root itself is inside that dot
   folder.
-- **Files tools load on their own:** an item that is itself named `.claude`, `CLAUDE.md`,
-  `CLAUDE.local.md`, `.mcp.json`, `.vscode`, `.envrc` or `.git` is refused, and so is a target
-  folder inside such a folder, and top-level names that would turn the target into a git
-  repository. The same names deeper inside a delivered folder are written: that is a project
-  being moved. The agent never lifts this; `drop get --allow-tool-files` does, for you only.
+- **Files tools load on their own** (`.claude`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`,
+  `.vscode`, `.envrc`, `.git`), three rules:
+  - an item that is itself named like one of them is refused;
+  - top-level names that would turn the target into a git repository (`HEAD` with `objects` and
+    `refs`, or `HEAD` with `commondir`) are refused;
+  - nothing is written into a target folder that is inside such a folder (the one exception is
+    a Claude Code worktree, `.claude/worktrees/<name>` holding a `.git`).
 
-**In WSL**, Windows' own folders are reachable through the mounted drive, so the agent there
-also refuses:
+  The same names deeper inside a delivered folder are written: that is a project being moved.
+  The agent never lifts any of these rules. `drop get --allow-tool-files` lifts the first two,
+  for you only; it never lifts the third, a protected folder or the dot-name rule.
 
-- Windows' start-up and profile-script folders wherever they appear in a path;
-- inside a mounted Windows profile (`/mnt/c/Users/<name>`, or the same names under any mount
-  root), everything a home folder protects, Windows' `AppData/Roaming/Drop` included, and dot
-  folders. A delivered folder holding such a path, such as a copy of a Windows profile with its
-  dot folders, is refused as well: zip it first;
-- any name shaped like a Windows 8.3 short name (such as `REPORT~1.TXT`), because it can stand
-  for another folder on the mounted drive: rename the file. A root whose path goes through such
-  a name (such as `/mnt/c/PROGRA~1/x`) is not usable; spell the folder's long name.
+**Off Windows**, on every Linux machine (the host and WSL included), the agent and `drop get`
+also refuse the following. The rules are there for WSL, where Windows' own folders are
+reachable through a mounted drive (`/mnt/c`); they do not check whether they run in WSL, so a
+plain Linux machine applies them as well.
+
+- Windows' start-up and profile-script folders (`Microsoft/Windows/Start Menu`,
+  `Microsoft/Windows/SendTo`, `Documents/PowerShell`, `Documents/WindowsPowerShell`) wherever
+  those names appear in a path.
+- Inside a folder shaped like a mounted Windows profile (the names `<letter>/Users/<name>`
+  anywhere in a path, such as `/mnt/c/Users/<name>`): everything a home folder protects on
+  either system, the Windows side's Drop configuration (`AppData/Roaming/Drop`), and dot names
+  straight below the profile. A delivered folder holding such a path, such as a copy of a
+  Windows profile with its dot folders, is refused as well: zip it first.
+- Any name shaped like a Windows 8.3 short name (such as `REPORT~1.TXT`): in a delivered item's
+  names, in the folder it is sent to, and in a root's own path, because on a mounted drive such
+  a name can stand for another folder. A file named like that is refused even on a plain Linux
+  machine: rename it. A root whose path goes through such a name (such as `/mnt/c/PROGRA~1/x`)
+  is not usable: spell the folder's long name.
 
 So in WSL keep roots off the Windows profile, or put them below its Downloads folder
 (`/mnt/c/Users/<name>/Downloads/...`).
@@ -770,19 +796,32 @@ under the same name (no `--replace` needed), then run `drop agent service start`
 
 ### H5. Receipts
 
-The web app and `drop status` word each receipt the same way (README, "Sending to a machine").
-The reasons a delivery can fail on the machine:
+The web app and `drop status` word each receipt the same way (README, "Sending to a machine"):
+a failed one shows the code's sentence, and, when part of the delivery was already in place,
+how many of its top-level names were. Every code the agent can report, and what to do:
 
-| Code | Meaning |
-| --- | --- |
-| `denied` | the target is protected, or the item is named like a file tools load on their own (H3) |
-| `unknown_root` | the machine has no folder by that name (any more) |
-| `bad_path`, `path_too_long` | a name in the item is not allowed on this machine, or too long for this folder on Windows |
-| `no_mark_of_the_web` | the folder is on a Windows drive that cannot hold the Mark of the Web (FAT32, exFAT) |
-| `too_many_clashes` | too many files of the same name are there already |
-| `size_mismatch`, `hash_mismatch` | a file arrived different from the one sent |
-| `interrupted` | the agent stopped while writing this delivery |
-| `not_connector_safe`, `blocked_type` | for deliveries Claude's connector (M3) or the phone (M4) asks for: only the inbox, never a script or program |
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `denied` | the target is protected, or the item is named like a file tools load on their own (H3) | send it to another folder, or send the folder that holds it |
+| `unknown_root` | the machine has no folder by that name (any more) | pick a folder the machine lists (`drop machines`), or add it there (`drop agent roots add`) |
+| `bad_path` | a name in the item is not allowed on this machine | rename it on the sending side and send it again |
+| `path_too_long` | a path in the item is too long for this folder on Windows | send it to a folder nearer the drive's top, or shorten the names |
+| `symlink_in_path` | a folder on the way to the target is a link; Drop does not follow links | send it to a folder whose path has no link, or replace the link on that machine with a real folder |
+| `not_a_directory` | a name on the way to the target is a file | fix the sub-folder you named, or move that file aside on the machine |
+| `too_many_clashes` | the names `name (1)` to `name (999)` are all taken there | clear the folder out, or send it to another one |
+| `no_mark_of_the_web` | the folder is on a Windows drive that cannot hold the Mark of the Web (FAT32, exFAT) | use a folder on an NTFS drive |
+| `place_failed` | a file could not be moved into place (for example a full disk or a permission refused) | fix the cause on the machine, then **Retry**; what was already placed stays, and the retry writes the whole delivery again, renaming wherever a name is taken |
+| `size_mismatch`, `hash_mismatch` | a file arrived different from the one sent | **Retry**; if it fails again, upload the item again |
+| `bad_manifest`, `bad_item` | the item's file list, or the server's description of the item, is damaged | upload the item again; if it happens again, the server needs looking at |
+| `bad_server_url` | the server address in the machine's configuration holds a character Drop will not record on files | enrol the machine again (G4, `--replace`) |
+| `not_connector_safe`, `blocked_type` | only for deliveries Claude's connector (M3) or the phone (M4) asks for: those reach the inbox only, never a script or program | deliver it yourself, from the web app or `drop deliver` |
+| `interrupted` | the agent stopped while writing this delivery | **Retry** |
+| `claim_lost` | the server took the delivery back before the agent finished (rare; the next attempt then reports `interrupted`) | **Retry** |
+| `agent_error` | anything else that went wrong in the agent (an unknown code is reported as this too) | look in the agent's log (`agent.log`, H1), then **Retry** |
+
+A delivery that ends without failing carries one of the server's codes instead: `cancelled`
+(you cancelled it), `item_deleted`, `item_expired` (the item went before the machine took it),
+or `revoked` (the machine was removed).
 
 **Retry** sends a failed delivery again (a new attempt; it still never overwrites); it is
 refused when the item has been deleted or the machine removed. A receipt lists at most 20,000
@@ -827,6 +866,9 @@ up with H1.
   drop agent service install
   drop doctor
   ```
+
+Give the agent a few seconds after `drop agent service install` before `drop doctor`; while it
+is still connecting, the `agent` and `presence` checks can say `FAIL` (H1).
 
 ## Day-two
 

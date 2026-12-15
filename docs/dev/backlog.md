@@ -103,7 +103,11 @@ Windows desktop. Each milestone adds its own here as it lands.
   protected folder; the owner renames such a file.
 - **Windows `drop agent service stop` ends the agent at once**: a delivery being written is
   reported `interrupted` and needs Retry. The command's help says it finishes the delivery
-  first, which holds on Linux only.
+  in hand first, which holds on Linux only; a code fix of the help text is planned for the
+  milestone's final wave (docs/SETUP.md H4 already describes both systems).
+- **Real names in docs/SETUP.md.** Lines written in M0 carry the live web domain and a real
+  user name in an `ssh` example (Task 15's review lists them). The repository is public:
+  replace them with `drop.example.com` and `owner@host.example.ts.net`, or keep them.
 
 ## Deferred from M2
 
@@ -130,6 +134,9 @@ Agent and safe writer (`drop/agent/`, `drop/common/`):
   lock did not free within 10 s, leaves no agent running; the second case reads as a refusal.
 - Windows: the Startup shortcut stores the resolved configuration path (a mapped drive
   appears as a UNC path).
+- Windows: `service stop` checks `runs_as == "foreground"` before the pid and `stopped_at`
+  checks, so in a one-write window a stopped agent can be named as running in a terminal
+  (safe side, wrong words).
 - `drop doctor` names an unusable root under both `agent_config` and `agent`.
 - The short-name refusal off Windows reads as a protected folder: give it its own sentence in
   the agent, `drop get` and the web app together. (Final wave.)
@@ -148,6 +155,9 @@ Agent and safe writer (`drop/agent/`, `drop/common/`):
   U+061C; every text check inherits that.
 - `deny` and `safewrite` import each other; move `WriteRefused` into a module both import.
 - `is_tool_name` does not strip trailing dots and spaces (unreachable through `write_item`).
+- `deny._Form.profiles()` returns a list. When it was flagged it could hold at most one
+  profile; since mounted profiles are matched anywhere in a path, it can hold several, so
+  check whether the list is still the right shape before simplifying it.
 - `write_status` needs a `Path` while `read_status` wraps its argument; `DeliveryResult` is
   frozen but holds lists; two log handlers closed out of order leave the `drop` logger at the
   wrong level (tests only).
