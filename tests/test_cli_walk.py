@@ -92,7 +92,7 @@ def test_loose_files_are_one_item_in_argument_order_and_each_folder_its_own(tmp_
 
 
 def test_local_file_fields(tmp_path):
-    f = tmp_path / "run.sh"; f.write_text("#!/bin/sh\n")
+    f = tmp_path / "run.sh"; f.write_bytes(b"#!/bin/sh\n")  # bytes: Windows text mode writes \r\n
     os.utime(f, (1_800_000_000, 1_800_000_000))
     if sys.platform != "win32":
         f.chmod(0o755)
