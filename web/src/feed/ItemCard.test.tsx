@@ -295,3 +295,95 @@ test("a refused send says why in a sentence", async () => {
   expect(screen.getByRole("alert")).toHaveTextContent("Couldn't send: thinkpad is no longer one of your machines.");
   expect(onChanged).not.toHaveBeenCalled();
 });
+
+// ---- Fix round 1 ----
+
+const refusal = () =>
+  new Response(JSON.stringify({ error: { code: "unknown_root", message: "That machine has no folder by this name." } }), {
+    status: 422,
+  });
+
+test("a repeated Enter on Send to… does not reopen the picker", () => {
+  render(card(text()));
+  const sendTo = screen.getByRole("button", { name: "Send to…" });
+  expect(fireEvent.keyDown(sendTo, { key: "Enter", repeat: true })).toBe(false);
+  expect(fireEvent.keyDown(sendTo, { key: " ", repeat: true })).toBe(false);
+  expect(fireEvent.keyDown(sendTo, { key: "Enter" })).toBe(true);
+});
+
+test("while a send is in flight Send to… is unavailable, so a second pick cannot post; it comes back when the send settles", async () => {
+  let settle: (r: Response) => void = () => {};
+  const fetchMock = vi.fn(() => new Promise<Response>((resolve) => (settle = resolve)));
+  vi.stubGlobal("fetch", fetchMock);
+  render(card(text()));
+  const sendTo = screen.getByRole("button", { name: "Send to…" });
+  fireEvent.click(sendTo);
+  const inbox = within(screen.getByRole("group", { name: /^thinkpad\b/ })).getByRole("button", { name: "inbox" });
+  fireEvent.click(inbox);
+  fireEvent.click(inbox); // a second, quick press on the same choice
+  expect(sendTo).toHaveAttribute("aria-disabled", "true");
+  fireEvent.click(sendTo); // and opening it again
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+
+  await act(async () => settle(refusal()));
+  expect(sendTo).not.toHaveAttribute("aria-disabled");
+  expect(screen.getByRole("alert")).toHaveTextContent("Couldn't send: thinkpad no longer has a folder called inbox.");
+  fireEvent.click(sendTo);
+  expect(screen.getByRole("dialog", { name: "Send this item to" })).toBeVisible();
+});
+
+test("after a refused send, a second pick succeeds and clears the sentence", async () => {
+  const returned = text({ pinned: true });
+  const answers = [refusal(), new Response(JSON.stringify({ delivery: {}, item: returned }), { status: 201 })];
+  const fetchMock = vi.fn(async () => answers.shift() as Response);
+  vi.stubGlobal("fetch", fetchMock);
+  const onChanged = vi.fn();
+  render(card(text(), true, { onChanged }));
+  fireEvent.click(screen.getByRole("button", { name: "Send to…" }));
+  await act(async () => pick("thinkpad", "inbox"));
+  expect(screen.getByRole("alert")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Send to…" }));
+  await act(async () => pick("thinkpad", "downloads"));
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(onChanged).toHaveBeenCalledWith(returned);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test.each(["Escape", "a pick", "the backdrop"])(
+  "phone: the page behind the sheet is inert until it closes by %s",
+  async (how) => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ delivery: {}, item: text() }), { status: 201 })));
+    const { container } = render(card(text(), false));
+    fireEvent.click(screen.getByRole("button", { name: "Send to…" }));
+    expect(container).toHaveAttribute("inert");
+    if (how === "Escape") fireEvent.keyDown(document, { key: "Escape" });
+    else if (how === "the backdrop") fireEvent.click(screen.getByTestId("picker-backdrop"));
+    else await act(async () => pick("thinkpad", "inbox"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(container).not.toHaveAttribute("inert");
+    expect(screen.getByRole("button", { name: "Send to…" })).toHaveFocus();
+  },
+);
+
+test("desktop: one popover at a time; leaving one for another card's Send to… closes it, and Escape closes the open one", () => {
+  render(
+    <>
+      {card(text({ id: "01JFAKEITEMA000000000000000" }))}
+      {card(text({ id: "01JFAKEITEMB000000000000000" }))}
+    </>,
+  );
+  const [first, second] = screen.getAllByRole("button", { name: "Send to…" });
+  fireEvent.click(first);
+  const focused = document.activeElement as HTMLElement;
+  expect(screen.getByRole("dialog")).toContainElement(focused);
+  fireEvent.focusOut(focused, { relatedTarget: second }); // Tab, or a click, onto the other card
+  second.focus();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(second);
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  expect(second).toHaveAttribute("aria-expanded", "true");
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(second).toHaveFocus();
+});

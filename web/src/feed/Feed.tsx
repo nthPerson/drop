@@ -100,6 +100,10 @@ interface Props {
   sent?: Item | null;
   /** The live devices, for each card's "Send to…"; `null` until the first answer. */
   devices: DeviceInfo[] | null;
+  /** The last request for the devices failed. */
+  devicesError?: boolean;
+  /** Asks for the devices again. */
+  onRetryDevices?: () => void;
   /** This browser's device: its cards are tinted as sent. */
   thisDeviceId: string;
   /** The desktop layout (900 px and wider). */
@@ -115,6 +119,8 @@ export function Feed({
   onActivity,
   sent,
   devices,
+  devicesError,
+  onRetryDevices,
   thisDeviceId,
   wide,
   onOpen,
@@ -312,6 +318,8 @@ export function Feed({
               <ItemCard
                 item={item}
                 devices={devices}
+                devicesError={devicesError}
+                onRetryDevices={onRetryDevices}
                 thisDeviceId={thisDeviceId}
                 wide={wide}
                 onChanged={onChanged}

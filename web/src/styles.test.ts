@@ -90,3 +90,10 @@ test("picker chips: muted outline and text label; the current one primary with o
   expect(current).toContain("background: var(--primary)");
   expect(current).toContain("color: var(--on-primary)");
 });
+
+test("a busy secondary action (aria-disabled) looks disabled and takes no hover fill", () => {
+  const busy = ruleFor(css, '.text-btn[aria-disabled="true"]');
+  expect(busy).toContain("background: var(--border)");
+  expect(busy).toContain("color: var(--muted)");
+  expect(css).toMatch(/\.text-btn:hover:enabled:not\(\[aria-disabled="true"\]\)/);
+});

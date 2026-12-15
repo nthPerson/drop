@@ -14,6 +14,10 @@ interface Props {
   item: Item;
   /** The live devices, for "Send to…"; `null` until the first answer. */
   devices: DeviceInfo[] | null;
+  /** The last request for the devices failed. */
+  devicesError?: boolean;
+  /** Asks for the devices again. */
+  onRetryDevices?: () => void;
   /** Cards sent from this device are tinted `--sent`. */
   thisDeviceId: string;
   /** The desktop layout (900 px and wider). */
@@ -50,7 +54,17 @@ function FileName({ name }: { name: string }) {
   );
 }
 
-export function ItemCard({ item, devices, thisDeviceId, wide, onChanged, onRemoved, onOpen }: Props) {
+export function ItemCard({
+  item,
+  devices,
+  devicesError,
+  onRetryDevices,
+  thisDeviceId,
+  wide,
+  onChanged,
+  onRemoved,
+  onOpen,
+}: Props) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [filesShown, setFilesShown] = useState(false);
@@ -116,6 +130,8 @@ export function ItemCard({ item, devices, thisDeviceId, wide, onChanged, onRemov
         place="card"
         wide={wide}
         devices={devices}
+        devicesError={devicesError}
+        onRetryDevices={onRetryDevices}
         onChanged={onChanged}
         onOpen={onOpen}
         files={files}

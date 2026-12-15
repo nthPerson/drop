@@ -232,3 +232,13 @@ test("Escape with the picker open closes the picker and leaves the preview open"
   fireEvent.keyDown(document, { key: "Escape" });
   expect(onClose).toHaveBeenCalledTimes(1);
 });
+
+test("phone: the preview behind the Send to… sheet is inert until the sheet closes", async () => {
+  serve(item({ kind: "text", text: "hello" }));
+  open({ wide: false });
+  fireEvent.click(await screen.findByRole("button", { name: "Send to…" }));
+  const preview = document.querySelector(".preview") as HTMLElement;
+  expect(preview.closest("[inert]")).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(preview.closest("[inert]")).toBeNull();
+});

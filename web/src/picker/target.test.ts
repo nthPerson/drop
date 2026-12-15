@@ -99,6 +99,9 @@ test.each([
   [refused("cannot_deliver"), "Couldn't send: an item sent from here cannot be delivered to a machine."],
   [refused("bad_destination", "A destination is a machine and a mode."), "Couldn't send: A destination is a machine and a mode."],
   [refused("something_new", ""), "Couldn't send. Try again."],
+  [new ApiError(502, { code: "http_502", message: "Request failed with status 502." }), "Couldn't send: the server had a problem. Try again."],
+  [new ApiError(500, { code: "internal", message: "Something broke." }), "Couldn't send: the server had a problem. Try again."],
+  [new ApiError(413, { code: "http_413", message: "Request failed with status 413." }), "Couldn't send: the server had a problem. Try again."],
   [new SignedOutError(), "Couldn't send: you're signed out. Sign in again, then try once more."],
   [new TypeError("Failed to fetch"), "Couldn't send: can't reach the Drop server."],
 ])("a failed send is reported in a sentence: %s", (error, text) => {
@@ -108,4 +111,8 @@ test.each([
 test("a vanished machine taken for a notification is named too", () => {
   const notify: Target = { kind: "machine", id: "B", name: "mf-pc", mode: "notify" };
   expect(deliverErrorText(refused("bad_target"), notify)).toBe("Couldn't send: mf-pc is no longer one of your machines.");
+});
+
+test("a machine whose agent reported no folders accepts none", () => {
+  expect(rootsOf({ ...MUSIC_BOX, agent: { ...MUSIC_BOX.agent!, roots: [] } })).toEqual([]);
 });

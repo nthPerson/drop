@@ -11,6 +11,10 @@ interface Props {
   id: string;
   /** The live devices, for "Send to…"; `null` until the first answer. */
   devices: DeviceInfo[] | null;
+  /** The last request for the devices failed. */
+  devicesError?: boolean;
+  /** Asks for the devices again. */
+  onRetryDevices?: () => void;
   thisDeviceId: string;
   /** Desktop: a 480 px panel over a dimmed page. Phone: the whole screen, with a back arrow. */
   wide: boolean;
@@ -30,7 +34,7 @@ type State =
  * the item, so a folder of more than 50 entries is listed whole and an `#/item/<id>` address
  * opened directly works. Escape, the close button and the back arrow call `onClose`.
  */
-export function Preview({ id, devices, thisDeviceId, wide, onClose, onRemoved }: Props) {
+export function Preview({ id, devices, devicesError, onRetryDevices, thisDeviceId, wide, onClose, onRemoved }: Props) {
   const [state, setState] = useState<State>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -152,6 +156,8 @@ export function Preview({ id, devices, thisDeviceId, wide, onClose, onRemoved }:
                 place="preview"
                 wide={wide}
                 devices={devices}
+                devicesError={devicesError}
+                onRetryDevices={onRetryDevices}
                 onChanged={(item) => setState({ status: "ready", item })}
                 onRemoved={removed}
                 onError={setError}

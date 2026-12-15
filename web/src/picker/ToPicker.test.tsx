@@ -154,3 +154,71 @@ test("opening and choosing are not history entries", () => {
   expect(window.location.hash).toBe("#/");
   expect(window.history.length).toBe(before);
 });
+
+// ---- Fix round 1 ----
+
+test("a repeated Enter or Space inside the picker activates nothing; a first press does", () => {
+  // A held key repeats keydown; each repeated Enter would click the focused button again.
+  picker();
+  const inbox = within(group("thinkpad")).getByRole("button", { name: "inbox" });
+  // fireEvent returns false when the default action (the button's activation) was prevented.
+  expect(fireEvent.keyDown(inbox, { key: "Enter", repeat: true })).toBe(false);
+  expect(fireEvent.keyDown(inbox, { key: " ", repeat: true })).toBe(false);
+  expect(fireEvent.keyDown(inbox, { key: "Enter" })).toBe(true);
+  expect(fireEvent.keyDown(inbox, { key: "ArrowDown", repeat: true })).toBe(true);
+});
+
+test("phone: everything behind the sheet is inert while it is open, and only that is restored", () => {
+  const already = document.createElement("div");
+  already.setAttribute("inert", "");
+  document.body.append(already);
+  const { container, unmount } = render(
+    <ToPicker title="Send to" includeFeed devices={DEVICES} value={null} wide={false} onPick={vi.fn()} onClose={vi.fn()} />,
+  );
+  const sheet = screen.getByRole("dialog", { name: "Send to" });
+  expect(container).toHaveAttribute("inert");
+  expect(sheet.closest("[inert]")).toBeNull();
+  unmount();
+  expect(container).not.toHaveAttribute("inert");
+  expect(already).toHaveAttribute("inert");
+  already.remove();
+});
+
+test("desktop: focus moving out of the popover closes it; moving to its opener does not", () => {
+  const outside = document.createElement("button");
+  document.body.append(outside);
+  const opener = document.createElement("button");
+  const props = picker();
+  const dialog = screen.getByRole("dialog", { name: "Send to" });
+  dialog.parentElement?.prepend(opener); // the element the picker is rendered in holds its opener
+  const inbox = within(group("thinkpad")).getByRole("button", { name: "inbox" });
+  fireEvent.focusOut(inbox, { relatedTarget: within(group("MF-PC")).getByRole("button", { name: "music" }) });
+  fireEvent.focusOut(inbox, { relatedTarget: opener });
+  fireEvent.focusOut(inbox, { relatedTarget: null }); // the window lost focus
+  expect(props.onClose).not.toHaveBeenCalled();
+  fireEvent.focusOut(inbox, { relatedTarget: outside });
+  expect(props.onClose).toHaveBeenCalledTimes(1);
+  outside.remove();
+});
+
+test("a failed first load of the devices says so with Try again, not Loading…", () => {
+  const onRetry = vi.fn();
+  render(
+    <ToPicker title="Send this item to" includeFeed={false} devices={null} error onRetry={onRetry} value={null} wide onPick={vi.fn()} onClose={vi.fn()} />,
+  );
+  expect(screen.queryByText("Loading…")).toBeNull();
+  expect(screen.getByText("Couldn't load your machines.")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(onRetry).toHaveBeenCalledTimes(1);
+});
+
+test("a machine whose agent reported no folders offers notify only", () => {
+  picker({ devices: [makeDevice({ ...MF_PC, agent: { ...MF_PC.agent!, roots: [] } })] });
+  expect(rows()).toEqual([["MF-PC", ["notify"]]]);
+});
+
+test("each choice is described by its machine's name, so a list of buttons tells them apart", () => {
+  picker();
+  expect(within(group("thinkpad")).getByRole("button", { name: "inbox" })).toHaveAccessibleDescription("thinkpad");
+  expect(within(group("MF-PC")).getByRole("button", { name: "notify" })).toHaveAccessibleDescription("MF-PC");
+});

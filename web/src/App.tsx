@@ -174,6 +174,8 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
             onActivity={onActivity}
             sent={sent}
             devices={devices}
+            devicesError={devicesError}
+            onRetryDevices={reloadDevices}
             thisDeviceId={me.device.id}
             wide={wide}
             onOpen={openItem}
@@ -190,6 +192,8 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
               matches={isPinned}
               empty={PINNED_EMPTY}
               devices={devices}
+              devicesError={devicesError}
+              onRetryDevices={reloadDevices}
               thisDeviceId={me.device.id}
               wide={wide}
               onOpen={openItem}
@@ -229,6 +233,8 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
           key={previewId}
           id={previewId}
           devices={devices}
+          devicesError={devicesError}
+          onRetryDevices={reloadDevices}
           thisDeviceId={me.device.id}
           wide={wide}
           onClose={back}

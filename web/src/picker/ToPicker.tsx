@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import type { DeviceInfo } from "../api/types";
 import { byName } from "../lib/names";
 import { CloseIcon, ComputerIcon, FeedIcon } from "../ui/icons";
+import { inertOutside } from "../ui/inertOutside";
 import { rootsOf, type Target } from "./target";
 
 interface Props {
@@ -12,6 +13,10 @@ interface Props {
   includeFeed: boolean;
   /** The live devices, `null` until the first answer. Only machines are listed (phones from M4). */
   devices: DeviceInfo[] | null;
+  /** The last request for the devices failed. */
+  error?: boolean;
+  /** Asks for the devices again ("Try again"). */
+  onRetry?: () => void;
   /** The current choice, marked in the list; `null` when there is none. */
   value: Target | null;
   /** Desktop: a popover above the element it is rendered in. Phone: a bottom sheet. */
@@ -21,6 +26,14 @@ interface Props {
 }
 
 const FEED: Target = { kind: "feed" };
+
+/**
+ * A held Enter or Space repeats its keydown, and each repeated Enter would activate the focused
+ * button again: an opener would reopen and a choice would send again. Use as a button's `onKeyDown`.
+ */
+export function ignoreRepeatedPress(e: { key: string; repeat: boolean; preventDefault(): void }): void {
+  if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
+}
 
 function same(a: Target | null, b: Target): boolean {
   if (a === null || a.kind !== b.kind) return false;
@@ -41,19 +54,23 @@ function clipTop(el: HTMLElement): number {
  * The "To:" picker (UI §5.3): the Feed, then each machine with its presence and one button per
  * choice, "notify" and then each folder it accepts. Desktop: a popover above the element it is
  * rendered in (below when there is no room above); a press outside that element closes it, and a
- * press inside it is its opener's to handle. Phone: a bottom sheet over a dimmed screen with a close
- * button. Escape closes either and goes no further, so a preview behind it stays open. Not a
- * history entry. Rows never take a fill, so presence dots stay on `--surface`.
+ * press inside it is its opener's to handle, and so does focus leaving for outside it, so at most
+ * one popover is open. Phone: a bottom sheet over a dimmed screen with a close button; everything
+ * behind it is inert while it is open. Escape closes either and goes no further, so a preview
+ * behind it stays open. A repeated Enter or Space inside it activates nothing. Not a history
+ * entry. Rows never take a fill, so presence dots stay on `--surface`.
  */
-export function ToPicker({ title, includeFeed, devices, value, wide, onPick, onClose }: Props) {
+export function ToPicker({ title, includeFeed, devices, error, onRetry, value, wide, onPick, onClose }: Props) {
   const titleId = useId();
   const ref = useRef<HTMLDivElement>(null);
+  const layerRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const [below, setBelow] = useState(false);
   const close = useEffectEvent(onClose);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof Node && ref.current?.contains(e.target)) ignoreRepeatedPress(e);
       if (e.key !== "Escape") return;
       e.stopPropagation();
       close();
@@ -72,6 +89,13 @@ export function ToPicker({ title, includeFeed, devices, value, wide, onPick, onC
     };
     document.addEventListener("pointerdown", onDown, true);
     return () => document.removeEventListener("pointerdown", onDown, true);
+  }, [wide]);
+
+  // Before the focus moves in, and undone before an opener takes focus back.
+  useLayoutEffect(() => {
+    const layer = layerRef.current;
+    if (wide || !layer) return;
+    return inertOutside(layer);
   }, [wide]);
 
   useEffect(() => {
@@ -105,11 +129,21 @@ export function ToPicker({ title, includeFeed, devices, value, wide, onPick, onC
         </button>
       )}
       {devices === null ? (
-        <p className="muted picker-note">Loading…</p>
+        !error && <p className="muted picker-note">Loading…</p>
       ) : machines.length === 0 ? (
         <p className="muted picker-note">No machines yet. Add one in Settings.</p>
       ) : (
         machines.map((d) => <MachineRow key={d.id} device={d} value={value} onPick={onPick} />)
+      )}
+      {error && (
+        <div className="devices-error">
+          <p className="devices-error-text">Couldn't load your machines.</p>
+          {onRetry && (
+            <button type="button" className="text-btn" onClick={onRetry}>
+              Try again
+            </button>
+          )}
+        </div>
       )}
     </div>
   );
@@ -121,6 +155,12 @@ export function ToPicker({ title, includeFeed, devices, value, wide, onPick, onC
         className={below ? "picker-popover picker-below" : "picker-popover"}
         role="dialog"
         aria-labelledby={titleId}
+        onBlur={(e) => {
+          // Tab, or a click, onto something outside: not the window losing focus (no next element).
+          const home = ref.current?.parentElement;
+          const next = e.relatedTarget;
+          if (home && next instanceof Node && !home.contains(next)) onClose();
+        }}
       >
         <h2 id={titleId} className="picker-title">
           {title}
@@ -131,7 +171,7 @@ export function ToPicker({ title, includeFeed, devices, value, wide, onPick, onC
   }
   // On the body, so no card, scrolling list or stacking order around the opener can clip it.
   return createPortal(
-    <div className="sheet-layer">
+    <div className="sheet-layer" ref={layerRef}>
       <div className="backdrop" data-testid="picker-backdrop" onClick={onClose} />
       <div ref={ref} className="bottom-sheet" role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <div className="bottom-sheet-head">
@@ -178,6 +218,7 @@ function MachineRow({ device, value, onPick }: { device: DeviceInfo; value: Targ
             key={t.kind === "machine" && t.mode === "folder" ? t.root : "notify"}
             type="button"
             className="choice"
+            aria-describedby={nameId}
             aria-current={same(value, t) || undefined}
             onClick={() => onPick(t)}
           >

@@ -86,6 +86,8 @@ export function deliverErrorText(e: unknown, t: Target): string {
   const machine = t.kind === "machine" ? t.name : "that machine";
   if (e instanceof SignedOutError) return "Couldn't send: you're signed out. Sign in again, then try once more.";
   if (!(e instanceof ApiError)) return "Couldn't send: can't reach the Drop server.";
+  // A server failure, or an answer without Drop's error body (a proxy's page): nothing to quote.
+  if (e.status >= 500 || e.code.startsWith("http_")) return "Couldn't send: the server had a problem. Try again.";
   switch (e.code) {
     case "bad_target":
       return `Couldn't send: ${machine} is no longer one of your machines.`;

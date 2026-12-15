@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, SignedOutError } from "../api/client";
 import { ApiError, type Delivery, type DeviceInfo, type Item } from "../api/types";
 import { deliverBody, deliverErrorText, type Target } from "../picker/target";
-import { ToPicker } from "../picker/ToPicker";
+import { ignoreRepeatedPress, ToPicker } from "../picker/ToPicker";
 import { CheckIcon, MoreIcon, TrashIcon } from "../ui/icons";
 import { showToast } from "../ui/Toast";
 import { downloadUrl, safeHttpUrl, singleFile, zipUrl } from "./itemInfo";
@@ -54,6 +54,10 @@ interface Props {
   wide: boolean;
   /** The live devices, for "Send to…"; `null` until the first answer. */
   devices: DeviceInfo[] | null;
+  /** The last request for the devices failed. */
+  devicesError?: boolean;
+  /** Asks for the devices again. */
+  onRetryDevices?: () => void;
   /** Called with the server's copy after the item was sent to a machine. */
   onChanged?: (item: Item) => void;
   /** Opens the preview: the phone card's "More actions". */
@@ -71,7 +75,20 @@ interface Props {
  * The actions for an item (UI §5.2). Delete asks in place: the row becomes the question with
  * Cancel and Delete, and focus moves between the two rows so the keyboard keeps its place.
  */
-export function ActionRow({ item, place, wide, devices, onChanged, onOpen, files, trailing, onRemoved, onError }: Props) {
+export function ActionRow({
+  item,
+  place,
+  wide,
+  devices,
+  devicesError,
+  onRetryDevices,
+  onChanged,
+  onOpen,
+  files,
+  trailing,
+  onRemoved,
+  onError,
+}: Props) {
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const questionId = useId();
@@ -172,7 +189,15 @@ export function ActionRow({ item, place, wide, devices, onChanged, onOpen, files
   return (
     <div className="action-row" data-testid={preview ? "preview-actions" : "card-actions"}>
       {actions.map((render, i) => render(preview && i === 0 ? "primary-btn" : "text-btn"))}
-      <SendTo item={item} devices={devices} wide={wide} onChanged={onChanged} onError={onError} />
+      <SendTo
+        item={item}
+        devices={devices}
+        devicesError={devicesError}
+        onRetryDevices={onRetryDevices}
+        wide={wide}
+        onChanged={onChanged}
+        onError={onError}
+      />
       {preview || wide ? (
         <button type="button" className="text-btn danger action-end" ref={deleteRef} onClick={() => ask(true)}>
           <TrashIcon />
@@ -191,6 +216,8 @@ export function ActionRow({ item, place, wide, devices, onChanged, onOpen, files
 interface SendToProps {
   item: Item;
   devices: DeviceInfo[] | null;
+  devicesError?: boolean;
+  onRetryDevices?: () => void;
   wide: boolean;
   onChanged?: (item: Item) => void;
   onError: (message: string | null) => void;
@@ -198,11 +225,16 @@ interface SendToProps {
 
 /**
  * "Send to…" (UI §5.3): the picker titled "Send this item to", without the Feed row; a choice posts
- * `POST /items/{id}/deliveries` and passes on the item the server returns. When the picker closes
- * and focus went with it, focus comes back to the button.
+ * `POST /items/{id}/deliveries` and passes on the item the server returns. One request per pick:
+ * while it is in flight the button is `aria-disabled` (it keeps focus) and opens nothing, and a
+ * held key never presses it again. When the picker closes and focus went with it, focus comes back
+ * to the button.
  */
-function SendTo({ item, devices, wide, onChanged, onError }: SendToProps) {
+function SendTo({ item, devices, devicesError, onRetryDevices, wide, onChanged, onError }: SendToProps) {
   const [open, setOpen] = useState(false);
+  const [sending, setSending] = useState(false);
+  // Set at once, before the re-render that shows `sending`: a second press in the same frame sees it.
+  const inFlight = useRef(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
 
@@ -220,6 +252,9 @@ function SendTo({ item, devices, wide, onChanged, onError }: SendToProps) {
 
   const send = async (to: Target) => {
     close();
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSending(true);
     onError(null);
     try {
       const sent = await api<{ delivery: Delivery; item: Item }>(`/items/${item.id}/deliveries`, {
@@ -229,7 +264,15 @@ function SendTo({ item, devices, wide, onChanged, onError }: SendToProps) {
       onChanged?.(sent.item);
     } catch (e) {
       onError(deliverErrorText(e, to));
+    } finally {
+      inFlight.current = false;
+      setSending(false);
     }
+  };
+
+  const toggle = () => {
+    if (open) close();
+    else if (!inFlight.current) setOpen(true);
   };
 
   // The span holds the button and the popover, so a press on the button is not a press outside.
@@ -241,7 +284,9 @@ function SendTo({ item, devices, wide, onChanged, onError }: SendToProps) {
         ref={buttonRef}
         aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => (open ? close() : setOpen(true))}
+        aria-disabled={sending || undefined}
+        onKeyDown={ignoreRepeatedPress}
+        onClick={toggle}
       >
         Send to…
       </button>
@@ -250,6 +295,8 @@ function SendTo({ item, devices, wide, onChanged, onError }: SendToProps) {
           title="Send this item to"
           includeFeed={false}
           devices={devices}
+          error={devicesError}
+          onRetry={onRetryDevices}
           value={null}
           wide={wide}
           onPick={(to) => void send(to)}

@@ -185,15 +185,17 @@ a.primary-btn:hover {
   cursor: pointer;
 }
 
-.text-btn:hover:enabled,
+.text-btn:hover:enabled:not([aria-disabled="true"]),
 a.text-btn:hover,
 .icon-btn:hover:enabled {
   background: var(--selected);
 }
 
-/* Disabled: border-coloured fill, muted label, no response to the pointer. */
+/* Disabled: border-coloured fill, muted label, no response to the pointer. `aria-disabled` keeps
+   focus on a control that is busy for a moment ("Send to…" while its request is in flight). */
 .primary-btn:disabled,
 .text-btn:disabled,
+.text-btn[aria-disabled="true"],
 .icon-btn:disabled {
   background: var(--border);
   color: var(--muted);
@@ -1646,6 +1648,7 @@ audio.preview-media {
 
   .primary-btn:disabled,
   .text-btn:disabled,
+  .text-btn[aria-disabled="true"],
   .icon-btn:disabled {
     border-color: GrayText;
     color: GrayText;
