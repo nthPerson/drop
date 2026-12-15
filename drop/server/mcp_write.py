@@ -25,8 +25,10 @@ from typing import Any
 
 from drop.common import connector_rules
 from drop.common.destinations import MACHINE_NAME, is_queued
-from drop.common.paths import MAX_MANIFEST_ENTRIES
-from drop.common.safewrite import HEAD_BYTES
+from drop.common.entries import BadEntries, item_entries
+from drop.common.names import plan_paths
+from drop.common.paths import MAX_MANIFEST_ENTRIES, PathError
+from drop.common.safewrite import HEAD_BYTES, ManifestFile
 from drop.server import connector, deliveries, device_names, devices, items
 from drop.server.access import Identity
 from drop.server.mcp_tools import (
@@ -61,10 +63,7 @@ def _machine_id(ctx: ToolContext, name: str) -> str:
     found = device_names.live_machine(ctx.conn, name)
     if found is not None:
         return found
-    rows = ctx.conn.execute(
-        "SELECT name FROM devices WHERE kind = 'machine' AND revoked_at IS NULL ORDER BY name"
-    )
-    machines = [n for (n,) in rows if _name(n) is not None]
+    machines = [n for n in device_names.live_machine_names(ctx.conn) if _name(n) is not None]
     raise ToolError("unknown_machine",
                     "No machine has that name or alias; machines lists the owner's machines.",
                     machines=machines)
@@ -115,52 +114,57 @@ POST = Tool(
 # --- drop_deliver -------------------------------------------------------------------------------
 
 
-def _heads_refused(ctx: ToolContext, files: list[dict[str, Any]]) -> set[int]:
-    """The indexes of the files whose first `HEAD_BYTES` bytes make them an executable. At most
-    `MAX_MANIFEST_ENTRIES` blobs are opened, each once; a missing one is the agent's to fail."""
+def _heads_refused(ctx: ToolContext, files: list[ManifestFile]) -> set[int]:
+    """The positions in `files` of those whose first `HEAD_BYTES` bytes make them an executable.
+    At most `MAX_MANIFEST_ENTRIES` blobs are opened, each once; a missing one is the agent's to
+    fail."""
     refused: set[int] = set()
     seen: dict[str, bool] = {}
-    for e in files[:MAX_MANIFEST_ENTRIES]:
-        sha256 = e["sha256"]
-        if sha256 not in seen:
+    for i, f in enumerate(files[:MAX_MANIFEST_ENTRIES]):
+        if f.sha256 not in seen:
             try:
-                with ctx.blobs.open(sha256) as f:
-                    seen[sha256] = connector_rules.head_refused(f.read(HEAD_BYTES))
+                with ctx.blobs.open(f.sha256) as fh:
+                    seen[f.sha256] = connector_rules.head_refused(fh.read(HEAD_BYTES))
             except OSError:
-                seen[sha256] = False
-        if seen[sha256]:
-            refused.add(e["idx"])
+                seen[f.sha256] = False
+        if seen[f.sha256]:
+            refused.add(i)
     return refused
 
 
 def precheck(ctx: ToolContext, item: dict[str, Any]) -> ToolError | None:
     """The connector rules (`connector_rules`) over the item, before anything is queued: the
-    refusal Claude would otherwise learn of only when the machine refuses it. `refusal` over
-    every entry's path, folders included, as the agent sees them; then the first bytes of each
-    file. Messages hold counts, never a name. What only the machine can judge (its inbox, the
-    names there, `deny.check`'s rules) stays the agent's: this is a courtesy, not the
-    enforcement."""
-    entries = item["entries"]
-    rels = [e["path"] for e in entries]
-    files = [e for e in entries if e["type"] == "file"]
+    refusal Claude would otherwise learn of only when the machine refuses it. The agent vets the
+    names it will write, so this does too: the item's files and empty folders as the agent reads
+    them (`entries.item_entries`), named as it plans them (`names.plan_paths`: trailing dots and
+    spaces dropped, reserved characters replaced, clashes numbered). `refusal` over all of them,
+    then the first bytes of each file. Messages hold counts, never a name. What only the machine
+    can judge (its inbox, the names there, `deny.check`'s rules) stays the agent's: this is a
+    courtesy, not the enforcement."""
+    try:
+        files, dirs = item_entries(item)
+        rels, _ = plan_paths([f.path for f in files] + dirs, dir_count=len(dirs))
+    except (BadEntries, PathError):  # the server stored it, so this cannot happen; the agent
+        return None                  # refuses such an item itself (`bad_item`, `bad_path`)
     refused = connector_rules.refusal(rels)
     if refused == ("denied", "git_layout"):
         return ToolError("refused", "A folder inside this item is laid out as a git repository."
                          + _OWNER_CAN)
     if refused is not None and refused[0] == "denied":
         n = sum(connector_rules.refusal([rel]) == ("denied", "tool_name") for rel in rels)
-        return ToolError("refused", f"{n} of its {len(rels)} paths hold a name that a tool loads"
-                         " or runs on its own, such as a git or Claude Code folder." + _OWNER_CAN)
-    by_name = {e["idx"] for e in files
-               if connector_rules.windows_extension(e["path"].rsplit("/", 1)[-1])
-               in connector_rules.BLOCKED_SUFFIXES}
-    blocked = by_name | _heads_refused(ctx, files)
+        return ToolError("refused", f"{n} of its {len(rels)} entries hold a name that a tool"
+                         " loads or runs on its own, such as a git or Claude Code folder."
+                         + _OWNER_CAN)
+    # Files come first in `rels`, so a file's position is the same in both.
+    blocked = {i for i, rel in enumerate(rels)
+               if (r := connector_rules.refusal([rel])) is not None and r[0] == "blocked_type"}
+    blocked |= _heads_refused(ctx, files)
     if not blocked:
         return None
     what = ("is a shortcut, script or program" if len(blocked) == 1
             else "are shortcuts, scripts or programs")
     return ToolError("blocked_type",
-                     f"{len(blocked)} of its {len(files)} files {what}, by name or by content."
+                     f"{len(blocked)} of its {len(rels)} entries {what}, by name or by content."
                      + _OWNER_CAN)
 
 

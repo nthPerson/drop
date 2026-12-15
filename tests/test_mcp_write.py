@@ -250,9 +250,111 @@ def test_deliver_refuses_a_tool_folder_among_empty_folders(mcp, dclient, machine
 
 def test_deliver_message_counts(mcp, dclient, machine, upload_bytes):
     item = post_files(dclient, upload_bytes, {
-        "d/a.sh": b"x", "d/b.ps1": b"x", "d/c.txt": b"MZ", "d/ok.txt": b"fine"})
+        "d/a.sh": b"x", "d/b.ps1": b"x", "d/c.txt": b"MZ", "d/ok.txt": b"fine"},
+        empty_dirs=["d/e.lnk", "d/f"])
     message = mcp.tool_error("drop_deliver", id=item["id"], machine="lark-dev")["message"]
-    assert "3 of its 4 files" in message
+    assert "4 of its 6 entries" in message
+    item = post_files(dclient, upload_bytes, {"d/.git/config": b"x", "d/ok.txt": b"fine"},
+                      empty_dirs=["d/.vscode."])
+    message = mcp.tool_error("drop_deliver", id=item["id"], machine="lark-dev")["message"]
+    assert "2 of its 3 entries" in message
+
+
+# Fix round 1: the agent vets the names `plan_paths` gives (trailing dots and spaces dropped,
+# Windows-reserved characters replaced), empty folders included; the precheck must see those.
+@pytest.mark.parametrize(("files", "empty_dirs", "code"), [
+    ({"p/.git./config": b"[core]", "p/a.txt": b"a"}, [], "refused"),
+    ({"p/.git /config": b"[core]", "p/a.txt": b"a"}, [], "refused"),
+    ({"p/CLAUDE.md.": b"# notes", "p/a.txt": b"a"}, [], "refused"),
+    ({"p/.claude./settings.json": b"{}", "p/a.txt": b"a"}, [], "refused"),
+    ({"p/a.txt": b"a"}, ["p/.vscode."], "refused"),
+    ({"p/HEAD": b"ref", "p/objects./pack-0001": b"o", "p/refs/main": b"r"}, [], "refused"),
+    ({"p/a.txt": b"a"}, ["p/x.lnk"], "blocked_type"),
+    ({"p/a.txt": b"a"}, ["p/tools.sh"], "blocked_type"),
+])
+def test_deliver_refuses_names_as_the_agent_plans_them(mcp, dclient, machine, upload_bytes,
+                                                       conn, files, empty_dirs, code):
+    item = post_files(dclient, upload_bytes, files, empty_dirs=empty_dirs)
+    before = snapshot(conn)
+    assert mcp.tool_error("drop_deliver", id=item["id"], machine="lark-dev")["code"] == code
+    assert snapshot(conn) == before
+
+
+# Hostile item shapes (the agent's hostile suite and the review's probe, where they apply to a
+# connector delivery): files with their first bytes, then empty folders.
+HOSTILE_SHAPES = [
+    ({"run.sh": b"echo"}, []),
+    ({"CLAUDE.md": b"#"}, []),
+    ({".claude/settings.json": b"{}"}, []),
+    ({"proj/CLAUDE.md": b"#", "proj/.vscode/tasks.json": b"{}", "proj/a.txt": b"a"}, []),
+    ({"proj/CON.txt": b"a", "proj/Readme.md": b"a", "proj/README.md": b"a"}, []),
+    ({"proj/.git/config": b"x", "proj/a.txt": b"a"}, []),
+    ({"proj/sub/.git/hooks/pre-commit": b"#!/bin/sh", "proj/a.txt": b"a"}, []),
+    ({"proj/.GIT/config": b"x", "proj/a.txt": b"a"}, []),
+    ({"proj/.Git": b"gitdir: x", "proj/a.txt": b"a"}, []),
+    ({"proj/.git./config": b"x", "proj/a.txt": b"a"}, []),
+    ({"proj/repo/HEAD": b"r", "proj/repo/objects/x": b"o", "proj/repo/refs/y": b"r"}, []),
+    ({"proj/.github/ci.yml": b"a", "proj/.gitignore": b"a", "proj/git/x": b"a"}, []),
+    ({"proj/.hg/hgrc": b"x", "proj/a.txt": b"a"}, []),
+    ({"proj/.HG/hgrc": b"x", "proj/a.txt": b"a"}, []),
+    ({"proj/.Hg": b"x", "proj/a.txt": b"a"}, []),
+    ({"proj/.hg./hgrc": b"x", "proj/a.txt": b"a"}, []),
+    ({"proj/.hgignore": b"a", "proj/.hgtags": b"a", "proj/hg/x": b"a"}, []),
+    ({"p/.git /config": b"x", "p/a.txt": b"a"}, []),
+    ({"p/CLAUDE.md.": b"#", "p/a.txt": b"a"}, []),
+    ({"p/CLAUDE.md :": b"#", "p/a.txt": b"a"}, []),
+    ({"p/.claude./x": b"a", "p/a.txt": b"a"}, []),
+    ({"p/a.txt": b"a"}, ["p/.vscode."]),
+    ({"p/a.txt": b"a"}, ["p/.vscode"]),
+    ({"p/HEAD": b"r", "p/objects./x": b"o", "p/refs/y": b"r"}, []),
+    ({"p/HEAD": b"r", "p/commondir ": b"o"}, []),
+    ({"p/a.txt": b"a"}, ["p/x.lnk"]),
+    ({"p/a.txt": b"a"}, ["p/tools.sh"]),
+    ({"p/a.txt": b"a"}, ["p/tools.sh.", "p/ok"]),
+    ({"p/run.SH.": b"a", "p/a.txt": b"a"}, []),
+    ({"p/run.sh ": b"a", "p/a.txt": b"a"}, []),
+    ({"p/x.exe:": b"a", "p/a.txt": b"a"}, []),
+    ({"p/x.e*e": b"a", "p/a.txt": b"a"}, []),
+    ({"p/report.pdf": b"MZ\x90\x00", "p/a.txt": b"a"}, []),
+    ({"p/a.txt": b"\x7fELF\x02", "p/b.txt": b"b"}, []),
+    ({"p/a.txt": b"a", "p/b.txt": b"b"}, ["p/empty"]),
+    ({"notes.txt": b"hello"}, []),
+]
+
+
+@pytest.mark.parametrize(("files", "empty_dirs"), HOSTILE_SHAPES)
+def test_precheck_agrees_with_the_agent_on_hostile_shapes(tmp_path, blobs, files, empty_dirs):
+    """The precheck's answer is the one the agent's connector vets give on the names it plans,
+    so the two cannot drift apart silently."""
+    from types import SimpleNamespace
+
+    from drop.agent.policy import connector_vet, connector_vet_head
+    from drop.common.names import plan_paths
+    from drop.common.paths import validate_manifest
+    from drop.common.safewrite import HEAD_BYTES, WriteRefused
+    from drop.server import mcp_write
+
+    paths = validate_manifest([*files, *empty_dirs])  # as the server stores them
+    entries = []
+    for idx, (path, data) in enumerate(zip(paths, files.values(), strict=False)):
+        sha = hashlib.sha256(data).hexdigest()
+        blobs.path(sha).parent.mkdir(parents=True, exist_ok=True)
+        blobs.path(sha).write_bytes(data)
+        entries.append({"idx": idx, "path": path, "type": "file", "sha256": sha,
+                        "size": len(data)})
+    entries += [{"idx": len(files) + i, "path": p, "type": "dir", "sha256": None, "size": 0}
+                for i, p in enumerate(paths[len(files):])]
+    answer = mcp_write.precheck(SimpleNamespace(blobs=blobs), {"entries": entries})
+
+    planned, _ = plan_paths(paths, dir_count=len(empty_dirs))
+    try:
+        connector_vet(tmp_path, planned)
+        for rel, data in zip(planned, files.values(), strict=False):
+            connector_vet_head(rel, data[:HEAD_BYTES])
+        agent = None
+    except WriteRefused as e:
+        agent = {"denied": "refused", "blocked_type": "blocked_type"}[e.code]
+    assert (answer.code if answer is not None else None) == agent
 
 
 def test_deliver_twice_returns_the_same_delivery(mcp, dclient, machine, upload_bytes, conn,

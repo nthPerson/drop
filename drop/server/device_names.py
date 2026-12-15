@@ -37,6 +37,13 @@ def live_machine(conn: sqlite3.Connection, name: str) -> str | None:
     return None if row is None else row["id"]
 
 
+def live_machine_names(conn: sqlite3.Connection) -> list[str]:
+    """The names of the live machines, sorted: what a refused destination offers instead."""
+    return [r[0] for r in conn.execute(
+        "SELECT name FROM devices WHERE kind = 'machine' AND revoked_at IS NULL ORDER BY name"
+    )]
+
+
 def alias_holder(conn: sqlite3.Connection, name: str, *, except_id: str | None) -> str | None:
     """The name of a live device other than `except_id` that has `name` as one of its aliases,
     ignoring ASCII case; None when there is none."""

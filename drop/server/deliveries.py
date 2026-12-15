@@ -23,7 +23,7 @@ from drop.common.destinations import DEFAULT_ROOTS, is_root_alias, normalize_sub
 from drop.common.ids import is_id, new_id
 from drop.common.results import stored_result
 from drop.common.timeutil import to_iso
-from drop.server import db
+from drop.server import db, device_names
 from drop.server.errors import ApiError, not_found
 from drop.server.events import EventLog
 
@@ -109,11 +109,8 @@ def validate_tx(conn: sqlite3.Connection, dest: Destination, requested_via: str)
         (dest.target_id,),
     ).fetchone()
     if target is None:
-        machines = [r[0] for r in conn.execute(
-            "SELECT name FROM devices WHERE kind = 'machine' AND revoked_at IS NULL ORDER BY name"
-        )]
         raise ApiError(422, "bad_target", "Deliveries go to an enrolled machine.",
-                       machines=machines)
+                       machines=device_names.live_machine_names(conn))
     if dest.mode not in MODES:
         raise _bad_destination()
     if dest.mode == "notify":
