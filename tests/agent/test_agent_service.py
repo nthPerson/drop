@@ -1105,3 +1105,18 @@ def test_doctor_shows_at_most_ten_short_problems(agent_cli, enrolled_cli, policy
     assert len(reported) < 10 * 310 + 50
     human = agent_cli("doctor").out
     assert "and 490 more." in human
+
+
+def test_the_help_of_service_stop_says_what_happens_on_each_platform():
+    import argparse
+
+    from drop.cli.main import build_parser
+
+    def subparsers(parser):
+        return next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+
+    service_actions = subparsers(subparsers(subparsers(build_parser()).choices["agent"])
+                                 .choices["service"])
+    (stop,) = [a.help for a in service_actions._choices_actions if a.dest == "stop"]
+    assert "on Linux it finishes the delivery in hand" in stop
+    assert "on Windows that delivery ends as interrupted and can be retried" in stop

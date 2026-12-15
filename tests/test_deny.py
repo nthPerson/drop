@@ -596,3 +596,67 @@ def test_every_windows_entry_is_refused_below_a_mount_by_every_route(tmp_path):
         }
         for route, e in routes.items():
             assert e.detail == "protected", (entry, route, e.detail)
+
+
+# --- final fix wave, A2: the Windows profile's `AppData` counts as a dot folder of home --------
+
+
+APPDATA_RUNS = ["AppData/Roaming/Microsoft/Excel/XLSTART", "AppData/Roaming/Microsoft/Word/STARTUP",
+                "AppData/Local/Microsoft/WindowsApps"]
+
+
+@pytest.mark.parametrize("run", APPDATA_RUNS)
+def test_appdata_below_a_windows_home_is_refused(tmp_path, run):
+    home = tmp_path / "home"
+    by_sub = refused(home.joinpath(*run.split("/")), ["evil.xlam"], homes=[home], root=home,
+                     platform="win32")
+    by_item = refused(home, [f"{run}/evil.xlam"], homes=[home], root=home, platform="win32")
+    assert by_sub.detail == by_item.detail == "home_dotfile"
+
+
+@pytest.mark.parametrize("run", APPDATA_RUNS)
+def test_appdata_below_a_mounted_windows_profile_is_refused(mnt, run):
+    profile = mnt / "c" / "Users" / "o"
+    by_sub = refused(profile.joinpath(*run.split("/")), ["evil.xlam"], root=profile,
+                     platform="linux")
+    by_item = refused(profile, [f"{run}/evil.xlam"], root=profile, platform="linux")
+    from_the_drive = refused(mnt / "c", [f"Users/o/{run}/evil.xlam"], root=mnt / "c",
+                             platform="linux")
+    assert by_sub.detail == by_item.detail == from_the_drive.detail == "home_dotfile"
+
+
+def test_appdata_compares_as_names_do(tmp_path):
+    home = tmp_path / "home"
+    for name in ("appdata", "APPDATA", "aPPDATA"):  # names are planned: no trailing dots
+        assert refused(home, [f"{name}/Local/x"], homes=[home], root=home,
+                       platform="win32").detail == "home_dotfile"
+
+
+def test_a_root_the_owner_put_inside_appdata_is_the_owners_choice(tmp_path):
+    home = tmp_path / "home"
+    temp = home / "AppData" / "Local" / "Temp"  # `drop get --out $env:TEMP`
+    allowed(temp, ["a.txt"], homes=[home], root=temp, platform="win32")
+    allowed(temp / "x", ["a.txt"], homes=[home], root=temp, platform="win32")
+    mounted = tmp_path / "mnt" / "c" / "Users" / "o" / "AppData" / "Local" / "Temp"
+    allowed(mounted, ["a.txt"], root=mounted, platform="linux")
+
+
+def test_the_windows_default_inbox_is_unchanged(tmp_path):
+    home = tmp_path / "home"
+    inbox = home / "Downloads" / "Drop"
+    allowed(inbox, ["a.txt", "AppData/x.txt"], homes=[home], root=inbox, platform="win32")
+
+
+def test_drops_windows_config_stays_refused_inside_an_appdata_root(tmp_path):
+    roaming = tmp_path / "mnt" / "c" / "Users" / "o" / "AppData" / "Roaming"
+    assert refused(roaming / "Drop", ["agent.toml"], root=roaming,
+                   platform="linux").detail == "protected"
+    home = tmp_path / "home"
+    config = home / "AppData" / "Roaming" / "Drop"
+    assert refused(config, ["agent.toml"], [config], homes=[home], root=home / "AppData",
+                   platform="win32").detail == "protected"
+
+
+def test_appdata_in_a_linux_home_is_an_ordinary_name(tmp_path):
+    home = tmp_path / "home"
+    allowed(home, ["AppData/Local/x.txt"], homes=[home], root=home, platform="linux")

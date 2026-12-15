@@ -354,21 +354,41 @@ def check_target(policy: Policy) -> Vet:
 # --- deliveries the Claude connector asked for ---------------------------------------------------
 
 
+def git_vet(target: Path, rels: list[str]) -> None:
+    """A `vet` for every agent delivery, whoever asked: no `.git` at any depth, and no folder
+    inside the item laid out as a git repository. git runs what a repository's `config` names
+    (`core.fsmonitor`) as soon as a prompt or an editor looks at the folder, and a pushed
+    delivery arrives with nobody at the destination to look first. (`drop get` keeps only the
+    top-level rule: the owner is there and chooses.)"""
+    if any(deny.is_git_name(s) for rel in rels for s in rel.split("/")):
+        raise WriteRefused("denied", "tool_name")
+    if _holds_git_layout(rels):
+        raise WriteRefused("denied", "git_layout")
+
+
+def _holds_git_layout(rels: list[str]) -> bool:
+    """Whether a folder inside the item (not its top level: the target's own is `deny.check`'s,
+    with the names already there) holds `HEAD` with `objects` and `refs`, or with `commondir`."""
+    children: dict[tuple[str, ...], dict[str, None]] = {}
+    for rel in rels:
+        segments = rel.split("/")
+        for depth in range(1, len(segments)):  # every folder inside the item, and its children
+            children.setdefault(tuple(segments[:depth]), {})[segments[depth]] = None
+    return any(deny.completes_git_layout(list(names)) for names in children.values())
+
+
 def connector_vet(target: Path, rels: list[str]) -> None:
     """A `vet` for connector-requested deliveries: no tool name (`.git`, `.claude`, `.vscode`,
     `CLAUDE.md`, ...) at any depth, no folder inside the item laid out as a git repository, and
     no shortcut, script or executable type. (The target's own top level, with the names already
     there, is `deny.check`'s.)"""
-    children: dict[tuple[str, ...], dict[str, None]] = {}
     for rel in rels:
         segments = rel.split("/")
         if any(deny.is_tool_name(s) for s in segments):
             raise WriteRefused("denied", "tool_name")
         if windows_extension(segments[-1]) in CONNECTOR_BLOCKED_SUFFIXES:
             raise WriteRefused("blocked_type", rel)
-        for depth in range(1, len(segments)):  # every folder inside the item, and its children
-            children.setdefault(tuple(segments[:depth]), {})[segments[depth]] = None
-    if any(deny.completes_git_layout(list(names)) for names in children.values()):
+    if _holds_git_layout(rels):
         raise WriteRefused("denied", "git_layout")
 
 

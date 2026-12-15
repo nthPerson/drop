@@ -8,7 +8,7 @@ import pytest
 
 from drop.agent import deliver, runner
 from drop.agent.messages import MESSAGES
-from drop.agent.policy import connector_vet, connector_vet_head
+from drop.agent.policy import connector_vet, connector_vet_head, git_vet
 from drop.common import results
 from drop.common.safewrite import WRITE_REFUSED_CODES
 from drop.common.timeutil import now_utc
@@ -125,6 +125,19 @@ def test_connector_rules(real_agent, conn, events, dclient, policy_files, post_f
     assert got["status"] == "delivered"
     assert not _executable(inbox / "plain.txt")
     assert sorted(p.name for p in inbox.iterdir()) == ["photo.jpg", "plain.txt"]
+
+
+@pytest.mark.parametrize("files", [{"proj/.git/config": b"[core]\n", "proj/a.txt": b"a"},
+                                   {"proj/repo/HEAD": b"x", "proj/repo/objects/o": b"x",
+                                    "proj/repo/refs/r": b"x"}])
+def test_an_owners_delivery_holding_a_repository_is_refused(real_agent, send_dir, dclient,
+                                                            policy_files, files):
+    d = send_dir(files)
+    real_agent.drain()
+    got = _got(dclient, d)
+    assert got["status"] == "failed" and got["error"]["code"] == "denied"
+    assert got["error"]["message"] == MESSAGES["denied"]
+    assert list(policy_files.inbox.iterdir()) == []
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Mark of the Web")
@@ -278,13 +291,13 @@ def test_other_deliveries_keep_the_deny_list(home_policy, fake_api, monkeypatch,
     c = fake_api.claim(fake_api.pending()[0]["id"])
     deliver.perform(c, policy, fake_api, host_url=AGENT_URL, platform=platform)
     (kwargs,) = calls
-    assert kwargs["vet"] is None and kwargs["vet_head"] is None
+    assert kwargs["vet"] is git_vet and kwargs["vet_head"] is None
     assert kwargs["restore_exec"] is restore and kwargs["allow_tool_files"] is False
     assert kwargs["home"] == policy.home and kwargs["denied_paths"] == policy.deny
 
 
 @pytest.mark.parametrize("files,code", [
-    ({"repo/.git/HEAD": b"ref: x\n"}, "denied"),  # a tool name inside the item
+    ({"repo/.vscode/tasks.json": b"{}"}, "denied"),  # a tool name inside the item
     ({"tool.ps1": b"Write-Host hi"}, "blocked_type"),  # a blocked suffix
     ({"tool.bin": b"\x7fELF\x02\x01"}, "blocked_type"),  # an executable by its first bytes
 ])
@@ -321,7 +334,7 @@ def test_progress_at_most_every_interval(home_policy, fake_api, fake_agent, monk
     fake_api.chunk = 1
     fake_api.send({"a.txt": b"abcde"})
     fake_agent(home_policy, progress_every_s=30).drain()
-    assert fake_api.progress_calls == [3, 5]
+    assert fake_api.progress_calls == [3, 5, 5]  # the last confirms the claim before placing
     assert fake_api.receipts[0][0] == "complete"
 
 
@@ -339,6 +352,115 @@ def test_a_lost_claim_stops_the_write_and_reports_nothing(agent_home, home_polic
     assert agent.journal.lookup(d["id"], 1).state == "writing"
     inbox = agent_home / "Drop"
     assert list(inbox.iterdir()) == []  # neither the staging folder nor the `sub` folder
+
+
+# --- the claim confirmed once more right before placing ----------------------------------------
+
+
+def _after_the_download(monkeypatch, api, action):
+    """Runs `action()` once the item's last file has been fetched, before anything is placed: a
+    cancel, a delete or a revoke that comes while the agent is receiving a small item (shorter
+    than one renewal interval, so no renewal saw it)."""
+    fetch = api.fetch_file
+
+    def fetched_then(item_id, idx, sink):
+        fetch(item_id, idx, sink)
+        action()
+
+    monkeypatch.setattr(api, "fetch_file", fetched_then)
+
+
+def test_a_cancel_while_receiving_places_nothing(real_agent, send_dir, dclient, policy_files,
+                                                 monkeypatch):
+    d = send_dir({"proj/a.txt": b"abc"}, sub="x")
+    _after_the_download(monkeypatch, real_agent.api, lambda: dclient.post(
+        f"/api/v1/deliveries/{d['id']}/cancel", json={}).raise_for_status())
+    real_agent.drain()
+    assert list(policy_files.inbox.iterdir()) == []  # no item, no staging, no `sub` folder
+    got = _got(dclient, d)
+    assert got["status"] == "cancelled" and got["error"]["code"] == "cancelled"
+
+
+def test_deleting_the_item_while_receiving_places_nothing(real_agent, send_dir, dclient,
+                                                          policy_files, monkeypatch):
+    d = send_dir({"proj/a.txt": b"abc"})
+    _after_the_download(monkeypatch, real_agent.api, lambda: dclient.delete(
+        f"/api/v1/items/{d['item_id']}").raise_for_status())
+    real_agent.drain()
+    assert list(policy_files.inbox.iterdir()) == []
+    assert _got(dclient, d)["error"]["code"] == "item_deleted"
+
+
+def test_removing_the_machine_while_receiving_places_nothing(real_agent, send_dir, dclient,
+                                                             policy_files, lark_dev_id,
+                                                             monkeypatch):
+    from drop.cli.errors import EXIT_AUTH, CliError
+
+    d = send_dir({"proj/a.txt": b"abc"})
+    _after_the_download(monkeypatch, real_agent.api, lambda: dclient.delete(
+        f"/api/v1/devices/{lark_dev_id}").raise_for_status())
+    with pytest.raises(CliError) as raised:  # the token is refused: the run stops on it
+        real_agent.drain()
+    assert raised.value.exit_code == EXIT_AUTH
+    assert list(policy_files.inbox.iterdir()) == []
+    assert _got(dclient, d)["error"]["code"] == "revoked"
+
+
+def test_a_delivery_confirms_its_claim_once_before_placing(real_agent, send_dir, dclient,
+                                                           monkeypatch):
+    d = send_dir({"proj/a.txt": b"abc", "proj/b.txt": b"de"})
+    calls, progress = [], real_agent.api.progress
+
+    def spy(c, bytes_done):
+        calls.append(bytes_done)
+        return progress(c, bytes_done)
+
+    monkeypatch.setattr(real_agent.api, "progress", spy)
+    real_agent.drain()  # the default interval: no renewal while this small item downloads
+    assert calls == [5]
+    assert _got(dclient, d)["status"] == "delivered"
+
+
+def test_a_claim_lost_at_the_last_moment_is_reported_as_lost(agent_home, home_policy, fake_api,
+                                                             fake_agent, monkeypatch):
+    d = fake_api.send({"proj/a.txt": b"abc"})
+    agent = fake_agent(home_policy)
+    fetch = fake_api.fetch_file
+
+    def fetched_then_lost(item_id, idx, sink):
+        fetch(item_id, idx, sink)
+        fake_api.lost = True
+
+    monkeypatch.setattr(fake_api, "fetch_file", fetched_then_lost)
+    agent.drain()
+    assert fake_api.progress_calls == [3]
+    assert fake_api.receipts == [("fail", "claim_lost", MESSAGES["claim_lost"])]
+    assert agent.journal.lookup(d["id"], 1).state == "writing"
+    assert list((agent_home / "Drop").iterdir()) == []
+
+
+def test_a_report_refused_after_placing_is_logged_with_the_delivery_id(
+        agent_home, home_policy, fake_api, fake_agent, monkeypatch, caplog):
+    """The one window left: the claim is taken back between the confirmation and `complete`.
+    The files stay; the log says so, with ids and counts only."""
+    d = fake_api.send({"proj/a.txt": b"abc"})
+    agent = fake_agent(home_policy)
+    complete = fake_api.complete
+
+    def refused(c, result):
+        fake_api.lost = True
+        return complete(c, result)
+
+    monkeypatch.setattr(fake_api, "complete", refused)
+    with caplog.at_level("WARNING", logger="drop.agent.runner"):
+        agent.drain()
+    assert (agent_home / "Drop" / "proj" / "a.txt").read_bytes() == b"abc"
+    assert agent.journal.lookup(d["id"], 1).state == "written"
+    (record,) = [r for r in caplog.records if d["id"] in r.getMessage()
+                 and r.levelname == "WARNING"]
+    message = record.getMessage()
+    assert "placed=1" in message and "not reported" in message
+    assert "proj" not in message and str(agent_home) not in message
 
 
 # --- drop agent run ----------------------------------------------------------------------------

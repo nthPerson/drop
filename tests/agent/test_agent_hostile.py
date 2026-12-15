@@ -70,6 +70,19 @@ def _files_under(folder):
     ({"item_id": "not-an-id"}, "bad_item", []),
     ({"entry": {"idx": True}}, "bad_item", []),
     ({"entry": {"size": -1}}, "bad_item", []),
+    # Final fix wave (A3): a `.git` at any depth is refused for every origin, so that a delivered
+    # `.git/config` never reaches a folder git looks at; and a folder laid out as a repository.
+    ({"paths": ["proj/.git/config", "proj/a.txt"]}, "denied", []),
+    ({"via": "web", "paths": ["proj/sub/.git/hooks/pre-commit", "proj/a.txt"]}, "denied", []),
+    ({"paths": ["proj/.GIT/config", "proj/a.txt"]}, "denied", []),
+    ({"paths": ["proj/.Git", "proj/a.txt"]}, "denied", []),  # a `.git` file (a gitdir link)
+    ({"paths": ["proj/.git./config", "proj/a.txt"]}, "denied", []),  # planned as `.git`
+    ({"paths": ["proj/repo/HEAD", "proj/repo/objects/x", "proj/repo/refs/y"]}, "denied", []),
+    pytest.param({"paths": ["proj/GIT~1/config", "proj/a.txt"]}, "denied", [],
+                 marks=pytest.mark.skipif(sys.platform == "win32",
+                                          reason="refused by its 8.3 shape off Windows")),
+    ({"paths": ["proj/.github/ci.yml", "proj/.gitignore", "proj/git/x"]}, None,
+         ["proj/.github/ci.yml", "proj/.gitignore", "proj/git/x"]),
 ])
 def test_hostile_server_suite(agent_home, home_policy, fake_api, fake_agent, case, code,
                               written):

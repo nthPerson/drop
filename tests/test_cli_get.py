@@ -365,6 +365,16 @@ def test_get_writes_a_project_folder_that_holds_claude_md(enrolled_cli, mclient,
     assert (out / "myproject" / ".vscode" / "settings.json").read_bytes() == b"x"
 
 
+def test_get_still_writes_a_repository_inside_a_folder(enrolled_cli, mclient, upload_bytes,
+                                                      tmp_path):
+    # Agent deliveries refuse a `.git` at any depth; `drop get` does not: the owner is here.
+    _post_dir(mclient, upload_bytes, ["myproject/.git/config", "myproject/a.txt"])
+    out = tmp_path / "out"; out.mkdir()
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    assert r.code == 0, r
+    assert (out / "myproject" / ".git" / "config").read_bytes() == b"x"
+
+
 def test_allow_tool_files_writes_it(enrolled_cli, mclient, upload_bytes, tmp_path):
     _post_dir(mclient, upload_bytes, ["CLAUDE.md"], kind="file")
     out = tmp_path / "out"; out.mkdir()

@@ -3,12 +3,14 @@
 Protected paths (`builtin_paths`, plus whatever a caller adds) are never written into, whatever
 the target; off Windows, neither are Windows' start-up and profile-script folders wherever they
 appear (a Windows drive mounted in WSL). Nothing goes into a folder of home whose name starts with
-a dot, unless the owner chose a root inside it. Names a
+a dot (or, in a Windows profile, `AppData`: Windows' own dot folder), unless the owner chose a
+root inside it. Names a
 tool loads or runs on its own when it opens a folder (`TOOL_NAMES`) are refused in two places
 only: as an item's own top-level name landing directly in the destination, and anywhere in the
 destination folder itself (except the `.claude/worktrees/<name>` run of a Claude Code worktree,
 which the caller vouches for). The same names deeper inside a folder item are written: that is a
-project being moved, inert until someone opens it. Top-level names that would give the
+project being moved, inert until someone opens it (the agent refuses a `.git` at any depth on
+top of this list: `drop.agent.policy.git_vet`). Top-level names that would give the
 destination a git repository (`HEAD` with `objects` and `refs`, or `HEAD` with `commondir`) are
 refused as well.
 
@@ -35,6 +37,7 @@ _TOOL_KEYS = [name_keys(name) for name in TOOL_NAMES]
 _GIT_LAYOUTS = [[name_keys(name) for name in layout]
                 for layout in (("HEAD", "objects", "refs"), ("HEAD", "commondir"))]
 _CLAUDE_KEYS, _WORKTREES_KEYS = name_keys(".claude"), name_keys("worktrees")
+_GIT_KEYS = name_keys(".git")
 
 # The `detail` of a `denied` refusal.
 REASONS = frozenset({"protected", "tool_folder", "tool_name", "home_dotfile", "git_layout"})
@@ -74,6 +77,9 @@ SHORT_NAME = re.compile(r"[^~]{1,6}~[0-9]+(\.[^.]{0,3})?", re.IGNORECASE)
 # profile as the names `<letter>/Users/<name>`; wherever they appear in a path, off Windows that
 # folder is a home folder too. (A Linux folder of that shape gets the home rules as well.)
 _USERS_KEYS = name_keys("users")
+# What a dot folder is to a Linux home, `AppData` is to a Windows profile: the first name below
+# one, natively on Windows and below a mounted profile elsewhere, counts as a dot name.
+_APPDATA_KEYS = name_keys(WINDOWS_APPDATA[0])
 
 
 def builtin_paths(*, platform: str, home: PurePath, environ: Mapping[str, str],
@@ -152,6 +158,11 @@ def is_tool_name(segment: str) -> bool:
     return any(_same(segment, keys) for keys in _TOOL_KEYS)
 
 
+def is_git_name(segment: str) -> bool:
+    """Whether `segment` names `.git`, as `is_tool_name` compares names."""
+    return _same(segment, _GIT_KEYS)
+
+
 def worktree_root(base: PurePath) -> PurePath | None:
     """`base` up to the last `.claude/worktrees/<name>` run among its components, or None.
 
@@ -185,8 +196,9 @@ def check(target: PurePath, rels: list[str], denied_paths: Sequence[PurePath], *
     - `tool_folder`: a component of either target in `TOOL_NAMES`, except the
       `.claude/worktrees/<name>` runs within `worktree` (a prefix of the target);
     - `home_dotfile`: either target joined with a rel lies below one of `homes` (or, off Windows,
-      below a mounted Windows profile), the first name below that home starts with `.`,
-      and that name is not the root's own (the root is home itself, or above it);
+      below a mounted Windows profile), the first name below that home starts with `.` (or is
+      `AppData`, below a home on Windows and below a mounted profile elsewhere), and that name
+      is not the root's own (the root is home itself, or above it);
     - `tool_name`, unless `allow_tool_files`: a rel's first segment in `TOOL_NAMES`;
     - `git_layout`, unless `allow_tool_files`: the first segments, with the names `existing` in
       the target, would hold `HEAD` with `objects` and `refs`, or `HEAD` with `commondir`, and
@@ -205,7 +217,8 @@ def check(target: PurePath, rels: list[str], denied_paths: Sequence[PurePath], *
         _refuse("protected")
     if any(_in_tool_folder(t, worktree) for t in targets):
         _refuse("tool_folder")
-    home_keys = [_keys_of(_parts(h)) for h in homes]
+    # (home, whether it is a Windows profile): natively on Windows every home is one.
+    home_keys = [(_keys_of(_parts(h)), not off_windows) for h in homes]
     tops: dict[str, None] = {}
     for rel in rels:
         segments = rel.split("/")
@@ -217,7 +230,8 @@ def check(target: PurePath, rels: list[str], denied_paths: Sequence[PurePath], *
                                    for f in forms)):
             _refuse("protected")
         if any(f.dot_name_below_home(
-                segments, home_keys + (f.profiles(segments) if off_windows else []))
+                segments, home_keys + ([(p, True) for p in f.profiles(segments)]
+                                       if off_windows else []))
                for f in forms):
             _refuse("home_dotfile")
         if not allow_tool_files and is_tool_name(segments[0]):
@@ -256,17 +270,20 @@ class _Form:
         return any(_starts_with(keys[len(profile):], entry)
                    for profile in self.profiles(segments) for entry in _PROFILE_ENTRY_KEYS)
 
-    def dot_name_below_home(self, segments: list[str], homes: list[list[tuple[str, str]]]
-                            ) -> bool:
-        for home in homes:
+    def dot_name_below_home(self, segments: list[str],
+                            homes: list[tuple[list[tuple[str, str]], bool]]) -> bool:
+        """Whether the first name below one of `homes` (each with whether it is a Windows
+        profile, where `AppData` counts as a dot name) is a dot name that is not the root's."""
+        for home, profile in homes:
             first = len(home)  # the index of the first name below home
             if first < self.root_len:
                 continue  # that name is the root's own: the owner chose it
             names = self.parts + segments[: max(0, first + 1 - len(self.parts))]
             if len(names) <= first:
                 continue  # home itself, or above it
-            if _starts_with(self.keys + _keys_of(names[len(self.keys):]), home) \
-                    and names[first].startswith("."):
+            if _starts_with(self.keys + _keys_of(names[len(self.keys):]), home) and (
+                    names[first].startswith(".")
+                    or (profile and _matches(name_keys(names[first]), _APPDATA_KEYS))):
                 return True
         return False
 

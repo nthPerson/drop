@@ -108,7 +108,8 @@ def write_item(root: Path, files: list[ManifestFile], empty_dirs: list[str], fet
                sub: str = "", host_url: str | None = None, restore_exec: bool = False,
                vet: Vet | None = None, vet_head: VetHead | None = None,
                denied_paths: Sequence[PurePath] = (), allow_tool_files: bool = False,
-               home: PurePath | None = None) -> WriteResult:
+               home: PurePath | None = None,
+               before_place: Callable[[], None] | None = None) -> WriteResult:
     """Write one item below `root`/`sub`, or raise `WriteRefused`.
 
     `fetch(file, sink)` passes the file's bytes to `sink`, in order, in as many calls as it likes.
@@ -120,7 +121,9 @@ def write_item(root: Path, files: list[ManifestFile], empty_dirs: list[str], fet
     `allow_tool_files` passed on and `home` the folder in which nothing is written into a dot
     folder that `sub` or the item names (one `root` itself lies in is the owner's choice); each
     of them is matched where it really is as well as as given. The executable bit is set only
-    with `restore_exec` on a `mode_exec` file (POSIX).
+    with `restore_exec` on a `mode_exec` file (POSIX). `before_place()` runs once everything is
+    staged and verified, right before the first name is moved into place: whatever it raises
+    propagates, with nothing placed and the staging removed.
     `placed` in the result holds absolute resolved paths.
     """
     if host_url is not None and has_unsafe_chars(host_url):
@@ -167,6 +170,8 @@ def write_item(root: Path, files: list[ManifestFile], empty_dirs: list[str], fet
             os.makedirs(staging.joinpath(*rel.split("/")), exist_ok=True)
         # The download may have taken long: check the folder chain again just before placing.
         _check_sub_chain(base, segments)
+        if before_place is not None:
+            before_place()
         result = _place_all(staging, target, planned, plan_renames)
         fsync_dir(target)
         done = True

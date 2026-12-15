@@ -15,7 +15,8 @@ from typing import Any
 from drop.agent.api import AgentApi
 from drop.agent.messages import DeliveryRefused
 from drop.agent.model import Claimed, DeliveryResult
-from drop.agent.policy import INBOX, Policy, connector_vet, connector_vet_head
+from drop.agent.policy import INBOX, Policy, connector_vet, connector_vet_head, git_vet
+from drop.cli.errors import EXIT_AUTH, CliError
 from drop.common import results
 from drop.common.entries import BadEntries, item_entries
 from drop.common.ids import is_id
@@ -31,7 +32,7 @@ from drop.common.safewrite import (
 # Who asked for a delivery (C1's `requested_via`). The owner's own requests get the owner's rules;
 # the Claude connector's, and the phone shortcut's (M4, until that milestone decides otherwise),
 # the strictest: inbox only, no sub-folder, the connector's vets, no executable bit. Anything else
-# is refused, never guessed.
+# is refused, never guessed. No delivery, whoever asked, carries a git repository.
 OWNER_ORIGINS = frozenset({"web", "cli"})
 STRICT_ORIGINS = frozenset({"connector", "shortcut"})
 _clock = time.monotonic  # when the claim was last renewed (tests replace it)
@@ -65,12 +66,33 @@ def perform(c: Claimed, policy: Policy, api: AgentApi, *, host_url: str,
         rules: dict[str, Any] = {"vet": connector_vet, "vet_head": connector_vet_head,
                                  "restore_exec": False}
     else:
-        rules = {"vet": None, "vet_head": None, "restore_exec": platform != "win32"}
+        # A `.git` is refused at any depth whoever asked (`git_vet`); the connector's vet
+        # refuses that and more.
+        rules = {"vet": git_vet, "vet_head": None, "restore_exec": platform != "win32"}
+    total = sum(f.size for f in files)
     # The deny list applies whoever asked; tool files are never allowed into a root.
     written = write_item(root.path, files, empty_dirs, fetch, sub=sub, host_url=host_url,
                          home=policy.home, denied_paths=policy.deny, allow_tool_files=False,
-                         **rules)
+                         before_place=lambda: _confirm_claim(c, api, total), **rules)
     return _fitted(_result(root.path, sub, written))
+
+
+def _confirm_claim(c: Claimed, api: AgentApi, bytes_done: int) -> None:
+    """Renews the claim once more right before anything is placed: a delivery cancelled, whose
+    item was deleted or whose machine was removed while it downloaded is never placed. The
+    periodic renewals alone miss an item that downloads in less than one interval.
+
+    `claim_lost` when the server no longer holds the claim (409), no longer knows the delivery
+    (404) or refuses this machine's token (401). Any other error is raised as it came (the run
+    loop keeps the claim); either way the writer removes the staging and places nothing."""
+    try:
+        held = api.progress(c, bytes_done)
+    except CliError as error:
+        if error.exit_code != EXIT_AUTH and error.code != "not_found":
+            raise
+        held = False
+    if not held:
+        raise DeliveryRefused("claim_lost")
 
 
 def _contents(c: Claimed, api: AgentApi,

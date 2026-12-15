@@ -377,8 +377,12 @@ class Agent:
             self._fail(c, "agent_error")
             return
         if not done:
-            log.warning("delivery %s attempt %d: claim lapsed before the report", delivery_id,
-                        attempt)
+            # The claim was confirmed right before placing, so only a cancel, a delete or a
+            # removal in the moment since then ends here (or a lapse, whose re-claim the journal
+            # reports): the files stay where they were placed, and the receipt does not say so.
+            log.warning("delivery %s attempt %d: placed=%d but not reported: the server no longer "
+                        "holds the claim", delivery_id, attempt,
+                        len(result.placed) if result else 0)
             return
         self._journal(self.journal.reported, delivery_id, attempt)
         log.info("delivery %s attempt %d: delivered, placed=%d renamed=%d", delivery_id, attempt,
