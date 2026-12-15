@@ -237,9 +237,9 @@ function contrast(a: string, b: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-test("a card for this device: a --primary edge, and while unread a 3 px --selected ring", () => {
+test("a card for this device: a --primary edge, and while unread a 3 px --primary ring", () => {
   expect(ruleFor(css, ".card-for-me")).toContain("border-color: var(--primary)");
-  expect(ruleFor(css, ".card-unread")).toContain("box-shadow: 0 0 0 3px var(--selected)");
+  expect(ruleFor(css, ".card-unread")).toContain("box-shadow: 0 0 0 3px var(--primary)");
 });
 
 test('the "for this device" label: --selected fill, --text words; the unread dot a --primary disc', () => {
@@ -267,11 +267,25 @@ test.each([
   expect(contrast(p.muted, p.selected)).toBeGreaterThanOrEqual(4.5);
 });
 
-test("the unread ring is no more than a halo: --selected cannot reach 3:1, so the dot carries the state", () => {
-  // UI §5.2 draws the ring in --selected, 1.0 to 1.4:1 against the canvas in both themes. It is
-  // never the only mark: the dot (3:1 and up, above) and its "Unread" name say the same thing.
-  for (const p of [LIGHT, DARK]) expect(contrast(p.selected, p.canvas)).toBeLessThan(3);
-  expect(ruleFor(css, ".unread-dot")).not.toContain("var(--selected)");
+test.each([
+  ["light", LIGHT],
+  ["dark", DARK],
+])("the unread ring (--primary, owner decision 2026-12-15) reaches 3:1 in the %s theme", (_theme, p) => {
+  // It sits on the canvas outside the card and meets the card's own colour at its edge.
+  for (const next of [p.canvas, p.received, p.sent]) expect(contrast(p.primary, next)).toBeGreaterThanOrEqual(3);
+});
+
+test("a focused control in an unread card keeps a focus ring of its own, apart from the card's ring", () => {
+  // The focus ring is drawn outside the control (offset), inside the card's padding; the card itself
+  // takes no focus style, so the two --primary rings never touch or merge.
+  const focus = ruleFor(css, ":focus-visible");
+  expect(focus).toContain("outline: 2px solid var(--primary)");
+  expect(focus).toContain("outline-offset: 2px");
+  expect(css).not.toMatch(/\.card(-unread|-for-me)?[^{,]*:focus/);
+  // Room for the offset and the outline (4 px) inside every edge: the closest control, the pin
+  // (margin-right: -8px), ends 6 px inside the card's right edge.
+  expect(ruleFor(css, ".card")).toMatch(/padding: 10px 14px 8px/);
+  expect(ruleFor(css, ".card-head .pin")).toContain("margin-right: -8px");
 });
 
 test("nothing about unread moves: no transition or animation on the ring, the dot or the label", () => {

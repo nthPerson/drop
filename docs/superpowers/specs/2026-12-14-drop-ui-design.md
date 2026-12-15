@@ -92,12 +92,12 @@ the palette in the first stylesheet so the first paint is right.
 |---|---|---|---|
 | `--canvas` | `#F3F6FA` | `#18212B` | behind the feed; icon tiles; the meter's track |
 | `--surface` | `#FFFFFF` | `#202C38` | sidebar, bars, composer, sheets, menus, dialogs, preview |
-| `--primary` | `#426990` | `#B8D8F5` | Send and other main actions; labels and icons of secondary actions; file icons; focus ring; unread dot; filled pin; selected chip |
+| `--primary` | `#426990` | `#B8D8F5` | Send and other main actions; labels and icons of secondary actions; file icons; focus ring; unread dot and unread ring (amended 2026-12-15: the unread ring is --primary (owner decision; --selected was not visible against the card)); filled pin; selected chip |
 | `--primary-hover` | `#345574` | `#D0E6FA` | a main action under the pointer |
 | `--on-primary` | `#FFFFFF` | `#18212B` | label or icon on `--primary` |
 | `--sent` | `#DCEBFA` | `#283F58` | cards sent from this device |
 | `--received` | `#FFFFFF` | `#303D4A` | every other card |
-| `--selected` | `#E5EFF9` | `#263B50` | the active sidebar row; hover on secondary actions; the "for this device" label and unread ring; a drop target |
+| `--selected` | `#E5EFF9` | `#263B50` | the active sidebar row; hover on secondary actions; the "for this device" label; a drop target |
 | `--border` | `#D6DFE9` | `#394957` | dividers and card edges (decoration only); the fill of a disabled control |
 | `--text` | `#202B38` | `#EAF1F8` | body text, names, every status word |
 | `--muted` | `#505968` | `#B3C2D1` | time, size, placeholder, the outline of a field |
@@ -182,8 +182,9 @@ have a 1 px `--border` edge.
 mockups draw this as an amber pill; the theme has no amber surface.)
 
 **For this device.** The card's edge becomes `--primary` and the label appears
-(`--selected` fill, `--text` words). While unread it also has a 3 px `--selected` ring
-and a `--primary` dot. An item counts as seen once its card has been on screen for two
+(`--selected` fill, `--text` words). While unread it also has a 3 px `--primary` ring
+and a `--primary` dot (amended 2026-12-15: the unread ring is --primary (owner decision;
+--selected was not visible against the card)). An item counts as seen once its card has been on screen for two
 seconds in a focused window, or as soon as any of its buttons is used (decision 11).
 Seen is kept per device on the server, so the badge agrees across reloads.
 

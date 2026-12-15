@@ -874,15 +874,16 @@ a.text-btn:hover,
   background: var(--sent);
 }
 
-/* For this device (UI §5.2): a --primary edge; while unread, a 3 px --selected ring outside it
-   too. The ring is a halo only (--selected is near the canvas): the dot carries the unread state,
-   and nothing here moves. */
+/* For this device (UI §5.2): a --primary edge; while unread, a 3 px --primary ring outside it too
+   (owner decision 2026-12-15: --selected could not be seen), so an unread card has a 4 px
+   --primary frame that thins to the 1 px edge once seen. Focus rings stay on the controls, inside
+   the card's padding. Nothing here moves. */
 .card-for-me {
   border-color: var(--primary);
 }
 
 .card-unread {
-  box-shadow: 0 0 0 3px var(--selected);
+  box-shadow: 0 0 0 3px var(--primary);
 }
 
 /* "for this device": --selected fill, --text words. After the time on desktop; on the phone on a
