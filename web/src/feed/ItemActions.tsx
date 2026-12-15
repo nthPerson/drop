@@ -1,12 +1,13 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from "react";
 import { ACTION_TIMEOUT_MS, api } from "../api/client";
-import { deleteErrorText } from "../api/deliveries";
-import type { Delivery, DeviceInfo, Item } from "../api/types";
+import { deleteErrorText, saveFailedText } from "../api/deliveries";
+import type { Delivery, DeviceInfo, Entry, Item } from "../api/types";
+import { canShareFiles, fetchAsFile } from "../lib/shareFile";
 import { deliverBody, deliverErrorText, type Target } from "../picker/target";
 import { ignoreRepeatedPress, ToPicker } from "../picker/ToPicker";
 import { CheckIcon, MoreIcon, TrashIcon } from "../ui/icons";
 import { showToast } from "../ui/Toast";
-import { downloadUrl, safeHttpUrl, singleFile, zipUrl } from "./itemInfo";
+import { baseName, downloadUrl, safeHttpUrl, singleFile, zipUrl } from "./itemInfo";
 
 /** How long "Copied" shows after a copy. */
 export const COPIED_MS = 1500;
@@ -205,11 +206,15 @@ export function ActionRow({
       ));
     }
   } else if (entry) {
-    actions.push((c) => (
-      <a key="download" className={c} href={downloadUrl(item, entry.idx)} download>
-        {wide ? "Download" : "Save"}
-      </a>
-    ));
+    if (!wide && canShareFiles()) {
+      actions.push((c) => <ShareSave key="download" item={item} entry={entry} className={c} onError={onError} />);
+    } else {
+      actions.push((c) => (
+        <a key="download" className={c} href={downloadUrl(item, entry.idx)} download>
+          {wide ? "Download" : "Save"}
+        </a>
+      ));
+    }
   } else {
     if (!preview && files) {
       actions.push((c) => (
@@ -258,6 +263,70 @@ export function ActionRow({
       )}
       {trailing}
     </div>
+  );
+}
+
+const isDomError = (e: unknown, name: string) => e instanceof DOMException && e.name === name;
+
+/**
+ * Save on the phone where the browser can share files: the file goes to the system share sheet
+ * (Save to Files, Photos, another app). The first press fetches it and shares at once; when the
+ * fetch took the tap's permission (`NotAllowedError`) the button becomes "Share <name>", holding the
+ * file, and the next press shares it. Closing the sheet (`AbortError`) says nothing.
+ */
+function ShareSave({
+  item,
+  entry,
+  className,
+  onError,
+}: {
+  item: Item;
+  entry: Entry;
+  className: string;
+  onError: (message: string | null) => void;
+}) {
+  const [held, setHeld] = useState<File | null>(null);
+  const inFlight = useRef(false);
+  const name = baseName(entry.path);
+
+  // `navigator.share` is called before this function's first await: inside the press, when held.
+  const share = async (file: File) => {
+    try {
+      await navigator.share({ files: [file] });
+      setHeld(null);
+    } catch (e) {
+      if (isDomError(e, "NotAllowedError")) setHeld(file);
+      else if (isDomError(e, "AbortError")) setHeld(null);
+      else onError(saveFailedText(name));
+    }
+  };
+
+  const press = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    onError(null);
+    try {
+      if (held) {
+        await share(held);
+        return;
+      }
+      let file: File;
+      try {
+        file = await fetchAsFile(item, entry);
+      } catch {
+        onError(saveFailedText(name));
+        return;
+      }
+      await share(file);
+    } finally {
+      inFlight.current = false;
+    }
+  };
+
+  return (
+    <button type="button" className={className} onKeyDown={ignoreRepeatedPress} onClick={() => void press()}>
+      {held ? `Share ${name}` : "Save"}
+    </button>
   );
 }
 

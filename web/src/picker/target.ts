@@ -2,11 +2,15 @@ import { deliveryErrorText } from "../api/deliveries";
 import type { DeviceInfo } from "../api/types";
 import { isUlid } from "../lib/ids";
 
-/** Where something is sent (UI §5.3): the feed, a machine's notification, or one of its folders. */
+/**
+ * Where something is sent (UI §5.3): the feed, a machine's notification, one of its folders, or a
+ * phone or tablet (a notification, its only choice).
+ */
 export type Target =
   | { kind: "feed" }
   | { kind: "machine"; id: string; name: string; mode: "notify" }
-  | { kind: "machine"; id: string; name: string; mode: "folder"; root: string };
+  | { kind: "machine"; id: string; name: string; mode: "folder"; root: string }
+  | { kind: "phone"; id: string; name: string };
 
 /** The C2 destination body. */
 export interface Destination {
@@ -24,16 +28,16 @@ const DEFAULT_ROOTS = ["inbox", "downloads"];
 
 const FEED: Target = { kind: "feed" };
 
-/** "To: Feed", "To: thinkpad › inbox", "To: mf-pc" (a notification). */
+/** "To: Feed", "To: thinkpad › inbox", "To: mf-pc" or "To: iPhone" (a notification). */
 export function targetLabel(t: Target): string {
   if (t.kind === "feed") return "To: Feed";
-  return t.mode === "folder" ? `To: ${t.name} › ${t.root}` : `To: ${t.name}`;
+  return t.kind === "machine" && t.mode === "folder" ? `To: ${t.name} › ${t.root}` : `To: ${t.name}`;
 }
 
 /** What the choice means, in one line (the composer shows it on desktop). */
 export function targetLine(t: Target): string {
   if (t.kind === "feed") return "Every device sees it. Nothing is written to disk.";
-  return t.mode === "folder"
+  return t.kind === "machine" && t.mode === "folder"
     ? "Written into that folder. Never overwrites a file."
     : "Shows on that device with a notification. Nothing is written to disk.";
 }
@@ -41,7 +45,7 @@ export function targetLine(t: Target): string {
 /** The destination for `POST /items/{id}/deliveries` or `deliver` on `POST /items`; `null` for the feed. */
 export function deliverBody(t: Target): Destination | null {
   if (t.kind === "feed") return null;
-  return t.mode === "folder"
+  return t.kind === "machine" && t.mode === "folder"
     ? { to: t.id, mode: "folder", root: t.root, sub: "" }
     : { to: t.id, mode: "notify", root: null, sub: "" };
 }
@@ -61,11 +65,15 @@ export function saveTarget(t: Target): void {
 
 /**
  * `t` checked against a new device list: the feed stays the feed; a machine is kept while it is
- * listed, is a machine and (for a folder) still has that folder, under the name the list gives now.
- * `null` when it is gone.
+ * listed, is a machine and (for a folder) still has that folder, under the name the list gives now;
+ * a phone while it is listed as a phone. `null` when it is gone.
  */
 export function revalidate(t: Target, devices: readonly DeviceInfo[]): Target | null {
   if (t.kind === "feed") return t;
+  if (t.kind === "phone") {
+    const phone = devices.find((d) => d.id === t.id && d.kind === "phone");
+    return phone ? { ...t, name: phone.name } : null;
+  }
   const machine = devices.find((d) => d.id === t.id && d.kind === "machine");
   if (!machine) return null;
   if (t.mode === "notify") return { ...t, name: machine.name };
@@ -82,9 +90,10 @@ function readStored(): Target | null {
   }
   if (typeof stored !== "object" || stored === null) return null;
   const { kind, id, name, mode, root } = stored as Record<string, unknown>;
-  // Storage is not the server: a kept id is used only when it is a ULID (and, below, a live machine's).
-  if (kind !== "machine" || !isUlid(id)) return null;
+  // Storage is not the server: a kept id is used only when it is a ULID (and, below, a live device's).
+  if ((kind !== "machine" && kind !== "phone") || !isUlid(id)) return null;
   const shown = typeof name === "string" ? name : "";
+  if (kind === "phone") return { kind, id, name: shown };
   if (mode === "notify") return { kind: "machine", id, name: shown, mode };
   if (mode === "folder" && typeof root === "string") return { kind: "machine", id, name: shown, mode, root };
   return null;
@@ -121,12 +130,13 @@ export const DROP_UNREADABLE = "Couldn't read what was dropped.";
 
 /** The composer's choice went away (its machine or folder is gone): said once, politely. */
 export function targetGoneText(t: Target): string {
-  const what = t.kind === "feed" ? "The feed" : t.mode === "folder" ? `${t.name} › ${t.root}` : t.name;
+  const what = t.kind === "feed" ? "The feed" : t.kind === "machine" && t.mode === "folder" ? `${t.name} › ${t.root}` : t.name;
   return `${what} is no longer available. Sending to the feed.`;
 }
 
 /** Why sending to `t` failed, as a sentence (`deliveryErrorText` for a send). */
 export function deliverErrorText(e: unknown, t: Target): string {
   if (t.kind === "feed") return deliveryErrorText(e, "send");
+  if (t.kind === "phone") return deliveryErrorText(e, "send", { machine: t.name, root: null, phone: true });
   return deliveryErrorText(e, "send", { machine: t.name, root: t.mode === "folder" ? t.root : null });
 }

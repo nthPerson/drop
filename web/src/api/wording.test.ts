@@ -38,6 +38,8 @@ const WORDING = [
   // Settings → Claude connector: why a request about its token failed, and its status not loading.
   /Couldn't (create|replace|turn off)/i, /Couldn't load the Claude connector/i, /may have made/i,
   /may have stopped/i, /may have turned/i, /answered without/i,
+  // M4: a phone's receipt, its picker line, the notifications switch and Save on the phone.
+  /as a notification/i, /Notifications are/i, /Test notification:/i, /Couldn't (save|check|turn on)/i,
 ];
 
 /** The source without its comments: a comment may name a sentence it does not write. */

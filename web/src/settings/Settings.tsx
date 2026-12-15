@@ -9,6 +9,7 @@ import { adoptMachine, leaveMachine } from "../machines/browserOn";
 import { StorageMeter } from "../ui/StorageMeter";
 import { AddMachine } from "./AddMachine";
 import { Connector } from "./Connector";
+import { Notifications } from "./Notifications";
 
 interface Props {
   me: RegisteredMe;
@@ -47,6 +48,7 @@ export function Settings({ me, devices, devicesError, onRetryDevices, onRenamed,
               onDeviceChanged={onDeviceChanged}
             />
           )}
+          <Notifications />
           {!isStandalone() && <Install />}
         </section>
         <AddMachine />

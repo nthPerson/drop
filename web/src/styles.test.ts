@@ -306,3 +306,17 @@ test("the Feed row's unread count is the same muted figures as the Pinned count"
   expect(count).toContain("color: var(--muted)");
   expect(count).toContain("margin-left: auto");
 });
+
+// ---- M4: the phone -----------------------------------------------------------------------------
+
+test("no_hover_rule_changes_display_visibility_or_opacity", () => {
+  // UI §9, M4: nothing needs a hover. A touch screen has none, so a hover may tint a control but
+  // never show, hide or fade one in.
+  const hovers = [...css.matchAll(/([^{}]*:hover[^{}]*){([^}]*)}/g)];
+  expect(hovers.length).toBeGreaterThan(5); // the scan found the hover rules
+  for (const [, selector, body] of hovers) {
+    expect({ selector: selector.trim(), body }).not.toEqual(
+      expect.objectContaining({ body: expect.stringMatching(/(^|[;\s])(display|visibility|opacity)\s*:/) }),
+    );
+  }
+});

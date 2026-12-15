@@ -41,6 +41,21 @@ export interface DeviceInfo extends Device {
   online: boolean | null;
   /** `null` until a machine's agent has reported its state, and for every other kind. */
   agent: AgentInfo | null;
+  /** The device has a push subscription (Web Push), so a notify delivery can raise a notification. */
+  push: boolean;
+}
+
+/** `GET /api/v1/push`: the server's public VAPID key, and whether this device is subscribed. */
+export interface PushInfo {
+  public_key: string;
+  subscribed: boolean;
+}
+
+/** `POST /api/v1/push/test`: what became of the test notification, per subscription. */
+export interface PushTestResult {
+  sent: number;
+  failed: number;
+  removed: number;
 }
 
 /** `GET /api/v1/me` */

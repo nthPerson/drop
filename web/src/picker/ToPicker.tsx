@@ -1,9 +1,9 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { DEVICES_LOAD_FAILED } from "../api/deliveries";
+import { DEVICES_LOAD_FAILED, PHONE_PUSH_OFF } from "../api/deliveries";
 import type { DeviceInfo } from "../api/types";
 import { byName } from "../lib/names";
-import { CloseIcon, ComputerIcon, FeedIcon } from "../ui/icons";
+import { CloseIcon, ComputerIcon, FeedIcon, PhoneIcon } from "../ui/icons";
 import { inertOutside } from "../ui/inertOutside";
 import { NO_MACHINES_TO_PICK, rootsOf, type Target } from "./target";
 
@@ -12,7 +12,7 @@ interface Props {
   title: string;
   /** The Feed row; an item already in the feed is sent to machines only. */
   includeFeed: boolean;
-  /** The live devices, `null` until the first answer. Only machines are listed (phones from M4). */
+  /** The live devices, `null` until the first answer. Machines and phones are listed, nothing else. */
   devices: DeviceInfo[] | null;
   /** The last request for the devices failed. */
   error?: boolean;
@@ -44,6 +44,7 @@ export function ignoreRepeatedPress(e: { key: string; repeat: boolean; preventDe
 function same(a: Target | null, b: Target): boolean {
   if (a === null || a.kind !== b.kind) return false;
   if (a.kind === "feed" || b.kind === "feed") return true;
+  if (a.kind === "phone" || b.kind === "phone") return a.id === b.id;
   if (a.id !== b.id || a.mode !== b.mode) return false;
   return a.mode === "notify" || (b.mode === "folder" && a.root === b.root);
 }
@@ -58,7 +59,8 @@ function clipTop(el: HTMLElement): number {
 
 /**
  * The "To:" picker (UI §5.3): the Feed, then each machine with its presence and one button per
- * choice, "notify" and then each folder it accepts. Desktop: a popover above the element it is
+ * choice, "notify" and then each folder it accepts, then "Phones and tablets", each with "notify"
+ * only and no presence (a phone without push says so, and can still be chosen). Desktop: a popover above the element it is
  * rendered in (below when there is no room above, unless `above`); a press outside that element
  * closes it, and a press inside it is its opener's to handle, and so does focus leaving for
  * outside it, so at most one popover is open. Phone: a bottom sheet over a dimmed screen with a close button; everything
@@ -121,6 +123,7 @@ export function ToPicker({ title, includeFeed, devices, error, onRetry, value, w
   }, [wide, below, above]);
 
   const machines = (devices ?? []).filter((d) => d.kind === "machine").sort(byName);
+  const phones = (devices ?? []).filter((d) => d.kind === "phone").sort(byName);
   const list = (
     <div className="picker-list">
       {includeFeed && (
@@ -140,6 +143,14 @@ export function ToPicker({ title, includeFeed, devices, error, onRetry, value, w
         <p className="muted picker-note">{NO_MACHINES_TO_PICK}</p>
       ) : (
         machines.map((d) => <MachineRow key={d.id} device={d} value={value} onPick={onPick} />)
+      )}
+      {phones.length > 0 && (
+        <>
+          <h3 className="picker-section">Phones and tablets</h3>
+          {phones.map((d) => (
+            <PhoneRow key={d.id} device={d} value={value} onPick={onPick} />
+          ))}
+        </>
       )}
       {error && (
         <div className="devices-error">
@@ -231,6 +242,40 @@ function MachineRow({ device, value, onPick }: { device: DeviceInfo; value: Targ
             {t.kind === "machine" && t.mode === "folder" ? t.root : "notify"}
           </button>
         ))}
+      </span>
+    </div>
+  );
+}
+
+/** A phone or tablet: its name, "Notifications are off on this device" when it has no push, then "notify". */
+function PhoneRow({ device, value, onPick }: { device: DeviceInfo; value: Target | null; onPick: (t: Target) => void }) {
+  const nameId = useId();
+  const noteId = useId();
+  const t: Target = { kind: "phone", id: device.id, name: device.name };
+  const off = device.push === false;
+  return (
+    <div className="picker-row" role="group" aria-labelledby={off ? `${nameId} ${noteId}` : nameId}>
+      <span className="picker-machine">
+        <PhoneIcon />
+        <span id={nameId} className="device-name">
+          {device.name}
+        </span>
+      </span>
+      {off && (
+        <span id={noteId} className="device-note picker-push-off">
+          {PHONE_PUSH_OFF}
+        </span>
+      )}
+      <span className="picker-choices">
+        <button
+          type="button"
+          className="choice"
+          aria-describedby={nameId}
+          aria-current={same(value, t) || undefined}
+          onClick={() => onPick(t)}
+        >
+          notify
+        </button>
       </span>
     </div>
   );

@@ -759,3 +759,83 @@ describe("for this device", () => {
     expect(within(head).getByRole("img", { name: "Unread" })).toBeVisible();
   });
 });
+
+// ---- M4: Save through the system share sheet on the phone ---------------------------------------
+
+/** A browser that can share files, whose `share` answers each call in turn from `answers`. */
+function offerShare(...answers: (Error | undefined)[]) {
+  const share = vi.fn(async (_data: ShareData) => {
+    const answer = answers.shift();
+    if (answer) throw answer;
+  });
+  vi.stubGlobal("navigator", { ...navigator, share, canShare: () => true });
+  const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response("%PDF", { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+  return { share, fetchMock };
+}
+const shared = (share: ReturnType<typeof offerShare>["share"], call: number) => share.mock.calls[call][0].files![0];
+
+test("phone_save_shares_file_when_supported", async () => {
+  const { share, fetchMock } = offerShare();
+  const item = make("file");
+  render(card(item, false));
+  const save = screen.getByRole("button", { name: "Save" });
+  expect(screen.queryByRole("link", { name: "Save" })).toBeNull();
+  await act(async () => {
+    fireEvent.click(save);
+  });
+  expect(fetchMock.mock.calls[0][0]).toBe(`/api/v1/items/${item.id}/files/0?download=1`);
+  expect(share).toHaveBeenCalledTimes(1);
+  expect(shared(share, 0).name).toBe("report.pdf");
+  expect(save).toHaveTextContent("Save");
+
+  // Closing the share sheet is no failure: nothing is said, and Save stays Save.
+  share.mockRejectedValueOnce(new DOMException("Share canceled", "AbortError"));
+  await act(async () => {
+    fireEvent.click(save);
+  });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(save).toHaveTextContent("Save");
+});
+
+test("phone_save_second_tap_after_not_allowed", async () => {
+  // The fetch took the tap's activation: the first share is refused, the second press shares.
+  const { share, fetchMock } = offerShare(new DOMException("Must be handling a user gesture", "NotAllowedError"));
+  render(card(make("file"), false));
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  });
+  const again = screen.getByRole("button", { name: "Share report.pdf" });
+  expect(screen.queryByRole("alert")).toBeNull();
+  await act(async () => {
+    fireEvent.click(again);
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(1); // the file held, not fetched again
+  expect(share).toHaveBeenCalledTimes(2);
+  expect(shared(share, 1)).toBe(shared(share, 0));
+  expect(screen.getByRole("button", { name: "Save" })).toBe(again);
+});
+
+test("phone Save that cannot fetch the file says so", async () => {
+  offerShare();
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 404 })));
+  render(card(make("file"), false));
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  });
+  expect(screen.getByRole("alert")).toHaveTextContent("Couldn't save report.pdf");
+});
+
+test("save_is_download_link_without_share", () => {
+  const item = make("file");
+  const { unmount } = render(card(item, false));
+  const save = screen.getByRole("link", { name: "Save" });
+  expect(save).toHaveAttribute("href", `/api/v1/items/${item.id}/files/0?download=1`);
+  expect(save).toHaveAttribute("download");
+  unmount();
+  // Desktop keeps its Download link even where the browser could share.
+  offerShare();
+  render(card(item, true));
+  expect(screen.getByRole("link", { name: "Download" })).toHaveAttribute("download");
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+});

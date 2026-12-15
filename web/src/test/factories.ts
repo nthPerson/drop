@@ -50,6 +50,7 @@ export function makeDevice(over: Partial<DeviceInfo> = {}): DeviceInfo {
     aliases: [],
     online: false,
     agent: null,
+    push: false,
     ...over,
   };
 }
