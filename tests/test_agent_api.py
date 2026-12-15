@@ -252,7 +252,7 @@ def test_unknown_deliveries_are_404(mclient, machine):
     {"path": "/p", "placed": [], "renames": [{"from": "a"}]}, {"path": "/p", "placed": [], "renames": [], "extra": 1}, [],
     None, {"path": "/p", "placed": []}, {"path": "p" * 4097, "placed": [], "renames": []},
     {"path": "/p", "placed": ["a"] * 10_001, "renames": []}, {"path": "/p", "placed": [1], "renames": []},
-    {"path": "/p", "placed": [], "renames": [{"from": "a", "to": "b"}] * 10_001},
+    {"path": "/p", "placed": [], "renames": [{"from": "a", "to": "b"}] * 20_001},
     {"path": "/p", "placed": [], "renames": [{"from": "a", "to": 2}]},
     {"path": "/p", "placed": [], "renames": [{"from": "a", "to": "b", "why": "c"}]},
     {"path": "/p", "placed": [], "renames": ["a"]}])
@@ -274,7 +274,7 @@ def test_a_notice_takes_only_a_null_result(mclient, dclient, machine, body):
 def test_complete_accepts_the_largest_result(mclient, dclient, machine):
     did, claim = _claimed(mclient, dclient, machine)
     result = {"path": "p" * 4096, "placed": ["a"] * 10_000,
-              "renames": [{"from": "a", "to": "b"}] * 10_000}
+              "renames": [{"from": "a", "to": "b"}] * 20_000}
     r = mclient.post(f"/api/v1/deliveries/{did}/complete", json={"claim": claim, "result": result})
     assert r.status_code == 200 and r.json()["result"] == result
 
@@ -310,42 +310,129 @@ def test_every_result_string_is_clean_and_bounded(mclient, dclient, machine, fie
     assert r.status_code == 200, r.text
 
 
-def _result_of_size(n):
-    """A folder result whose stored form (`json.dumps`) is exactly `n` characters."""
-    result = {"path": "/p", "placed": [], "renames": []}
-    full = (n - len(json.dumps(result))) // 4100  # an entry costs 4,096, two quotes and ", "
-    while True:
-        result["placed"] = ["p" * 4096] * full + [""]
-        pad = n - len(json.dumps(result))
-        if 0 <= pad <= 4096:
-            break
-        full -= 1
-    result["placed"][-1] = "q" * pad
-    assert len(json.dumps(result)) == n and len(result["placed"][-1]) <= 4096
+def _stored_size(result):
+    return len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
+
+
+def _result_of_size(n, ch="p"):
+    """A folder result that is exactly `n` bytes stored (UTF-8 JSON), its names made of `ch`,
+    built in a fixed number of steps: whole names of `ch` up to a little below `n`, then ASCII
+    names of up to 4,096 characters for the rest. Each name after the first costs its bytes
+    plus 4 (two quotes and ", ")."""
+    result = {"path": "/p", "placed": [ch * 4096], "renames": []}
+    cost = 4096 * len(ch.encode("utf-8")) + 4
+    full = (n - _stored_size(result)) // cost - 2
+    result["placed"] += [ch * 4096] * full
+    gap = n - _stored_size(result)  # between 2 and 3 costs, at least 8,200
+    while gap > 8200:
+        result["placed"].append("q" * 4096)
+        gap -= 4100
+    first = min(4096, gap - 8)
+    result["placed"] += ["q" * first, "q" * (gap - 8 - first)]
+    assert _stored_size(result) == n
     return result
 
 
-def test_the_stored_result_is_capped(mclient, dclient, machine):
-    from drop.server.routes_agent import MAX_RESULT_BYTES
+def test_the_text_check_refuses_exactly_what_paths_refuses_and_lone_surrogates():
+    from drop.common.paths import has_unsafe_chars
+    from drop.server.routes_agent import _is_clean_text
 
-    assert MAX_RESULT_BYTES == 8 * 1024 * 1024
+    for cp in range(0x10000):
+        c = chr(cp)
+        assert _is_clean_text(f"a{c}b", 3) is not (has_unsafe_chars(c) or 0xD800 <= cp <= 0xDFFF), cp
+
+
+def test_the_largest_result_is_accepted(mclient, dclient, machine):
+    """20,000 renames and 10,000 names, just under the cap: checked and stored in well under a
+    second on this machine (see the report)."""
+    from drop.common.results import MAX_RESULT_BYTES
+
     did, claim = _claimed(mclient, dclient, machine)
-    r = _complete_raw(mclient, did, claim, _result_of_size(MAX_RESULT_BYTES + 1))
+    renames = [{"from": f"{i:05d}" + "\u30e1" * 131, "to": f"{i:05d}" + "\u30e2" * 131}
+               for i in range(20_000)]
+    result = {"path": "/p", "placed": [f"{i:05d}" for i in range(10_000)], "renames": renames}
+    assert MAX_RESULT_BYTES - 400_000 < _stored_size(result) <= MAX_RESULT_BYTES
+    r = _complete_raw(mclient, did, claim, result)
+    assert r.status_code == 200 and r.json()["result"] == result
+
+
+def test_the_result_limits_are_shared_with_the_agent():
+    from drop.common import results
+    from drop.server import routes_agent
+
+    assert (results.MAX_RESULT_PATH, results.MAX_RESULT_PLACED, results.MAX_RESULT_RENAMES,
+            results.MAX_RESULT_BYTES) == (4096, 10_000, 20_000, 16 * 1024 * 1024)
+    assert routes_agent.MAX_RESULT_BYTES is results.MAX_RESULT_BYTES
+
+
+@pytest.mark.parametrize("ch", ["p", "\u30e1"])  # ASCII, and a name of 3-byte characters
+def test_the_stored_result_is_capped_in_utf8(mclient, dclient, machine, conn, ch):
+    from drop.common.results import MAX_RESULT_BYTES
+
+    did, claim = _claimed(mclient, dclient, machine)
+    r = _complete_raw(mclient, did, claim, _result_of_size(MAX_RESULT_BYTES + 1, ch))
     assert (r.status_code, r.json()["error"]["code"]) == (422, "bad_result")
     assert _status(dclient, did) == "claimed"
-    r = _complete_raw(mclient, did, claim, _result_of_size(MAX_RESULT_BYTES))
-    assert r.status_code == 200 and r.json()["status"] == "delivered"
-
-
-def test_the_cap_counts_escaped_characters(mclient, dclient, machine):
-    from drop.server.routes_agent import MAX_RESULT_BYTES
-
-    # Stored with JSON's \uXXXX escapes: 1,400 names of 1,000 "é" are 8.4 MB stored
-    did, claim = _claimed(mclient, dclient, machine)
-    result = {"path": "/p", "placed": ["\u00e9" * 1000] * 1400, "renames": []}
-    assert len(json.dumps(result, ensure_ascii=False)) < MAX_RESULT_BYTES < len(json.dumps(result))
+    result = _result_of_size(MAX_RESULT_BYTES, ch)
     r = _complete_raw(mclient, did, claim, result)
-    assert (r.status_code, r.json()["error"]["code"]) == (422, "bad_result")
+    assert r.status_code == 200 and r.json()["result"] == result
+    # the check and the store measure the same thing: what is stored is exactly at the cap
+    stored = conn.execute("SELECT length(CAST(result AS BLOB)) FROM deliveries WHERE id = ?",
+                          (did,)).fetchone()[0]
+    assert stored == MAX_RESULT_BYTES
+
+
+def test_a_renamed_non_ascii_folder_of_the_largest_item_is_accepted(mclient, dclient, machine, conn):
+    """10,000 files under `メモ: 2026` (the colon forces a rename of the folder, so of every
+    entry beneath it), 88-character paths: 9.6 MB escaped, under 6 MB as UTF-8."""
+    did, claim = _claimed(mclient, dclient, machine)
+    top, renamed = "\u30e1\u30e2: 2026", "\u30e1\u30e2_ 2026"
+    names = [f"{i:05d}" + "\u6587" * (88 - len(top) - 1 - 5) for i in range(10_000)]
+    renames = [{"from": f"{top}/{n}", "to": f"{renamed}/{n}"} for n in names]
+    assert {len(r["from"]) for r in renames} == {len(r["to"]) for r in renames} == {88}
+    result = {"path": f"C:\\Users\\o\\Drop\\{renamed}", "placed": [renamed], "renames": renames}
+    # over round 1's 8 MiB measured escaped; well under the cap as stored now
+    assert len(json.dumps(result)) > 8 * 1024 * 1024 and _stored_size(result) < 6_000_000
+    r = _complete_raw(mclient, did, claim, result)
+    assert r.status_code == 200 and r.json()["result"] == result
+    assert dclient.get(f"/api/v1/deliveries/{did}").json()["result"] == result
+
+
+def test_renames_may_be_one_per_entry_and_one_per_top_level_clash(mclient, dclient, machine):
+    did, claim = _claimed(mclient, dclient, machine)
+    renames = [{"from": f"a/{i}", "to": f"a_/{i}"} for i in range(10_000)] + [
+        {"from": "a_", "to": "a_ (1)"}]
+    result = {"path": "/p", "placed": ["a_ (1)"], "renames": renames}
+    r = _complete_raw(mclient, did, claim, result)
+    assert r.status_code == 200 and r.json()["result"] == result
+
+
+def test_a_non_ascii_result_reads_back_from_every_route(mclient, dclient, machine):
+    did, claim = _claimed(mclient, dclient, machine)
+    result = {"path": "/home/o/Drop/\u30e1\u30e2", "placed": ["\u30e1\u30e2", "caf\u00e9 \U0001f600"],
+              "renames": [{"from": "\u30e1\u30e2:", "to": "\u30e1\u30e2_"}]}
+    r = mclient.post(f"/api/v1/deliveries/{did}/complete", json={"claim": claim, "result": result})
+    assert r.json()["result"] == result
+    item_id = r.json()["item_id"]
+    assert dclient.get(f"/api/v1/deliveries/{did}").json()["result"] == result
+    listed = dclient.get("/api/v1/deliveries").json()["deliveries"]
+    assert next(d for d in listed if d["id"] == did)["result"] == result
+    assert dclient.get(f"/api/v1/items/{item_id}").json()["deliveries"][0]["result"] == result
+    page = dclient.get("/api/v1/items").json()["items"]
+    assert next(i for i in page if i["id"] == item_id)["deliveries"][0]["result"] == result
+    assert mclient.get(f"/api/v1/items/{item_id}").json()["deliveries"][0]["result"] == result
+
+
+def test_a_result_stored_escaped_still_reads_back(mclient, dclient, machine, conn):
+    """Rows written before results were stored as UTF-8 hold `\\uXXXX` escapes."""
+    did, claim = _claimed(mclient, dclient, machine)
+    mclient.post(f"/api/v1/deliveries/{did}/complete",
+                 json={"claim": claim, "result": {"path": "/p", "placed": ["x"], "renames": []}})
+    result = {"path": "/home/o/\u30e1\u30e2", "placed": ["caf\u00e9"], "renames": []}
+    with db.tx(conn):
+        conn.execute("UPDATE deliveries SET result = ? WHERE id = ?", (json.dumps(result), did))
+    assert "\\u30e1" in conn.execute("SELECT result FROM deliveries WHERE id = ?", (did,)).fetchone()[0]
+    assert dclient.get(f"/api/v1/deliveries/{did}").json()["result"] == result
 
 
 def test_the_result_is_checked_before_the_claim(mclient, dclient, machine):

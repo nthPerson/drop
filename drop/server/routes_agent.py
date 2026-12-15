@@ -20,7 +20,14 @@ from starlette.responses import StreamingResponse
 
 from drop.common.destinations import MACHINE_NAME, is_root_alias
 from drop.common.ids import is_id
-from drop.common.paths import has_unsafe_chars
+from drop.common.paths import BIDI_CHARS
+from drop.common.results import (
+    MAX_RESULT_BYTES,
+    MAX_RESULT_PATH,
+    MAX_RESULT_PLACED,
+    MAX_RESULT_RENAMES,
+    stored_result,
+)
 from drop.common.timeutil import now_utc
 from drop.server import db, deliveries, items
 from drop.server.access import Identity
@@ -47,11 +54,6 @@ RUNS_AS = frozenset({"systemd", "startup", "foreground"})
 _STATE_KEYS = frozenset({"version", "platform", "runs_as", "home", "roots", "aliases"})
 _ROOT_KEYS = frozenset({"alias", "path", "configured"})
 
-MAX_RESULT_PATH = 4096  # the path, each name placed, each side of a rename (characters)
-MAX_RESULT_ENTRIES = 10_000
-# The result as stored (`json.dumps`, so with \uXXXX escapes). An honest one for the largest
-# item, 10,000 entries all renamed at 150 characters a path, is about 4.7 MB.
-MAX_RESULT_BYTES = 8 * 1024 * 1024
 _RESULT_KEYS = frozenset({"path", "placed", "renames"})
 _RENAME_KEYS = frozenset({"from", "to"})
 
@@ -78,16 +80,19 @@ def _bad_state() -> ApiError:
                     f"{MAX_ROOTS} roots and aliases, in at most {MAX_STATE_BYTES} bytes.")
 
 
+# What `has_unsafe_chars` refuses (C0 controls, DEL, bidi overrides and isolates) and lone
+# surrogates, which SQLite cannot store, as one compiled class: a result can hold 16 MiB of
+# names, and a loop over its characters in Python took a third of a second per 6 million.
+_UNSTORABLE = re.compile(
+    "[\x00-\x1f\x7f\ud800-\udfff" + "".join(sorted(BIDI_CHARS)) + "]"
+)
+
+
 def _is_clean_text(value: Any, limit: int) -> bool:
     """A string of at most `limit` characters without control or bidi characters, which
     SQLite can store (no lone surrogate)."""
-    if not isinstance(value, str) or len(value) > limit or has_unsafe_chars(value):
-        return False
-    try:
-        value.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return True
+    return (isinstance(value, str) and len(value) <= limit
+            and _UNSTORABLE.search(value) is None)
 
 
 def _text(value: Any, limit: int) -> str:
@@ -247,12 +252,13 @@ def _valid_result(mode: str, result: Any) -> bool:
     path, placed, renames = result["path"], result["placed"], result["renames"]
     return (
         _is_result_text(path)
-        and isinstance(placed, list) and len(placed) <= MAX_RESULT_ENTRIES
+        and isinstance(placed, list) and len(placed) <= MAX_RESULT_PLACED
         and all(_is_result_text(p) for p in placed)
-        and isinstance(renames, list) and len(renames) <= MAX_RESULT_ENTRIES
+        and isinstance(renames, list) and len(renames) <= MAX_RESULT_RENAMES
         and all(isinstance(r, dict) and set(r) == _RENAME_KEYS
                 and _is_result_text(r["from"]) and _is_result_text(r["to"]) for r in renames)
-        and len(json.dumps(result)) <= MAX_RESULT_BYTES  # as deliveries.complete stores it
+        # measured exactly as deliveries.complete stores it; the strings are valid Unicode
+        and stored_result(result)[1] <= MAX_RESULT_BYTES
     )
 
 

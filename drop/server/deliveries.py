@@ -20,6 +20,7 @@ from typing import Any
 
 from drop.common.destinations import DEFAULT_ROOTS, is_root_alias, normalize_sub
 from drop.common.ids import is_id, new_id
+from drop.common.results import stored_result
 from drop.common.timeutil import to_iso
 from drop.server import db
 from drop.server.errors import ApiError, not_found
@@ -409,9 +410,11 @@ def complete(
     result: dict[str, Any] | None,
     now: datetime,
 ) -> dict[str, Any]:
-    """The agent placed the item (`result` as C1; None for a notice)."""
+    """The agent placed the item (`result` as C1, checked by the caller; None for a notice).
+    It is stored as UTF-8 JSON (`results.stored_result`); a result holding a string that is not
+    valid Unicode raises `UnicodeEncodeError` before anything is written."""
     at = to_iso(now)
-    stored = None if result is None else json.dumps(result)
+    stored = None if result is None else stored_result(result)[0]
     with events.tx():
         row = _update_held(
             conn, delivery_id, device_id, claim_id, now,
