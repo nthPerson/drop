@@ -108,6 +108,13 @@ Windows desktop. Each milestone adds its own here as it lands.
 - **Real names in docs/SETUP.md.** Lines written in M0 carry the live web domain and a real
   user name in an `ssh` example (Task 15's review lists them). The repository is public:
   replace them with `drop.example.com` and `owner@host.example.ts.net`, or keep them.
+- **`.hg` folders.** Mercurial runs hooks and extensions from `.hg/hgrc` on any `hg`
+  command, and a shell prompt that knows Mercurial runs one on `cd`, so a delivered `.hg` is
+  the same risk as a delivered `.git`. Today `.hg` is not a tool name at all: a delivery may
+  carry it at any depth. Proposed: treat `.hg` exactly as `.git` (refused at any depth in a
+  delivery, `drop get` unchanged), before the Claude connector ships in M3. The other tool
+  names (`.envrc`, `.vscode`, `.claude`, `.mcp.json`, `CLAUDE.md`) need the owner to open the
+  folder in that tool behind its own trust prompt, so they stay as they are.
 
 ## Deferred from M2
 
@@ -248,6 +255,19 @@ Tests (`tests/`):
 - `tests/test_smoke_script.py::test_refused_cookie_that_expired_says_so` failed once in a
   full run and passed alone (timing).
 - Docstring lines over 100 characters in `drop/agent/service.py` and `drop/cli/dest.py`.
+- From the re-review of the final fix wave:
+  - With a preview or the menu sheet open over the feed, a file drag shows the "Drop to
+    send" strip inside the composer, which the open layer covers (fully on the phone); the
+    drop still goes to the saved "To:" and the pending card names it. Choose the overlay
+    when the shell is `inert` as well as when it is hidden (`web/src/feed/Composer.tsx`).
+  - The `name_taken` hint for an alias repeats the name as typed (`drop agent alias remove
+    Box`), which fails because aliases are lower-case (`drop/cli/cmd_basic.py`).
+  - If a machine is removed between the agent's last claim check and its report, the files
+    are placed, the report is refused (401) and the "placed but not reported" line is not
+    logged (`drop/agent/runner.py`, `_complete`). docs/SETUP.md H5 describes the remaining
+    window as a cancel during the move; it runs until the agent's report reaches the
+    server, and a delete or a removal in it also leaves the files.
+  - A root that is itself a bare git repository still accepts a delivery into `hooks`.
 
 For later milestones' plans:
 
