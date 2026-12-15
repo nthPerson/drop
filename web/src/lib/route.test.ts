@@ -232,6 +232,21 @@ describe("useRoute", () => {
     expect(result.current.origin).toBe("address");
     goBack.mockRestore();
   });
+  test("after a back() that did nothing, a link or a typed address counts as the address's", () => {
+    const goBack = vi.spyOn(history, "back").mockImplementation(() => {}); // the browser drops it
+    const { result } = renderHook(() => useRoute());
+    act(() => result.current.navigate({ view: "settings" }));
+    act(() => result.current.back());
+    act(() => {
+      history.pushState(null, "", "#/pinned"); // a fresh entry: a link or the address bar
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    expect(result.current.route).toEqual({ view: "pinned" });
+    expect(result.current.origin).toBe("address");
+    // The pending back() is over: Back works again.
+    act(() => result.current.back());
+    expect(goBack).toHaveBeenCalledTimes(2);
+  });
   test("a change that back() asked for counts as the app's", () => {
     const goBack = vi.spyOn(history, "back").mockImplementation(() => {});
     const { result } = renderHook(() => useRoute());

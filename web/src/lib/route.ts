@@ -98,13 +98,15 @@ export function useRoute(): {
     }
     current.current = entryIndex() ?? 0;
     const onHashChange = () => {
-      // The entry `back()` went back to, or one the address bar or the browser's own Back chose.
-      const origin: RouteOrigin = leavingFrom.current !== null ? "app" : "address";
-      leavingFrom.current = null;
       const route = parseHash(location.hash);
       // A link or a typed address made a fresh entry: number it after the one it came from, and
       // write an unknown address in its one spelling (`#/`), in place.
       const fresh = entryIndex() === null;
+      // The entry `back()` went back to is the one before. Anything else (a fresh entry after a
+      // `history.back()` that did nothing) is the address's, and ends the pending back.
+      const origin: RouteOrigin =
+        leavingFrom.current !== null && !fresh && entryIndex() === current.current - 1 ? "app" : "address";
+      leavingFrom.current = null;
       const index = fresh ? current.current + 1 : (entryIndex() ?? 0);
       if (fresh || location.hash !== hrefFor(route)) {
         history.replaceState({ dropIndex: index } satisfies EntryState, "", hrefFor(route));

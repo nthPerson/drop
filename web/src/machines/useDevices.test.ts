@@ -90,6 +90,19 @@ test("reload() is not debounced", async () => {
   expect(calls("/api/v1/devices")).toBe(2);
 });
 
+test("unmounting while a debounced refetch is pending makes no request", async () => {
+  vi.useFakeTimers();
+  serve(() => json(200, { devices: [THINKPAD] }));
+  const { rerender, unmount } = renderHook(({ k }) => useDevices(k), { initialProps: { k: 0 } });
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(calls("/api/v1/devices")).toBe(1);
+  rerender({ k: 1 });
+  await act(() => vi.advanceTimersByTimeAsync(REFRESH_DEBOUNCE_MS - 100));
+  unmount();
+  await act(() => vi.advanceTimersByTimeAsync(5000));
+  expect(calls("/api/v1/devices")).toBe(1);
+});
+
 test("an answer that arrives after a newer one does not replace it", async () => {
   const answers: ((r: Response) => void)[] = [];
   fetchMock = vi.fn(() => new Promise<Response>((resolve) => answers.push(resolve)));

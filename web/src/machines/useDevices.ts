@@ -13,7 +13,7 @@ export const REFRESH_DEBOUNCE_MS = 500;
  * change of `refreshKey`. An answer older than the newest request is dropped; a failure keeps the
  * last data and sets `error` until the next success.
  */
-function useRefreshed<T>(path: string, refreshKey: number): { data: T | null; error: boolean; reload: () => void } {
+export function useRefreshed<T>(path: string, refreshKey: number): { data: T | null; error: boolean; reload: () => void } {
   const [state, setState] = useState<{ data: T | null; error: boolean }>({ data: null, error: false });
   const latest = useRef(0);
   const mounted = useRef(true);

@@ -1,6 +1,9 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
 import type { DeviceInfo, Item } from "../src/api/types";
-import { claimAndComplete, claimAndFail, enrolMachine, holdStream, reportState } from "./agent";
+import { claimAndComplete, claimAndFail, closeStreams, enrolMachine, holdStream, reportState } from "./agent";
+
+// A test that fails while it holds a stream must not leave its machine online.
+test.afterEach(() => closeStreams());
 
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const INBOX = { alias: "inbox", path: "/home/o/Drop", configured: "~/Drop" };

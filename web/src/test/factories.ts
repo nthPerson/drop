@@ -1,4 +1,4 @@
-import type { Item, Me, ServerLimits } from "../api/types";
+import type { DeviceInfo, Item, Me, ServerLimits } from "../api/types";
 
 /** The server's limits as the tests' server answers them; override single figures with a spread. */
 export const LIMITS: ServerLimits = {
@@ -34,6 +34,22 @@ export function makeItem(over: Partial<Item> = {}): Item {
     deliveries: [],
     for_this_device: false,
     seen: false,
+    ...over,
+  };
+}
+
+/** An entry of `GET /devices`: an offline machine without an agent unless overridden. */
+export function makeDevice(over: Partial<DeviceInfo> = {}): DeviceInfo {
+  return {
+    id: "01JFAKEDEV0000000000000000",
+    name: "thinkpad",
+    kind: "machine",
+    platform: "linux",
+    created_at: "2026-12-14T10:00:00Z",
+    last_seen_at: null,
+    aliases: [],
+    online: false,
+    agent: null,
     ...over,
   };
 }

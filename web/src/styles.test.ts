@@ -55,3 +55,12 @@ test("on the phone, file-tree rows are at least the control height", () => {
   expect(ruleFor(phone, ".tree-file a")).toContain("min-height: var(--control-height)");
   expect(ruleFor(phone, ".tree-dir")).toContain("min-height: var(--control-height)");
 });
+
+test("presence: the online dot is filled, the offline one a hollow ring, in the presence colours", () => {
+  const online = ruleFor(css, ".dot-online");
+  const offline = ruleFor(css, ".dot-offline");
+  expect(online).toContain("background: var(--online)");
+  expect(offline).toContain("border: 2px solid var(--offline)");
+  expect(offline).toContain("background: transparent");
+  expect(ruleFor(css, ".dot")).toContain("border-radius: 50%");
+});

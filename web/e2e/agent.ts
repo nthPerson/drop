@@ -100,10 +100,22 @@ export async function enrolMachine(request: APIRequestContext, name: string): Pr
   return { id: enrolled.device.id, token: enrolled.token };
 }
 
+/** The `close()` of every stream `holdStream` opened that is still open. */
+const openStreams = new Set<() => Promise<void>>();
+
+/**
+ * Closes every stream still open. A spec that calls `holdStream` runs this in `test.afterEach`, so
+ * a test that fails before its own `close()` leaves no machine online for the tests after it.
+ */
+export async function closeStreams(): Promise<void> {
+  await Promise.all([...openStreams].map((close) => close()));
+}
+
 /**
  * Opens the machine's agent stream (`GET /agent/events`) and leaves it open: while it is, the
  * machine is online. Resolves once the server has answered; `close()` ends the stream and resolves
- * when the connection is closed. The machine reads as offline 15 seconds later (the presence grace).
+ * when the connection is closed (calling it again is harmless). The machine reads as offline 15
+ * seconds later (the presence grace). See `closeStreams`.
  */
 export function holdStream(token: string): Promise<() => Promise<void>> {
   return new Promise((resolve, reject) => {
@@ -119,10 +131,13 @@ export function holdStream(token: string): Promise<() => Promise<void>> {
         res.resume(); // the frames themselves are not needed
         res.on("error", () => {}); // destroying the request aborts the response
         const closed = new Promise<void>((done) => res.once("close", () => done()));
-        resolve(() => {
+        const close = () => {
+          openStreams.delete(close);
           req.destroy();
           return closed;
-        });
+        };
+        openStreams.add(close);
+        resolve(close);
       },
     );
     answerWithin(req, "agent/events");

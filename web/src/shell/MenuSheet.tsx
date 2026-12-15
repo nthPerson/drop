@@ -1,15 +1,23 @@
 import { useEffect, useRef, type RefObject } from "react";
-import type { Device, ServerLimits } from "../api/types";
+import type { DeviceInfo, ServerLimits } from "../api/types";
 import type { RegisteredMe } from "../device/DeviceGate";
-import { hrefFor } from "../lib/route";
+import type { Route } from "../lib/route";
+import { MachineList } from "../machines/MachineList";
 import { CloseIcon, SettingsIcon } from "../ui/icons";
 import { StorageMeter } from "../ui/StorageMeter";
-import { DeviceList, PinnedRow, type ShellView } from "./Sidebar";
+import { RouteLink } from "./RouteLink";
+import { PinnedRow, type ShellView } from "./Sidebar";
 
 interface Props {
   me: RegisteredMe;
   view: ShellView;
-  devices: Device[] | null;
+  /** The machine whose page is shown. */
+  machine?: string;
+  devices: DeviceInfo[] | null;
+  /** The last request for the devices failed. */
+  devicesError: boolean;
+  onRetryDevices: () => void;
+  onNavigate: (to: Route) => void;
   server: ServerLimits;
   /** Live pinned items, from `/me`. */
   pinned: number;
@@ -20,9 +28,22 @@ interface Props {
 
 /**
  * The phone layout's menu: a bottom sheet over a dimmed screen. It is not a history entry; the
- * close button, Escape and a tap on the dimmed area close it. The shell behind it is inert.
+ * close button, Escape and a tap on the dimmed area close it, and so does following any of its
+ * links. The shell behind it is inert.
  */
-export function MenuSheet({ me, view, devices, server, pinned, onClose, returnFocus }: Props) {
+export function MenuSheet({
+  me,
+  view,
+  machine,
+  devices,
+  devicesError,
+  onRetryDevices,
+  onNavigate,
+  server,
+  pinned,
+  onClose,
+  returnFocus,
+}: Props) {
   const closeRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -50,18 +71,28 @@ export function MenuSheet({ me, view, devices, server, pinned, onClose, returnFo
           </button>
         </div>
         <nav aria-label="Views">
-          <PinnedRow view={view} count={pinned} onClick={onClose} />
-          <a
+          <PinnedRow view={view} count={pinned} onNavigate={onNavigate} onClick={onClose} />
+          <RouteLink
             className="nav-row"
-            href={hrefFor({ view: "settings" })}
+            route={{ view: "settings" }}
+            onNavigate={onNavigate}
             aria-current={view === "settings" ? "page" : undefined}
             onClick={onClose}
           >
             <SettingsIcon />
             Settings
-          </a>
+          </RouteLink>
         </nav>
-        <DeviceList me={me} devices={devices} id="menu-devices" />
+        <MachineList
+          id="menu"
+          me={me}
+          devices={devices}
+          error={devicesError}
+          onRetry={onRetryDevices}
+          onNavigate={onNavigate}
+          current={machine}
+          onOpen={onClose}
+        />
         <section aria-labelledby="menu-storage-title">
           <h2 id="menu-storage-title" className="section-label">
             Storage

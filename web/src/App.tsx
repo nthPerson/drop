@@ -6,6 +6,8 @@ import { Composer } from "./feed/Composer";
 import { Feed } from "./feed/Feed";
 import { useRoute } from "./lib/route";
 import { useWide } from "./lib/useWide";
+import { leaveMachine } from "./machines/browserOn";
+import { MachinePage } from "./machines/MachinePage";
 import { useDevices, useFigures } from "./machines/useDevices";
 import { Preview } from "./preview/Preview";
 import { Settings } from "./settings/Settings";
@@ -53,15 +55,23 @@ function SignedOutBanner() {
   );
 }
 
-function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: boolean; setDevice: (d: Device) => void }) {
+interface ShellProps {
+  me: RegisteredMe;
+  signedOut: boolean;
+  setDevice: (device: Device | null) => void;
+}
+
+function Shell({ me, signedOut, setDevice }: ShellProps) {
   const wide = useWide();
-  const { route, base, back, navigate } = useRoute();
+  const { route, base, origin, back, navigate } = useRoute();
   const [activity, setActivity] = useState(0);
   const [sent, setSent] = useState<Item | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
   // Both refetch after any activity in the feed: every live event, a pin or unpin elsewhere included.
-  const { devices } = useDevices(activity);
+  // The user's own changes to the devices reload them at once instead.
+  const { devices, error: devicesError, reload: reloadDevices } = useDevices(activity);
   const { server, pinned } = useFigures(me, activity);
 
   const onActivity = useCallback(() => setActivity((n) => n + 1), []);
@@ -75,9 +85,9 @@ function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: bool
   const onRenamed = useCallback(
     (device: Device) => {
       setDevice(device);
-      onActivity(); // the device list shows the new name too
+      reloadDevices();
     },
-    [setDevice, onActivity],
+    [setDevice, reloadDevices],
   );
   const closeMenu = useCallback(() => setMenuOpen(false), []);
   const openItem = useCallback((id: string) => navigate({ view: "item", id }), [navigate]);
@@ -86,29 +96,67 @@ function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: bool
   const showFeed = useCallback(() => {
     if (!onFeed) navigate({ view: "feed" });
   }, [onFeed, navigate]);
+  const sendHere = useCallback(() => navigate({ view: "feed" }), [navigate]);
+  const onMachineRemoved = useCallback(() => {
+    // Its page is gone: Back should not lead there.
+    navigate({ view: "feed" }, { replace: true });
+    reloadDevices();
+  }, [navigate, reloadDevices]);
+
+  // This browser was on a machine that is no longer live (removed here, in another tab or from the
+  // command line): it is its own browser device again, or, if that is gone too, it asks for a name.
+  useEffect(() => {
+    if (me.device.kind !== "machine" || devices === null) return;
+    if (devices.some((d) => d.id === me.device.id)) return;
+    setDevice(leaveMachine(devices));
+  }, [devices, me.device, setDevice]);
 
   // An item address keeps the list it was opened from mounted (and scrolled) under the preview.
   const previewId = route.view === "item" ? route.id : null;
-  // A machine's address shows the feed until the machine page exists (Task 11b).
-  const view: ShellView = route.view === "item" ? base.view : route.view === "machine" ? "feed" : route.view;
+  const view: ShellView = route.view === "item" ? base.view : route.view;
+  const machineName = route.view === "machine" ? route.name : undefined;
+  const title = machineName ?? VIEW_TITLES[view];
+
+  // When the app changes the view (a link in the sidebar or the menu, the back arrow, a button),
+  // focus moves to the new view's title. Not on the first render, not for an address typed or the
+  // browser's own Back, and not when the preview opens or closes: the view under it stays.
+  const viewKey = machineName === undefined ? view : `machine/${machineName}`;
+  const shownView = useRef(viewKey);
+  useEffect(() => {
+    if (shownView.current === viewKey) return;
+    shownView.current = viewKey;
+    if (origin === "app") titleRef.current?.focus();
+  }, [viewKey, origin]);
+
   const current = { ...me, server };
   // The sheet belongs to the phone layout; widening the window closes it (and frees the inert
   // shell) for good, so narrowing again does not bring it back unasked.
   if (wide && menuOpen) setMenuOpen(false);
   const sheetOpen = menuOpen && !wide;
+  const deviceProps = { devices, devicesError, onRetryDevices: reloadDevices, onNavigate: navigate };
 
   return (
     <>
       <div className={wide ? "shell shell-wide" : "shell"} inert={sheetOpen || previewId !== null || undefined}>
         {wide ? (
           <>
-            <Sidebar me={me} view={view} devices={devices} server={server} pinned={pinned} />
+            <Sidebar me={me} view={view} machine={machineName} server={server} pinned={pinned} {...deviceProps} />
             <header className="topbar titlebar">
-              <h1 className="view-title">{VIEW_TITLES[view]}</h1>
+              <h1 className="view-title" tabIndex={-1} ref={titleRef}>
+                {title}
+              </h1>
             </header>
           </>
         ) : (
-          <PhoneBar me={me} view={view} onBack={back} onMenu={() => setMenuOpen(true)} menuRef={menuRef} />
+          <PhoneBar
+            me={me}
+            view={view}
+            title={title}
+            onBack={back}
+            onMenu={() => setMenuOpen(true)}
+            menuRef={menuRef}
+            titleRef={titleRef}
+          />
         )}
         {/* The feed and the composer stay mounted in every view, hidden outside the feed, so uploads,
             a half-written message, the scroll position and the event stream survive a visit elsewhere. */}
@@ -135,7 +183,22 @@ function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: bool
             </div>
           </>
         )}
-        {view === "settings" && <Settings me={current} onRenamed={onRenamed} />}
+        {machineName !== undefined && (
+          <MachinePage
+            key={machineName}
+            name={machineName}
+            me={me}
+            devices={devices}
+            error={devicesError}
+            onRetry={reloadDevices}
+            refreshKey={activity}
+            onSendHere={sendHere}
+            onRemoved={onMachineRemoved}
+          />
+        )}
+        {view === "settings" && (
+          <Settings me={current} devices={devices} onRenamed={onRenamed} onDeviceChanged={setDevice} />
+        )}
       </div>
       {previewId !== null && (
         <Preview key={previewId} id={previewId} thisDeviceId={me.device.id} wide={wide} onClose={back} onRemoved={back} />
@@ -144,11 +207,12 @@ function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: bool
         <MenuSheet
           me={me}
           view={view}
-          devices={devices}
+          machine={machineName}
           server={server}
           pinned={pinned}
           onClose={closeMenu}
           returnFocus={menuRef}
+          {...deviceProps}
         />
       )}
     </>

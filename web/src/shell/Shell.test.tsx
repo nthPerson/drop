@@ -1,7 +1,9 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import type { Device } from "../api/types";
+import { DEVICE_KEY } from "../api/client";
+import type { Device, DeviceInfo } from "../api/types";
 import { App } from "../App";
-import { LIMITS, makeMe } from "../test/factories";
+import { BROWSER_DEVICE_KEY } from "../machines/browserOn";
+import { LIMITS, makeDevice, makeMe } from "../test/factories";
 
 // The shell is under test, not the feed: no event stream, no item pages.
 const feedActivity = vi.hoisted(() => ({ current: null as (() => void) | null }));
@@ -15,19 +17,50 @@ vi.mock("../feed/Composer", () => ({ Composer: () => <div>composer</div> }));
 
 const THIS: Device = { id: "01JF0000000000000000000ME0", name: "mf-pc", kind: "browser" };
 const OTHER: Device = { id: "01JF0000000000000000000OTH", name: "iPhone", kind: "phone" };
+const LARK = makeDevice({ id: "01JF00000000000000000LARK0", name: "lark-server", online: true });
+const THINKPAD = makeDevice({ id: "01JF0000000000000000THINKP", name: "thinkpad", online: false });
 const ME = makeMe({ device: THIS, server: { ...LIMITS, used_bytes: 2_254_857_830 }, counts: { pinned: 2, unread: 0 } });
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+const asDevice = ({ id, name, kind }: Device): Device => ({ id, name, kind });
+
+/** The server's live devices; `DELETE` and `PATCH` change them. */
+let live: DeviceInfo[];
+let failDevices: boolean;
+let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
+const calls = (url: string, method = "GET") =>
+  fetchMock.mock.calls.filter((c) => c[0] === url && (c[1]?.method ?? "GET") === method).length;
 
 function serve() {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: string) => {
-      if (url === "/api/v1/me") return json(ME);
-      if (url === "/api/v1/devices") return json({ devices: [THIS, OTHER] });
-      return new Response(null, { status: 404 });
-    }),
-  );
+  live = [
+    makeDevice({ ...THIS, online: null }),
+    makeDevice({ ...OTHER, online: null }),
+    LARK,
+    THINKPAD,
+  ];
+  failDevices = false;
+  fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    // `/me` answers for the device the request names, as the server does.
+    const named = live.find((d) => d.id === new Headers(init?.headers).get("X-Drop-Device"));
+    if (url === "/api/v1/me") return json({ ...ME, device: named ? asDevice(named) : null });
+    if (url === "/api/v1/devices") {
+      if (failDevices) return new Response(JSON.stringify({ error: { code: "internal", message: "No." } }), { status: 500 });
+      return json({ devices: live });
+    }
+    if (url.startsWith("/api/v1/deliveries?")) return json({ deliveries: [], next_before: null });
+    const device = /^\/api\/v1\/devices\/(\w+)$/.exec(url)?.[1];
+    if (device && init?.method === "DELETE") {
+      live = live.filter((d) => d.id !== device);
+      return new Response(null, { status: 204 });
+    }
+    if (device && init?.method === "PATCH") {
+      const { name } = JSON.parse(init.body as string) as { name: string };
+      live = live.map((d) => (d.id === device ? { ...d, name } : d));
+      return json(asDevice(live.find((d) => d.id === device)!));
+    }
+    return new Response(null, { status: 404 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
 }
 
 function narrow() {
@@ -41,12 +74,14 @@ function narrow() {
 
 beforeEach(() => {
   history.replaceState(null, "", "/");
+  localStorage.clear();
+  localStorage.setItem(DEVICE_KEY, THIS.id);
   serve();
 });
 afterEach(() => vi.unstubAllGlobals());
 
 describe("wide", () => {
-  test("the sidebar links Feed, Pinned and Settings and lists the devices and storage", async () => {
+  test("the sidebar links Feed, Pinned and Settings and lists the machines, the phones and storage", async () => {
     render(<App />);
     const sidebar = await screen.findByRole("complementary");
     expect(within(sidebar).getByRole("link", { name: "Feed" })).toHaveAttribute("href", "#/");
@@ -56,9 +91,13 @@ describe("wide", () => {
     expect(within(sidebar).getByRole("link", { name: "Settings" })).toHaveAttribute("href", "#/settings");
     expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: mf-pc");
 
-    const devices = await within(sidebar).findByRole("list", { name: "Devices" });
-    const rows = within(devices).getAllByRole("listitem");
-    expect(rows.map((r) => r.textContent)).toEqual(["mf-pcthis device", "iPhone"]);
+    const machines = await within(sidebar).findByRole("list", { name: "Machines" });
+    expect(within(machines).getAllByRole("link").map((r) => r.textContent)).toEqual([
+      "lark-server online",
+      "thinkpad offline",
+    ]);
+    const phones = within(sidebar).getByRole("list", { name: "Phones and tablets" });
+    expect(within(phones).getAllByRole("listitem").map((r) => r.textContent)).toEqual(["iPhone"]);
 
     expect(within(sidebar).getByText("2.1 GB of 20 GB used")).toBeVisible();
     expect(within(sidebar).getByRole("meter")).toHaveAttribute("value", "2254857830");
@@ -70,7 +109,6 @@ describe("wide", () => {
     expect(within(sidebar).getByRole("link", { name: "Feed" })).toHaveAttribute("aria-current", "page");
     expect(within(sidebar).getByRole("link", { name: /^Pinned/ })).not.toHaveAttribute("aria-current");
     expect(screen.queryByRole("searchbox")).toBeNull();
-    expect(screen.queryByText(/Machines/i)).toBeNull();
     expect(screen.queryByText(/To:/)).toBeNull();
     expect(screen.getByRole("heading", { level: 1, name: "Feed" })).toBeVisible();
     expect(screen.getByText("composer")).toBeVisible();
@@ -112,7 +150,151 @@ describe("wide", () => {
     expect(link).toHaveTextContent(/^Pinned2$/);
     pinned = 0;
     act(() => feedActivity.current?.());
-    await vi.waitFor(() => expect(link).toHaveTextContent(/^Pinned$/));
+    await vi.waitFor(() => expect(link).toHaveTextContent(/^Pinned$/), { timeout: 2000 });
+  });
+
+  test("a failing /devices shows Could not load devices. and Try again, which refetches, instead of Loading…", async () => {
+    failDevices = true;
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    expect(await within(sidebar).findByText("Could not load devices.")).toBeVisible();
+    expect(within(sidebar).queryByText("Loading…")).toBeNull();
+    failDevices = false;
+    fireEvent.click(within(sidebar).getByRole("button", { name: "Try again" }));
+    expect(await within(sidebar).findByRole("link", { name: "thinkpad offline" })).toBeVisible();
+    expect(within(sidebar).queryByText("Could not load devices.")).toBeNull();
+    expect(calls("/api/v1/devices")).toBe(2);
+  });
+
+  test("the first render moves no focus; the sidebar's Settings link moves it to the h1 Settings", async () => {
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    await within(sidebar).findByRole("list", { name: "Machines" });
+    expect(document.activeElement).toBe(document.body);
+
+    fireEvent.click(within(sidebar).getByRole("link", { name: "Settings" }));
+    expect(location.hash).toBe("#/settings");
+    const title = screen.getByRole("heading", { level: 1, name: "Settings" });
+    expect(title).toHaveAttribute("tabindex", "-1");
+    expect(title).toHaveFocus();
+  });
+
+  test("an address typed or a Back of the browser's own moves no focus", async () => {
+    render(<App />);
+    await screen.findByRole("complementary");
+    act(() => {
+      history.pushState(null, "", "#/settings");
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).not.toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  test("a machine row opens its page: the name is the title and the row is current", async () => {
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    fireEvent.click(await within(sidebar).findByRole("link", { name: "thinkpad offline" }));
+    expect(location.hash).toBe("#/machine/thinkpad");
+    const title = screen.getByRole("heading", { level: 1, name: "thinkpad" });
+    expect(title).toHaveFocus();
+    expect(within(sidebar).getByRole("link", { name: "thinkpad offline" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByText("composer")).not.toBeVisible();
+    expect(screen.getByRole("button", { name: "Send something here" })).toBeVisible();
+  });
+
+  test('"Send something here" returns to the feed and moves focus to its title', async () => {
+    history.replaceState(null, "", "/#/machine/thinkpad");
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Send something here" }));
+    expect(location.hash).toBe("#/");
+    expect(screen.getByRole("heading", { level: 1, name: "Feed" })).toHaveFocus();
+    expect(screen.getByText("composer")).toBeVisible();
+  });
+
+  test("removing a machine lands on the feed and the list drops it at once", async () => {
+    history.replaceState(null, "", "/#/machine/thinkpad");
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    await within(sidebar).findByRole("link", { name: "thinkpad offline" });
+    fireEvent.click(await screen.findByRole("button", { name: "Remove this machine" }));
+    fireEvent.click(within(screen.getByRole("group")).getByRole("button", { name: "Remove" }));
+    await vi.waitFor(() => expect(location.hash).toBe("#/"));
+    expect(calls(`/api/v1/devices/${THINKPAD.id}`, "DELETE")).toBe(1);
+    expect(screen.getByRole("heading", { level: 1, name: "Feed" })).toHaveFocus();
+    // Not after the 500 ms the refetches after events wait.
+    await vi.waitFor(() => expect(within(sidebar).queryByText("thinkpad")).toBeNull(), { timeout: 300 });
+  });
+
+  test("renaming this browser refetches the devices at once", async () => {
+    history.replaceState(null, "", "/#/settings");
+    render(<App />);
+    await screen.findByRole("list", { name: "Machines" });
+    expect(calls("/api/v1/devices")).toBe(1);
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "mf-pc-chrome" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(/this device:/)).toHaveTextContent("this device: mf-pc-chrome");
+    await vi.waitFor(() => expect(calls("/api/v1/devices")).toBe(2), { timeout: 300 });
+  });
+});
+
+describe("a browser on a machine", () => {
+  beforeEach(() => {
+    localStorage.setItem(BROWSER_DEVICE_KEY, THIS.id);
+    localStorage.setItem(DEVICE_KEY, LARK.id);
+  });
+
+  test("is that machine: this device names it, and its row says so", async () => {
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: lark-server");
+    expect(await within(sidebar).findByRole("link", { name: "lark-server this device online" })).toBeVisible();
+  });
+
+  test("removing that machine here falls back to the browser's own device, without an error", async () => {
+    history.replaceState(null, "", "/#/machine/lark-server");
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove this machine" }));
+    fireEvent.click(within(screen.getByRole("group")).getByRole("button", { name: "Remove" }));
+    const sidebar = screen.getByRole("complementary");
+    await vi.waitFor(() => expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: mf-pc"));
+    expect(location.hash).toBe("#/");
+    expect(localStorage.getItem(DEVICE_KEY)).toBe(THIS.id);
+    expect(localStorage.getItem(BROWSER_DEVICE_KEY)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/Couldn't/)).toBeNull();
+  });
+
+  test("a machine removed elsewhere falls back once the device list follows the event", async () => {
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    await within(sidebar).findByRole("link", { name: "lark-server this device online" });
+    live = live.filter((d) => d.id !== LARK.id); // revoked by another tab or the CLI
+    act(() => feedActivity.current?.()); // its device.updated event
+    await vi.waitFor(() => expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: mf-pc"), {
+      timeout: 2000,
+    });
+    expect(localStorage.getItem(DEVICE_KEY)).toBe(THIS.id);
+  });
+
+  test("when the browser's own device is gone too, a name is asked for", async () => {
+    live = live.filter((d) => d.id !== THIS.id);
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    live = live.filter((d) => d.id !== LARK.id);
+    act(() => feedActivity.current?.());
+    expect(await screen.findByLabelText("Name this device", {}, { timeout: 2000 })).toBeVisible();
+    expect(sidebar).not.toBeInTheDocument();
+    expect(localStorage.getItem(DEVICE_KEY)).toBeNull();
+  });
+
+  test("a stored machine that was removed while the page was closed falls back at start", async () => {
+    live = live.filter((d) => d.id !== LARK.id);
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: mf-pc");
+    expect(screen.queryByLabelText("Name this device")).toBeNull();
+    expect(localStorage.getItem(DEVICE_KEY)).toBe(THIS.id);
+    expect(localStorage.getItem(BROWSER_DEVICE_KEY)).toBeNull();
   });
 });
 
@@ -126,7 +308,7 @@ describe("narrow", () => {
     expect(screen.getByText("composer")).toBeVisible();
   });
 
-  test("Menu opens a sheet with Settings, devices and storage; Escape and the backdrop close it", async () => {
+  test("Menu opens a sheet with Settings, machines, phones and storage; Escape and the backdrop close it", async () => {
     render(<App />);
     const menu = await screen.findByRole("button", { name: "Menu" });
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -137,7 +319,7 @@ describe("narrow", () => {
     expect(within(sheet).getByRole("link", { name: /^Pinned/ })).toHaveAttribute("href", "#/pinned");
     expect(within(sheet).getByRole("link", { name: /^Pinned/ })).toHaveTextContent(/^Pinned2$/);
     expect(await within(sheet).findByText("iPhone")).toBeVisible();
-    expect(within(sheet).getByText("this device")).toBeVisible();
+    expect(within(sheet).getByRole("link", { name: "thinkpad offline" })).toHaveAttribute("href", "#/machine/thinkpad");
     expect(within(sheet).getByText("2.1 GB of 20 GB used")).toBeVisible();
     expect(location.hash).toBe("#/");
 
@@ -173,6 +355,40 @@ describe("narrow", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(location.hash).toBe("#/");
     expect(await screen.findByText(/this device:/)).toBeVisible();
+  });
+
+  test("the phone's back arrow moves focus to the feed's h1", async () => {
+    history.replaceState(null, "", "/#/settings");
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "Settings" });
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    // On the phone the feed's title is "Drop" with this device beside it (UI §7).
+    const title = screen.getByRole("heading", { level: 1, name: "Drop" });
+    expect(title).toHaveAttribute("tabindex", "-1");
+    expect(title).toHaveFocus();
+  });
+
+  test("a machine row in the menu closes the sheet and opens the page, focus on its title", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Menu" }));
+    const sheet = screen.getByRole("dialog", { name: "Menu" });
+    fireEvent.click(await within(sheet).findByRole("link", { name: "lark-server online" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(location.hash).toBe("#/machine/lark-server");
+    expect(screen.getByRole("heading", { level: 1, name: "lark-server" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Back" })).toBeVisible();
+  });
+
+  test("the menu shows a failing /devices with Try again", async () => {
+    failDevices = true;
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Menu" }));
+    const sheet = screen.getByRole("dialog", { name: "Menu" });
+    expect(await within(sheet).findByText("Could not load devices.")).toBeVisible();
+    failDevices = false;
+    fireEvent.click(within(sheet).getByRole("button", { name: "Try again" }));
+    expect(await within(sheet).findByRole("link", { name: "thinkpad offline" })).toBeVisible();
   });
 
   test("widening the window closes the menu sheet for good: narrowing again does not reopen it", async () => {

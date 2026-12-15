@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, DEVICE_KEY, SignedOutError, waitForSignIn } from "../api/client";
 import { ApiError, type Device, type Me } from "../api/types";
+import { fallBackToBrowser } from "../machines/browserOn";
 
 export type RegisteredMe = Me & { device: Device };
 
@@ -50,8 +51,11 @@ export function describeUserAgent(ua: string, maxTouchPoints = 0): UaInfo {
 }
 
 interface Props {
-  /** `setDevice` replaces this device's record, as after a rename in Settings. */
-  children: (me: RegisteredMe, setDevice: (device: Device) => void) => ReactNode;
+  /**
+   * `setDevice` replaces this device's record, as after a rename in Settings or a change of
+   * "This browser is on"; `null` leaves this browser without a device, and a name is asked for.
+   */
+  children: (me: RegisteredMe, setDevice: (device: Device | null) => void) => ReactNode;
 }
 
 /** Loads `/me`; asks for a device name first when this browser is not registered yet. */
@@ -63,7 +67,11 @@ export function DeviceGate({ children }: Props) {
     setLoadError(null);
     for (;;) {
       try {
-        setMe(await api<Me>("/me"));
+        const me = await api<Me>("/me");
+        // The machine this browser was on is gone (removed while the page was closed): be the
+        // browser's own device again.
+        if (me.device === null && fallBackToBrowser()) continue;
+        setMe(me);
         return;
       } catch (e) {
         if (e instanceof SignedOutError) {
@@ -80,7 +88,7 @@ export function DeviceGate({ children }: Props) {
     void load();
   }, [load]);
 
-  const setDevice = useCallback((device: Device) => setMe((m) => m && { ...m, device }), []);
+  const setDevice = useCallback((device: Device | null) => setMe((m) => m && { ...m, device }), []);
 
   if (loadError) {
     return (

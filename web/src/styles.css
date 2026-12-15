@@ -80,6 +80,7 @@ body {
 
 button,
 input,
+select,
 textarea {
   font: inherit;
   color: inherit;
@@ -307,8 +308,12 @@ a.text-btn:hover,
 }
 
 .view-title {
+  min-width: 0;
+  overflow: hidden;
   font-size: 18px;
   font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .this-device {
@@ -479,6 +484,41 @@ a.text-btn:hover,
   padding: 0 10px;
 }
 
+/* Presence: a filled online dot, a hollow offline circle. Only ever on --surface (sidebar, menu
+   sheet, machine page): --offline is below 3:1 on a tinted card. */
+.dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.dot-online {
+  background: var(--online);
+}
+
+.dot-offline {
+  border: 2px solid var(--offline);
+  background: transparent;
+}
+
+/* "Could not load devices." with Try again. */
+.devices-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 0 10px;
+}
+
+.devices-error-text {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 3px solid var(--failed);
+  color: var(--text);
+  font-size: 14px;
+}
+
 /* The meter's track is the canvas colour, its fill the primary. */
 .storage-meter {
   display: block;
@@ -560,9 +600,10 @@ a.text-btn:hover,
   }
 }
 
-/* ---- Settings ---- */
+/* ---- Settings and a machine's page: sections on the canvas ---- */
 
-.settings-inner {
+.settings-inner,
+.page-inner {
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -571,7 +612,8 @@ a.text-btn:hover,
   padding: 16px 12px 24px;
 }
 
-.settings-section {
+.settings-section,
+.page-section {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -581,7 +623,8 @@ a.text-btn:hover,
   background: var(--surface);
 }
 
-.settings-heading {
+.settings-heading,
+.page-heading {
   font-size: 16px;
   font-weight: 700;
 }
@@ -592,13 +635,65 @@ a.text-btn:hover,
   gap: 6px;
 }
 
-.settings-form label {
+.settings-form label,
+.settings-label {
+  margin: 0;
   font-weight: 600;
 }
 
-.settings-note {
+/* A value shown, not edited (a machine's name). */
+.settings-value {
+  margin: 0;
+}
+
+.settings-note,
+.page-note {
   margin: 0;
   font-size: 14px;
+}
+
+.page-text {
+  margin: 0;
+}
+
+.machine-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-weight: 600;
+}
+
+.machine-status .device-note {
+  font-weight: 400;
+}
+
+/* Recent deliveries: the item's label, then its receipt words. */
+.delivery-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+}
+
+.delivery-line {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.delivery-label {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.delivery-line .muted {
+  overflow-wrap: anywhere;
 }
 
 /* Add a machine: the code in large monospace, then each command with its Copy button. */
@@ -1375,7 +1470,8 @@ audio.preview-media {
     padding: 16px 24px 20px;
   }
 
-  .settings-inner {
+  .settings-inner,
+  .page-inner {
     padding: 24px 24px 32px;
   }
 }
@@ -1427,8 +1523,18 @@ audio.preview-media {
   .field-error,
   .card-error,
   .composer-error,
+  .devices-error-text,
   .banner {
     border-left: 3px solid CanvasText;
+  }
+
+  /* The dots' fill and ring come back in system colours. */
+  .dot-online {
+    background: CanvasText;
+  }
+
+  .dot-offline {
+    border-color: CanvasText;
   }
 
   :focus-visible {
