@@ -109,7 +109,12 @@ def _parse_state(raw: bytes) -> tuple[dict[str, Any], list[str]]:
         body = json.loads(raw)
     except (ValueError, RecursionError):  # not UTF-8, not JSON, or nested past the parser
         raise _BadState from None
-    if not isinstance(body, dict) or set(body) != _STATE_KEYS:
+    if not isinstance(body, dict) or set(body) - {"notifies"} != _STATE_KEYS:
+        raise _BadState
+    # Optional (M5): the agent shows its own notification for each delivery, so the server
+    # sends no browser push for a notify delivery to it. A JSON boolean only, never 1 or null.
+    notifies = body.get("notifies")
+    if "notifies" in body and not isinstance(notifies, bool):
         raise _BadState
     # isinstance first: a JSON list or object is unhashable and would raise in the set lookup.
     if not isinstance(body["runs_as"], str) or body["runs_as"] not in RUNS_AS:
@@ -139,6 +144,8 @@ def _parse_state(raw: bytes) -> tuple[dict[str, Any], list[str]]:
         "home": _text(body["home"], MAX_STATE_TEXT),
         "roots": parsed_roots,
     }
+    if "notifies" in body:
+        state["notifies"] = notifies
     return state, list(dict.fromkeys(aliases))
 
 

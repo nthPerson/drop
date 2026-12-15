@@ -407,6 +407,10 @@ export const PUSH_STATE_TEXT = {
   on: "On. Items sent to this device raise a notification.",
 } as const;
 
+/** Settings → This device → Notifications, under the switch, on a machine whose agent shows its own. */
+export const AGENT_NOTIFIES_LINE =
+  "This machine's Drop agent shows a Windows notification for everything sent here, so this browser does not. Turned on, it tells you only when a delivery you asked for fails or expires.";
+
 /** The owner's requests about this device's notifications. */
 export type PushAction = "load" | "turn on" | "turn off" | "test";
 

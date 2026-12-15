@@ -1,13 +1,16 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { PUSH_STATE_TEXT, pushErrorText, pushTestText, type PushAction } from "../api/deliveries";
+import { AGENT_NOTIFIES_LINE, PUSH_STATE_TEXT, pushErrorText, pushTestText, type PushAction } from "../api/deliveries";
 import { sendTest, state as pushState, turnOff, turnOn, type PushState } from "../push/push";
 
 /**
  * Settings → This device → Notifications: a switch (a button with `aria-pressed`) where push can
  * work, one line saying what the state means, and "Send a test notification" while it is on.
  * A press calls `turnOn` at once, inside the tap, as iOS requires for its permission prompt.
+ * With `agentNotifies` (this browser is a machine whose agent shows its own notifications), a
+ * second line under the switch says what is left for it: the server pushes it only failed and
+ * expired deliveries. The switch is left as it is: off until pressed.
  */
-export function Notifications() {
+export function Notifications({ agentNotifies = false }: { agentNotifies?: boolean }) {
   const [current, setCurrent] = useState<PushState | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -15,6 +18,7 @@ export function Notifications() {
   // Set at once, before the re-render that shows `busy`: a second press in the same frame sees it.
   const inFlight = useRef(false);
   const lineId = useId();
+  const agentLineId = useId();
 
   useEffect(() => {
     let live = true;
@@ -66,6 +70,7 @@ export function Notifications() {
   };
 
   const switchable = current === "on" || current === "off";
+  const agentLine = switchable && agentNotifies;
   return (
     <div className="settings-form">
       <p className="settings-label">Notifications</p>
@@ -75,7 +80,7 @@ export function Notifications() {
             type="button"
             className="switch"
             aria-pressed={current === "on"}
-            aria-describedby={lineId}
+            aria-describedby={agentLine ? `${lineId} ${agentLineId}` : lineId}
             aria-disabled={busy || undefined}
             onClick={toggle}
           >
@@ -89,6 +94,11 @@ export function Notifications() {
       <p id={lineId} className="muted settings-note">
         {current ? PUSH_STATE_TEXT[current] : ""}
       </p>
+      {agentLine && (
+        <p id={agentLineId} className="muted settings-note">
+          {AGENT_NOTIFIES_LINE}
+        </p>
+      )}
       {error && (
         <p className="field-error" role="alert">
           {error}

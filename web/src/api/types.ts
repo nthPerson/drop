@@ -29,6 +29,9 @@ export interface AgentInfo {
   home: string;
   /** The folders it accepts, in the order it reported them. */
   roots: { alias: string; path: string; configured: string }[];
+  /** It shows its own (Windows) notification for each delivery, so the server pushes none to it;
+   * `null` from an agent that does not say (every Linux agent, and any before 0.6.0). */
+  notifies?: boolean | null;
 }
 
 /** An entry of `GET /api/v1/devices` (C7). */
