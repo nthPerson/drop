@@ -683,20 +683,53 @@ def test_enroll_replace_is_sent_only_with_the_flag(tmp_path):
     assert bodies[1]["replace"] is True
 
 
-def test_name_taken_hint_names_name_and_replace(tmp_path):
+def _taken(tmp_path, extra, *server, enrolled=False):
     def handler(request):
         return httpx.Response(409, json={"error": {
-            "code": "name_taken", "message": "A machine called lark-dev is enrolled."}})
+            "code": "name_taken", "message": "The name is taken.", **extra}})
 
-    code, out, _ = _mock_cli(tmp_path, handler, "enroll", "00000-00000", "--server",
-                             "http://127.0.0.1:8761", "--name", "lark-dev", "--json",
-                             enrolled=False)
+    code, out, _ = _mock_cli(tmp_path, handler, "enroll", "00000-00000", *server, "--name",
+                             "lark-dev", "--json", enrolled=enrolled)
     assert (code, out["error"]["code"]) == (5, "name_taken")
-    assert out["error"]["message"] == "A machine called lark-dev is enrolled."
-    assert out["error"]["hint"] == (
+    assert out["error"]["message"] == "The name is taken."
+    return out["error"]["hint"]
+
+
+def test_name_taken_by_a_machine_offers_replace_with_the_server(tmp_path):
+    hint = _taken(tmp_path, {"holder": "machine"}, "--server", "http://127.0.0.1:8761")
+    assert hint == (
         "Pick another name with --name NAME. If this machine takes the place of the one called "
-        "lark-dev, run drop enroll CODE --name lark-dev --replace.")
+        "lark-dev, run drop enroll CODE --server http://127.0.0.1:8761 --name lark-dev --replace.")
     assert not (tmp_path / "mock-cfg" / "config.json").exists()
+
+
+def test_name_taken_by_a_machine_without_server_leaves_it_out(tmp_path):
+    hint = _taken(tmp_path, {"holder": "machine"}, enrolled=True)
+    assert hint.endswith("run drop enroll CODE --name lark-dev --replace.")
+
+
+@pytest.mark.parametrize("kind", ["browser", "phone"])
+def test_name_taken_by_a_browser_or_phone_never_offers_replace(tmp_path, kind):
+    hint = _taken(tmp_path, {"holder": kind}, "--server", "http://127.0.0.1:8761")
+    assert "--replace" not in hint
+    assert hint == (f"A {kind} has this name: rename it on that {kind} in the web app "
+                    "(Settings → This device), or pick another name with --name NAME.")
+
+
+def test_name_taken_by_an_alias_names_the_machine_and_its_remedy(tmp_path):
+    hint = _taken(tmp_path, {"holder": "alias", "machine": "mf-pc"},
+                  "--server", "http://127.0.0.1:8761")
+    assert "--replace" not in hint
+    assert hint == ("lark-dev is an alias of mf-pc: on mf-pc, run drop agent alias remove "
+                    "lark-dev and restart its agent, or pick another name with --name NAME.")
+
+
+@pytest.mark.parametrize("extra", [{}, {"holder": "toaster"}, {"holder": 7},
+                                   {"holder": "alias", "machine": ["x"]}])
+def test_name_taken_from_a_server_that_does_not_say_who_holds_it(tmp_path, extra):
+    hint = _taken(tmp_path, extra, "--server", "http://127.0.0.1:8761")
+    assert "--replace" not in hint and hint.startswith(
+        "Pick another name with --name NAME" if extra.get("holder") != "alias" else "lark-dev")
 
 
 @pytest.mark.parametrize("damage", [b"\xff\xfe not utf-8\n", "unreadable"])

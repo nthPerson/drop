@@ -43,12 +43,14 @@ def test_agent_routes_exist_only_on_T(client, method, path):
 def test_state_report_is_stored_and_listed(mclient, client, conn):
     state = {"version": "0.3.0", "platform": "linux", "runs_as": "systemd", "home": "/home/o",
              "roots": [{"alias": "inbox", "path": "/home/o/Drop", "configured": "~/Drop"}], "aliases": ["mf-pc-wsl"]}
+    updates = "SELECT count(*) FROM events WHERE type='device.updated'"
+    enrolled = conn.execute(updates).fetchone()[0]  # the enrolment's own
     assert mclient.put("/api/v1/agent/state", json=state).json() == {"aliases_refused": []}
     dev = next(d for d in client.get("/api/v1/devices").json()["devices"] if d["name"] == "lark-dev")
     assert dev["agent"]["roots"][0]["path"] == "/home/o/Drop" and dev["aliases"] == ["mf-pc-wsl"]
     assert dev["online"] is False
     mclient.put("/api/v1/agent/state", json=state)  # unchanged -> no second device.updated
-    assert conn.execute("SELECT count(*) FROM events WHERE type='device.updated'").fetchone()[0] == 1
+    assert conn.execute(updates).fetchone()[0] == enrolled + 1
 
 
 def test_device_list_shape(mclient, client, machine, device):
@@ -64,10 +66,12 @@ def test_device_list_shape(mclient, client, machine, device):
 
 
 def test_a_changed_state_is_an_update_and_its_roots_are_used(mclient, dclient, machine, conn):
+    since = conn.execute("SELECT coalesce(max(seq), 0) FROM events").fetchone()[0]
     mclient.put("/api/v1/agent/state", json=STATE)
     roots = [*STATE["roots"], {"alias": "desk", "path": "/home/o/Desktop", "configured": "~/Desktop"}]
     mclient.put("/api/v1/agent/state", json={**STATE, "roots": roots})
-    rows = conn.execute("SELECT device_id, item_id FROM events WHERE type='device.updated'").fetchall()
+    rows = conn.execute("SELECT device_id, item_id FROM events WHERE type='device.updated'"
+                        " AND seq > ?", (since,)).fetchall()
     assert [tuple(r) for r in rows] == [(machine.device["id"], None)] * 2
     r = dclient.post("/api/v1/items", json={"kind": "text", "text": "t",
         "deliver": {"to": machine.device["id"], "mode": "folder", "root": "downloads"}})
@@ -504,8 +508,8 @@ def test_agent_stream_marks_online_and_carries_only_own_deliveries(app, tailnet_
     mine = conn.execute("SELECT item_id FROM deliveries WHERE target_device_id = ?", (me,)).fetchone()[0]
     assert data["item_id"] == mine and set(data) == {"seq", "type", "item_id", "at"}
     assert _online(devices, "lark-dev") is False
-    rows = conn.execute("SELECT type FROM events WHERE device_id = ? AND type LIKE 'device.%' ORDER BY seq",
-                        (me,)).fetchall()
+    rows = conn.execute("SELECT type FROM events WHERE device_id = ? AND type IN"
+                        " ('device.online', 'device.offline') ORDER BY seq", (me,)).fetchall()
     assert [r[0] for r in rows] == ["device.online", "device.offline"]
     last_seen = conn.execute("SELECT last_seen_at FROM devices WHERE id = ?", (me,)).fetchone()[0]
     assert last_seen is not None

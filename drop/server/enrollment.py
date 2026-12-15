@@ -24,7 +24,7 @@ from drop.common.timeutil import now_utc, to_iso
 from drop.server import db
 from drop.server.access import require_owner
 from drop.server.client_dist import find_wheel
-from drop.server.device_names import taken_by_another
+from drop.server.device_names import alias_holder, taken_by_another
 from drop.server.errors import ApiError
 from drop.server.events import EventLog
 
@@ -95,22 +95,28 @@ def _bad_code() -> ApiError:
     return ApiError(403, "bad_code", "This code is wrong, used or expired.")
 
 
+# A 409 `name_taken` carries `holder` (`machine`, `browser`, `phone` or `alias`; for `alias`
+# also `machine`, the machine whose alias it is), so a client can word the way out: only a live
+# machine's name can be taken over with `replace`.
 def _machine_name_taken(name: str) -> ApiError:
     return ApiError(
         409, "name_taken",
         f"A machine called {name} is already enrolled. Pick another name with --name, or add "
         "--replace if this machine takes its place.",
+        holder="machine",
     )
 
 
-def _other_name_taken() -> ApiError:
+def _other_name_taken(kind: str) -> ApiError:
     return ApiError(409, "name_taken",
-                    "A browser or phone already has this name. Pick another with --name.")
+                    "A browser or phone already has this name. Pick another with --name.",
+                    holder=kind)
 
 
-def _alias_taken(name: str) -> ApiError:
+def _alias_taken(name: str, machine: str | None) -> ApiError:
     return ApiError(409, "name_taken",
-                    f"{name} is another machine's alias. Pick another name with --name.")
+                    f"{name} is another machine's alias. Pick another name with --name.",
+                    holder="alias", **({"machine": machine} if machine is not None else {}))
 
 
 def redeem_code(
@@ -131,9 +137,10 @@ def redeem_code(
     (409 `name_taken`). Everything happens in one transaction, so a refusal leaves the code
     unused.
 
-    A replaced or revived machine takes the enrolled (lower-case) name, forgets its old agent's
-    report and aliases (its new agent reports its own), and gets one `device.updated`, which
-    `events` announces after the commit. The caller ends the streams of the old token."""
+    A replaced or revived machine takes the enrolled (lower-case) name and forgets its old
+    agent's report and aliases (its new agent reports its own). Every enrolment appends one
+    `device.updated` for the machine, which `events` announces after the commit. The caller ends
+    the streams of the old token."""
     events = EventLog(conn) if events is None else events
     machine_name = name.strip().lower() if isinstance(name, str) else ""
     if not MACHINE_NAME.fullmatch(machine_name):
@@ -163,12 +170,14 @@ def redeem_code(
             (machine_name,),
         ).fetchone()
         if holder is not None and holder["kind"] != "machine":
-            raise _other_name_taken()
+            raise _other_name_taken(holder["kind"])
         if holder is not None and holder["revoked_at"] is None and not replace:
             raise _machine_name_taken(machine_name)
         if taken_by_another(conn, machine_name,
                             except_id=None if holder is None else holder["id"]):
-            raise _alias_taken(machine_name)  # the name itself is the holder's alone
+            # The name itself is the holder's alone, so another device has it as an alias.
+            raise _alias_taken(machine_name, alias_holder(
+                conn, machine_name, except_id=None if holder is None else holder["id"]))
         if holder is None:
             device_id, replaced = new_id(), False
             conn.execute(
@@ -183,7 +192,8 @@ def redeem_code(
                 " aliases = '[]', agent_state = NULL WHERE id = ?",
                 (machine_name, token_hash(token), platform, device_id),
             )
-            events.append("device.updated", device_id=device_id, actor=device_id)
+        # A new row too: other tabs' device lists and the "To:" picker show the machine at once.
+        events.append("device.updated", device_id=device_id, actor=device_id)
         conn.execute(
             "UPDATE enroll_codes SET device_id = ? WHERE id = ?", (device_id, claimed[0]["id"])
         )

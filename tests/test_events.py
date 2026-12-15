@@ -7,7 +7,9 @@ def test_append_and_since(conn):
 
 def test_item_create_emits_event(dclient, conn):
     dclient.post("/api/v1/items", json={"kind": "text", "text": "x"})
-    assert conn.execute("SELECT type FROM events").fetchone()[0] == "item.created"
+    # (registering the browser appended a `device.updated` before it)
+    assert conn.execute("SELECT type FROM events WHERE type LIKE 'item.%'").fetchone()[0] \
+        == "item.created"
 
 def test_sse_frames_replay_then_ping(conn):
     import asyncio

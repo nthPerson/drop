@@ -144,11 +144,13 @@ def test_pin_on_create_and_idempotent_pin(dclient, conn):
     it = dclient.post("/api/v1/items", json={"kind": "text", "text": "x", "pin": True}).json()
     assert it["pinned"] is True and it["expires_at"] is None
     assert dclient.put(f"/api/v1/items/{it['id']}/pin", json={}).json()["pinned"] is True
-    types = [r[0] for r in conn.execute("SELECT type FROM events ORDER BY seq")]
+    types = [r[0] for r in conn.execute("SELECT type FROM events WHERE type LIKE 'item.%'"
+                                        " ORDER BY seq")]
     assert types == ["item.created"]  # pinning a pinned item changes nothing
     dclient.delete(f"/api/v1/items/{it['id']}/pin")
     dclient.delete(f"/api/v1/items/{it['id']}")
-    types = [r[0] for r in conn.execute("SELECT type FROM events ORDER BY seq")]
+    types = [r[0] for r in conn.execute("SELECT type FROM events WHERE type LIKE 'item.%'"
+                                        " ORDER BY seq")]
     assert types == ["item.created", "item.updated", "item.deleted"]
 
 
@@ -278,7 +280,8 @@ def test_update_and_delete_events_record_the_acting_device(dclient, device, conn
     assert dclient.put(f"/api/v1/items/{item['id']}/pin", json={}).status_code == 200
     assert dclient.delete(f"/api/v1/items/{item['id']}/pin").status_code == 200
     assert dclient.delete(f"/api/v1/items/{item['id']}").status_code == 204
-    rows = conn.execute("SELECT type, device_id FROM events ORDER BY seq").fetchall()
+    rows = conn.execute("SELECT type, device_id FROM events WHERE type LIKE 'item.%'"
+                        " ORDER BY seq").fetchall()
     assert [tuple(r) for r in rows] == [
         ("item.created", device["id"]), ("item.updated", device["id"]),
         ("item.updated", device["id"]), ("item.deleted", device["id"]),

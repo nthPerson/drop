@@ -117,3 +117,24 @@ def test_a_machine_keeps_its_name(client, machine, device):
     assert names[machine.device["id"]] == "lark-dev"
     r = client.patch(f"/api/v1/devices/{device['id']}", json={"name": "Kitchen"})
     assert r.status_code == 200 and r.json()["name"] == "Kitchen"
+
+
+def _device_updates(conn):
+    return [r[0] for r in conn.execute(
+        "SELECT device_id FROM events WHERE type = 'device.updated' ORDER BY seq")]
+
+
+def test_registering_a_browser_appends_one_device_update(client, conn):
+    did = _create(client).json()["id"]
+    assert _device_updates(conn) == [did]
+    assert _create(client).status_code == 409  # a refusal appends nothing
+    assert _device_updates(conn) == [did]
+
+
+def test_renaming_a_browser_appends_one_device_update(client, conn):
+    did = _create(client).json()["id"]
+    other = _create(client, name="Other").json()["id"]
+    assert client.patch(f"/api/v1/devices/{did}", json={"name": "Work laptop"}).status_code == 200
+    assert _device_updates(conn) == [did, other, did]
+    assert client.patch(f"/api/v1/devices/{did}", json={"name": "Other"}).status_code == 409
+    assert _device_updates(conn) == [did, other, did]

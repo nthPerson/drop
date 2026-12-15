@@ -41,8 +41,12 @@ def _name_taken() -> ApiError:
     return ApiError(409, "name_taken", "Another device already has this name.")
 
 
+def _events(request: Request, conn: sqlite3.Connection) -> EventLog:
+    return EventLog(conn, request.app.state.broker)
+
+
 @router.post("/devices", status_code=201)
-def create_device(body: JsonObject, conn: Conn) -> dict[str, str]:
+def create_device(body: JsonObject, request: Request, conn: Conn) -> dict[str, str]:
     name = _name(body.get("name"))
     kind = body.get("kind")
     # isinstance first: a JSON list or object is unhashable and would raise in the set lookup.
@@ -52,12 +56,15 @@ def create_device(body: JsonObject, conn: Conn) -> dict[str, str]:
     if not isinstance(platform, str) or len(platform) > _MAX_PLATFORM:
         raise ApiError(422, "bad_platform", f"A platform has at most {_MAX_PLATFORM} characters.")
     device_id = new_id()
+    events = _events(request, conn)
     try:
-        with db.tx(conn):
+        with events.tx():
             conn.execute(
                 "INSERT INTO devices (id, name, kind, platform, created_at) VALUES (?, ?, ?, ?, ?)",
                 (device_id, name, kind, platform.strip(), to_iso(now_utc())),
             )
+            # Other tabs' device lists follow at once (Settings, "This browser is on").
+            events.append("device.updated", device_id=device_id, actor=device_id)
     except sqlite3.IntegrityError:  # the name, ignoring case, is another device's
         raise _name_taken() from None
     return {"id": device_id, "name": name, "kind": kind}
@@ -156,12 +163,19 @@ def revoke_device(
 
 
 @router.patch("/devices/{device_id}")
-def rename_device(device_id: str, body: JsonObject, conn: Conn) -> dict[str, str]:
+def rename_device(
+    device_id: str,
+    body: JsonObject,
+    request: Request,
+    identity: Annotated[Identity, Depends(require_owner)],
+    conn: Conn,
+) -> dict[str, str]:
     if not is_id(device_id):
         raise not_found()
     name = _name(body.get("name"))
+    events = _events(request, conn)
     try:
-        with db.tx(conn):
+        with events.tx():
             row = conn.execute(
                 "SELECT kind FROM devices WHERE id = ? AND revoked_at IS NULL", (device_id,)
             ).fetchone()
@@ -177,6 +191,7 @@ def rename_device(device_id: str, body: JsonObject, conn: Conn) -> dict[str, str
                 "UPDATE devices SET name = ? WHERE id = ? RETURNING id, name, kind",
                 (name, device_id),
             ).fetchall()
+            events.append("device.updated", device_id=device_id, actor=identity.device_id or "")
     except sqlite3.IntegrityError:  # the name, ignoring case, is another device's
         raise _name_taken() from None
     return dict(rows[0])

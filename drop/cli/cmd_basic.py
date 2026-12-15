@@ -155,12 +155,30 @@ def _code_spent(error: CliError) -> CliError:
                                 "and run drop enroll again.")
 
 
-def _name_taken(error: CliError, name: str) -> CliError:
-    """`error` with the way out: another name, or `--replace` (the code was not used)."""
-    return CliError(error.code, error.message, exit_code=error.exit_code,
-                    hint=f"Pick another name with --name NAME. If this machine takes the place "
-                         f"of the one called {name}, run drop enroll CODE --name {name} "
-                         "--replace.")
+_ANOTHER_NAME = "pick another name with --name NAME."
+
+
+def _name_taken(error: CliError, name: str, server: str | None) -> CliError:
+    """`error` with the way out the server's `holder` allows (the code was not used): `--replace`
+    only when a live machine holds the name; a browser or phone is renamed on that device; an
+    alias is removed on the machine that has it. `server`: the `--server` the command needed."""
+    holder = error.details.get("holder")
+    if holder == "machine":
+        where = f" --server {server}" if server is not None else ""
+        hint = (f"Pick another name with --name NAME. If this machine takes the place of the one "
+                f"called {name}, run drop enroll CODE{where} --name {name} --replace.")
+    elif holder in ("browser", "phone"):
+        hint = (f"A {holder} has this name: rename it on that {holder} in the web app (Settings → "
+                f"This device), or {_ANOTHER_NAME}")
+    elif holder == "alias":
+        machine = error.details.get("machine")
+        on = f"on {machine}," if isinstance(machine, str) else "on the machine that has it,"
+        hint = (f"{name} is an alias of {machine if isinstance(machine, str) else 'a machine'}: "
+                f"{on} run drop agent alias remove {name} and restart its agent, or "
+                f"{_ANOTHER_NAME}")
+    else:  # a server that does not say: nothing that may not work
+        hint = "Pick another name with --name NAME."
+    return CliError(error.code, error.message, exit_code=error.exit_code, hint=hint)
 
 
 def enroll(args: argparse.Namespace, ctx: Context) -> Result:
@@ -192,7 +210,7 @@ def enroll(args: argparse.Namespace, ctx: Context) -> Result:
         answer = ctx.client(server, None).post_any("/api/v1/enroll", request)
     except CliError as error:
         if error.code == "name_taken":
-            raise _name_taken(error, name) from None
+            raise _name_taken(error, name, server if args.server is not None else None) from None
         raise
     try:
         device, token, replaced = _enrolled(answer)

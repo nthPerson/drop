@@ -339,7 +339,7 @@ def test_reviving_onto_a_name_that_became_an_alias_is_refused(conn):
     assert conn.execute("SELECT used_at FROM enroll_codes WHERE id = ?", (m.id,)).fetchone()[0] is None
 
 
-def test_replace_and_revive_append_one_device_update_after_the_commit(conn, settings):
+def test_every_enrolment_appends_one_device_update_after_the_commit(conn, settings):
     from drop.server import db
     from drop.server.events import Broker, EventLog
 
@@ -357,14 +357,47 @@ def test_replace_and_revive_append_one_device_update_after_the_commit(conn, sett
     events = EventLog(conn, Spy())
     now = now_utc()
     new = en.redeem_code(conn, en.mint_code(conn, now).code, "box", "linux", now, events=events)
-    assert seen_at_notify == []  # a new machine appends nothing, as in M1
+    # A new machine too, so other tabs' device lists and the "To:" picker show it at once.
+    assert seen_at_notify == [1]
     en.redeem_code(conn, en.mint_code(conn, now).code, "box", "linux", now, replace=True,
                    events=events)
     conn.execute("UPDATE devices SET revoked_at = ? WHERE id = ?", (to_iso(now), new.device["id"]))
     en.redeem_code(conn, en.mint_code(conn, now).code, "box", "linux", now, events=events)
-    rows = conn.execute("SELECT type, device_id, item_id FROM events").fetchall()
-    assert [tuple(r) for r in rows] == [("device.updated", new.device["id"], None)] * 2
-    assert seen_at_notify == [1, 2]
+    rows = conn.execute("SELECT type, device_id, item_id, actor FROM events").fetchall()
+    assert [tuple(r) for r in rows] == [("device.updated", new.device["id"], None,
+                                         new.device["id"])] * 3
+    assert seen_at_notify == [1, 2, 3]
     with pytest.raises(ApiError):  # a refusal appends nothing
         en.redeem_code(conn, en.mint_code(conn, now).code, "box", "linux", now, events=events)
-    assert conn.execute("SELECT count(*) FROM events").fetchone()[0] == 2
+    assert conn.execute("SELECT count(*) FROM events").fetchone()[0] == 3
+
+
+# --- final fix wave, B2: the 409 says who holds the name ----------------------------------------
+
+
+@pytest.mark.parametrize("holder", ["machine", "browser", "phone", "alias"])
+def test_name_taken_says_who_holds_the_name(conn, client, holder):
+    now = now_utc()
+    if holder == "machine":
+        en.redeem_code(conn, en.mint_code(conn, now).code, "box", "linux", now)
+    elif holder == "alias":
+        _m1_machine(conn, "mf-pc", aliases='["box"]')
+    else:
+        client.post("/api/v1/devices", json={"name": "Box", "kind": holder})
+    with pytest.raises(ApiError) as err:
+        en.redeem_code(conn, en.mint_code(conn, now).code, "box", "linux", now)
+    assert (err.value.code, err.value.extra["holder"]) == ("name_taken", holder)
+    if holder == "alias":
+        assert err.value.extra["machine"] == "mf-pc"
+    else:
+        assert "machine" not in err.value.extra
+
+
+def test_name_taken_on_the_wire_keeps_code_and_message_beside_the_holder(conn, tclient):
+    _m1_machine(conn, "mf-pc", aliases='["box"]')
+    code = en.mint_code(conn, now_utc()).code
+    r = tclient.post("/api/v1/enroll", json={"code": code, "name": "box", "platform": "linux"})
+    assert r.status_code == 409
+    error = r.json()["error"]
+    assert error["code"] == "name_taken" and "alias" in error["message"]
+    assert (error["holder"], error["machine"]) == ("alias", "mf-pc")

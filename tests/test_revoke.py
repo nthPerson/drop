@@ -149,10 +149,12 @@ def test_revoke_appends_one_device_update_after_the_commit(app, client, machine,
             other.close()
         real_notify()
     monkeypatch.setattr(app.state.broker, "notify", notify)
+    since = conn.execute("SELECT coalesce(max(seq), 0) FROM events").fetchone()[0]  # enrolment's
     assert client.delete(f"/api/v1/devices/{me}").status_code == 204
-    rows = conn.execute("SELECT type, device_id, item_id FROM events").fetchall()
+    rows = conn.execute("SELECT type, device_id, item_id FROM events WHERE seq > ?",
+                        (since,)).fetchall()
     assert [tuple(r) for r in rows] == [("device.updated", me, None)]
-    assert seen_at_notify == [1]
+    assert seen_at_notify == [2]  # the enrolment's and the revoke's
 
 
 @pytest.mark.parametrize("path", ["/api/v1/agent/events", "/api/v1/events"])
