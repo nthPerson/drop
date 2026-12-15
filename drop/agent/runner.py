@@ -163,7 +163,7 @@ class Agent:
         self.poll_s = poll_s
         self.hooks = hooks
         self.paused = paused
-        self.server_version: tuple[int, int, int] | None = None  # from `/me`, once checked
+        self.server_version: tuple[int, int, int] | None = None  # from `/me`, as last checked
         self.stopped_by: str | None = None  # the code `run` stopped with, when not 0
         self._compact_at = JOURNAL_COMPACT_BYTES
         self._last_drain = clock()
@@ -177,6 +177,9 @@ class Agent:
         self._kept: list[Claimed] = []  # claims a lost connection cut short, settled on reconnect
         self._next_machines = float("-inf")  # when the hooks are next given the device list
         self._marked_paused = False  # the status file says paused
+        self._web_url: str | None = None  # as last recorded in this run's status file
+        self._next_paused_check = float("-inf")  # while paused: when `/me` may be asked again
+        self._reported_claim: str | None = None  # the claim whose receipt was reported last
         api.on_renew = self._beat  # a long write renews its claim every 30 s: a sign of life
 
     # --- the loop ------------------------------------------------------------------------------
@@ -185,12 +188,18 @@ class Agent:
         """Runs until `stop` is set (0), the server refuses this machine's token (3), or the
         server or this client is too old for the other (5). Any other failure to reach the
         server is waited out, backing off through `BACKOFF_S`. While paused it waits, polling
-        every `PAUSE_POLL_S` and beating, with no connection to the server."""
+        every `PAUSE_POLL_S` and beating, without the event stream; it asks `/me` only for the
+        server's web address (`_check_while_paused`).
+
+        The server is checked again before each state report (at start, and after every
+        reconnect that followed a failure), so `notifies` always follows the version of the
+        server the report goes to."""
         self.stopped_by, self._standing, self._stop_event = None, None, stop
         self._started_at, self._begun = now_utc(), False
-        self._marked_paused = False
+        self._marked_paused, self._web_url = False, None
+        self._next_paused_check = float("-inf")
         self._status(connected=False, connected_since=None, last_error=None, paused=False)
-        failures, checked, started, report_due = 0, False, False, True
+        failures, started, report_due = 0, False, True
         while not stop.is_set():
             if self._is_paused():
                 if not self._marked_paused:
@@ -198,6 +207,7 @@ class Agent:
                                                        connected_since=None)
                     if self._marked_paused:
                         log.info("paused")
+                self._check_while_paused()
                 self.sleep(PAUSE_POLL_S)
                 self._beat()
                 continue
@@ -208,10 +218,8 @@ class Agent:
             self._up_since = None
             error_code = None
             try:
-                if not checked:
-                    self._check_server()
-                    checked = True
-                if report_due:  # at start, and after a failure: the server may have lost it
+                if report_due:  # at start, and after a failure: the server may have lost it,
+                    self._check_server()  # or changed version
                     self._report_state()
                     report_due = False
                     self._machines()
@@ -270,7 +278,23 @@ class Agent:
         if version is None or version < MIN_SERVER_VERSION:
             raise _Stopped(EXIT_REFUSED, "server_too_old")
         self.server_version = version
-        self._status(web_url=web_origin(server.get("web_url")))
+        web_url = web_origin(server.get("web_url"))
+        if self._status(web_url=web_url):
+            self._web_url = web_url
+
+    def _check_while_paused(self) -> None:
+        """While paused and the status has no web address (an agent that starts paused never
+        connects), asks `/me` at once and then at most every `MACHINES_S`. Any failure, even
+        one that would end the run, is left for the end of the pause."""
+        if self._web_url is not None or self.clock() < self._next_paused_check:
+            return
+        self._next_paused_check = self.clock() + MACHINES_S
+        try:
+            self._check_server()
+        except _Stopped as ended:
+            log.info("paused: server check: %s", ended.code)
+        except CliError as error:
+            log.info("paused: server check: %s", _code(error))
 
     def _is_paused(self) -> bool:
         try:
@@ -386,7 +410,8 @@ class Agent:
                     continue
                 self.handle(claimed)
             except CliError as error:
-                if claimed is not None and error.exit_code == EXIT_UNREACHABLE:
+                if claimed is not None and error.exit_code == EXIT_UNREACHABLE \
+                        and claimed.claim != self._reported_claim:
                     self._kept.append(claimed)  # the claim is still ours: settle it on reconnect
                 if _goes_up(error):
                     raise
@@ -407,7 +432,9 @@ class Agent:
                 self.handle(c)
             except CliError as error:
                 if _goes_up(error):
-                    raise  # still kept
+                    if c.claim == self._reported_claim:
+                        self._kept.pop(0)  # reported: only a hook's error came after it
+                    raise  # otherwise still kept
                 log.warning("delivery %s: %s", c.delivery["id"], _code(error))
             self._kept.pop(0)
 
@@ -480,6 +507,7 @@ class Agent:
                         "holds the claim", delivery_id, attempt,
                         len(result.placed) if result else 0)
             return
+        self._reported_claim = c.claim
         self._journal(self.journal.reported, delivery_id, attempt)
         log.info("delivery %s attempt %d: delivered, placed=%d renamed=%d", delivery_id, attempt,
                  len(result.placed) if result else 0, len(result.renames) if result else 0)

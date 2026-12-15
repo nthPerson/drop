@@ -969,7 +969,9 @@ def test_run_desktop_refused_off_windows(cli):
     assert r.code == 5 and r.out["error"]["code"] == "windows_only"
 
 
-def test_doctor_says_paused(enrolled_cli, tailnet_app, tmp_path):
+def _doctor_with_agent_status(tailnet_app, tmp_path, **status):
+    """`drop doctor --json` on a machine with `agent.toml` and a fresh status file holding
+    `status`; returns (exit code, checks by name)."""
     import os
 
     from drop.agent.files import agent_files
@@ -982,12 +984,33 @@ def test_doctor_says_paused(enrolled_cli, tailnet_app, tmp_path):
                "HOME": str(home), "USERPROFILE": str(home)}
     save_config(tmp_path / "cfg", {"inbox": "~/Drop"}, [], [])
     write_status(agent_files(tmp_path / "cfg").status, pid=os.getpid(), runs_as="startup",
-                 started_at=now_utc(), heartbeat_at=now_utc(), connected=False, paused=True)
+                 started_at=now_utc(), heartbeat_at=now_utc(), **status)
     out = io.StringIO()
     with TestClient(tailnet_app, base_url="http://127.0.0.1:8761") as http:
         code = main(["doctor", "--json"], http=http, environ=environ, stdin=io.StringIO(""),
                     stdout=out, stderr=io.StringIO())
-    checks = {c["name"]: c for c in json.loads(out.getvalue())["checks"]}
+    return code, {c["name"]: c for c in json.loads(out.getvalue())["checks"]}
+
+
+def test_doctor_says_paused(enrolled_cli, tailnet_app, tmp_path):
+    code, checks = _doctor_with_agent_status(tailnet_app, tmp_path, connected=False, paused=True)
     assert code == 0, checks
     assert checks["agent"]["ok"] and "Paused (drop agent resume)." in checks["agent"]["detail"]
     assert checks["presence"]["ok"]  # a paused agent's stream is closed: not a failure
+
+
+def test_doctor_reads_an_unreadable_pause_flag_as_not_paused(enrolled_cli, tailnet_app, tmp_path,
+                                                            monkeypatch):
+    exists = Path.exists
+
+    def refusing(self, *args, **kwargs):
+        if self.name == "paused":
+            raise PermissionError(13, "Permission denied")
+        return exists(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", refusing)
+    code, checks = _doctor_with_agent_status(tailnet_app, tmp_path, connected=False,
+                                             paused=False)
+    assert code == 5
+    assert checks["agent"]["ok"] is False and "Paused" not in checks["agent"]["detail"]
+    assert "not connected" in checks["agent"]["detail"]  # checked as any other agent: no crash

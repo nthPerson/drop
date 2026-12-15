@@ -379,7 +379,7 @@ class _Doctor:
             since = "" if age is None else f" ({_age(status['heartbeat_at'], now)} ago)"
             raise _agent_not_running(f"The agent's last heartbeat is too old{since}: it is not "
                                      "running, or it is stuck.")
-        self.paused = status.get("paused") is True or files.paused.exists()
+        self.paused = status.get("paused") is True or _flag_set(files.paused)
         connected = status.get("connected") is True
         if not connected and not self.paused:  # a pause closes the stream: not a failure
             last = status.get("last_error")
@@ -436,6 +436,15 @@ def _bounded(sentences: list[str]) -> str:
              for s in sentences[:MAX_PROBLEMS]]
     rest = len(sentences) - len(shown)
     return " ".join(shown) + (f" … and {rest} more." if rest else "")
+
+
+def _flag_set(path: Path) -> bool:
+    """Whether the flag file exists; one that cannot be looked at counts as not set (on Python
+    3.12 and 3.13 `Path.exists` raises on a permission error)."""
+    try:
+        return path.exists()
+    except OSError:
+        return False
 
 
 def _agent_not_running(message: str) -> CliError:

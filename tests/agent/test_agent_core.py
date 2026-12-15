@@ -1044,6 +1044,44 @@ def test_a_hook_error_that_goes_up_is_raised_after_the_receipt(agent, deliver_to
     assert dclient.get(f"/api/v1/deliveries/{d['id']}").json()["status"] == "delivered"
 
 
+def test_a_hook_error_that_goes_up_leaves_no_claim_to_settle(agent, deliver_to_machine, dclient,
+                                                             monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    hooks = agent.hooks = _Hooks()
+    hooks.raises = CliError("unreachable", "The Drop server cannot be reached.", exit_code=4)
+    completes = []
+    complete = agent.api.complete
+    monkeypatch.setattr(agent.api, "complete",
+                        lambda c, result: completes.append(c.claim) or complete(c, result))
+    deliver_to_machine("a.txt", b"a")
+    with pytest.raises(CliError):
+        agent.drain()
+    hooks.raises = None
+    assert agent._kept == [] and agent.drain() == 0
+    assert len(completes) == 1 and "not reported" not in caplog.text
+
+
+def test_a_hook_error_that_goes_up_while_settling_drops_the_kept_claim(agent, deliver_to_machine,
+                                                                       dclient, monkeypatch,
+                                                                       caplog):
+    caplog.set_level(logging.INFO)
+    d = deliver_to_machine("a.txt", b"a")
+    agent.perform_raises = CliError("unreachable", "The Drop server cannot be reached.",
+                                    exit_code=4)
+    with pytest.raises(CliError):
+        agent.drain()  # the write is cut short: the claim is kept
+    assert len(agent._kept) == 1
+    agent.perform_raises = None
+    agent.journal.written(d["id"], 1, DeliveryResult("/x/a.txt", ["a.txt"], []))
+    hooks = agent.hooks = _Hooks()
+    hooks.raises = CliError("unreachable", "The Drop server cannot be reached.", exit_code=4)
+    with pytest.raises(CliError):
+        agent.drain()  # settled: delivered, then the hook's error goes up
+    assert dclient.get(f"/api/v1/deliveries/{d['id']}").json()["status"] == "delivered"
+    hooks.raises = None
+    assert agent._kept == [] and agent.drain() == 0 and "not reported" not in caplog.text
+
+
 def _recording_reports(agent, monkeypatch, order):
     def report(state):
         order.append(("state", state))
@@ -1148,3 +1186,81 @@ def test_agent_api_devices_refuses_other_shapes(body):
         with pytest.raises(CliError) as caught:
             api.devices()
     assert caught.value.code == "bad_response"
+
+
+def test_notifies_follows_server_version_across_reconnect(agent, monkeypatch):
+    agent.clock, agent.hooks = _FakeClock(), _Hooks()
+    versions, reports, stop = ["0.6.0", "0.5.0", "0.6.0"], [], threading.Event()
+    answered = []
+
+    def me():
+        answered.append(versions[min(len(answered), len(versions) - 1)])
+        return {"server": {"version": answered[-1]}}
+
+    def report(state):
+        reports.append((answered[-1], "notifies" in state))
+        return []
+
+    monkeypatch.setattr(agent.api, "me", me)
+    monkeypatch.setattr(agent.api, "report_state", report)
+    _fake_stream(agent, monkeypatch, [[], [], []])  # each ends at once: a reconnect
+
+    def sleep(seconds):
+        agent.sleeps.append(seconds)
+        if len(agent.sleeps) == 3:
+            stop.set()
+
+    agent.sleep = sleep
+    assert agent.run(stop) == 0
+    assert reports == [("0.6.0", True), ("0.5.0", False), ("0.6.0", True)]
+
+
+@pytest.mark.parametrize("first", ["unreachable", "bad_token", "0.2.0"])
+def test_paused_start_checks_the_server_for_web_url(agent, monkeypatch, first):
+    agent.clock = _FakeClock()
+    _pause_switch(agent)
+    calls, stop = [], threading.Event()
+
+    def me():
+        calls.append("me")
+        if len(calls) == 1 and first == "unreachable":
+            raise CliError("unreachable", "The Drop server cannot be reached.", exit_code=4)
+        if len(calls) == 1 and first == "bad_token":
+            raise CliError("bad_token", "The token is not valid.", exit_code=3)
+        version = first if len(calls) == 1 else "0.6.0"
+        return {"server": {"version": version, "web_url": "https://drop.example.com"}}
+
+    monkeypatch.setattr(agent.api, "me", me)
+    for name in ("claim", "report_state", "pending", "stream", "devices"):
+        monkeypatch.setattr(agent.api, name, lambda *a, _n=name: calls.append(_n))
+
+    def sleep(seconds):
+        agent.sleeps.append(seconds)
+        agent.clock.now += 200
+        if len(agent.sleeps) == 5:
+            stop.set()
+
+    agent.sleep = sleep
+    assert agent.run(stop) == 0  # a failure while paused stops nothing
+    # tried at once, again 300 s later (the first failed), then not again: web_url is known
+    assert calls == ["me", "me"]
+    status = _status_of(agent)
+    assert (status["web_url"], status["paused"], status["last_error"]) == (
+        "https://drop.example.com", True, None)
+
+
+def test_paused_start_with_web_url_known_checks_once(agent, monkeypatch):
+    agent.clock = _FakeClock()
+    _pause_switch(agent)
+    calls, stop = [], threading.Event()
+    monkeypatch.setattr(agent.api, "me", lambda: calls.append("me") or {
+        "server": {"version": "0.6.0", "web_url": "https://drop.example.com"}})
+
+    def sleep(seconds):
+        agent.clock.now += 400
+        agent.sleeps.append(seconds)
+        if len(agent.sleeps) == 3:
+            stop.set()
+
+    agent.sleep = sleep
+    assert agent.run(stop) == 0 and calls == ["me"]
