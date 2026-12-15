@@ -320,6 +320,12 @@ For later milestones' plans:
 - `McpHeaders` swallows every exception after `_internal` has logged it: narrow it.
 - W and T log a 500's traceback, message included (`guards.py`'s `exc_info=exc` and uvicorn's
   re-raise): the same two changes as M's would keep content out of their logs.
+- From the re-review of M3's final fix wave: SETUP I4's cache check uses `curl -sI`, which M
+  answers 405, so it passes with or without the cache rule (check a `POST` or drop the check);
+  `DROP_MCP_ORIGIN=/` strips to empty and `smoke.sh` then skips the connector checks without
+  the warning; `drop_deliver`'s precheck can answer `blocked_type` where the agent answers
+  `denied` (both refuse; only the code differs); README's "Lint the deploy scripts" row does
+  not pin shellcheck as `CLAUDE.md` does.
 
 ## Small things, no plan yet
 
