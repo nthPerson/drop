@@ -41,6 +41,10 @@ _ENTRY_JSON_BYTES = MAX_DEPTH * MAX_SEGMENT_BYTES + (MAX_DEPTH - 1) + 2 * 64 + 2
 MAX_JSON_BODY_BYTES = max(MAX_MANIFEST_ENTRIES * _ENTRY_JSON_BYTES, MAX_TEXT_CHARS * 12) + 65536
 
 
+# The refusal of a body over its bound: `JsonBodyLimit` on W and T, `app_mcp` after the token.
+BODY_TOO_LARGE = (413, "body_too_large", "This request is too large.")
+
+
 def _route_path(scope: Scope) -> str:
     # The path the router matches against: scope["path"] without any root_path prefix.
     path: str = scope["path"]
@@ -155,10 +159,8 @@ class JsonBodyLimit:
 
     @staticmethod
     async def _refuse(scope: Scope, receive: Receive, send: Send) -> None:
-        response = JSONResponse(
-            {"error": {"code": "body_too_large", "message": "This request is too large."}},
-            status_code=413,
-        )
+        status, code, message = BODY_TOO_LARGE
+        response = JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
         await response(scope, receive, send)
 
 

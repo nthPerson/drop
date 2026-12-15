@@ -9,12 +9,15 @@ by `_connector_token` before a database connection is opened, and a failed check
 same 401 whatever the reason.
 
 The ASGI stack, outer to inner: `McpHeaders` (around the finished stack, so a 500 carries the
-headers too) → `McpGuard` (Origin) → `JsonBodyLimit` (`MAX_MCP_BODY_BYTES` on `/mcp`) → FastAPI.
-The POST handler hands the body to `mcp_protocol.handle` with the tools `app.state.tools_factory`
-builds for the request.
+headers too) → `McpGuard` (Origin) → FastAPI. M is the one listener the internet reaches without
+Cloudflare Access in front, so no layer reads a body before the token is checked: there is no
+`JsonBodyLimit` here. `_json_body`, which runs after `require_connector`, bounds the body itself
+(`MAX_MCP_BODY_BYTES`). The POST handler hands the body to `mcp_protocol.handle` with the tools
+`app.state.tools_factory` builds for the request.
 """
 
 import logging
+import re
 import sqlite3
 from datetime import timedelta
 from typing import Annotated
@@ -35,7 +38,7 @@ from drop.server.enrollment import token_hash
 from drop.server.errors import ApiError, api_error_response, validation_error_response
 from drop.server.events import Broker, EventLog
 from drop.server.guards import (
-    JsonBodyLimit,
+    BODY_TOO_LARGE,
     _header_values,
     content_type_refusal,
     unrouted_response,
@@ -53,6 +56,7 @@ ALLOWED_ORIGINS = frozenset({"https://claude.ai", "https://claude.com"})
 MAX_MCP_BODY_BYTES = 524_288
 
 _LAST_SEEN_EVERY = timedelta(seconds=60)
+_DIGITS = re.compile(r"[0-9]+")
 _INTERNAL = {"error": {"code": "internal", "message": "Something went wrong on the server."}}
 
 Conn = Annotated[sqlite3.Connection, Depends(db.get_conn)]
@@ -174,12 +178,22 @@ router = APIRouter(dependencies=[Depends(require_connector)])
 
 
 async def _json_body(request: Request) -> bytes:
-    # The content type first, so a body that is not JSON (and so not bounded by JsonBodyLimit)
-    # is never read.
+    """The JSON body, at most `MAX_MCP_BODY_BYTES`. It runs after the router's
+    `require_connector`, so no byte of a body is read before the token is checked. A
+    `Content-Length` over the bound is refused at once; a body without one is counted as it
+    arrives and refused as soon as it passes the bound, holding no more than that."""
     refusal = content_type_refusal(request.scope)
     if refusal is not None:
         raise ApiError(*refusal)
-    return await request.body()
+    if any(_DIGITS.fullmatch(v.strip()) and int(v) > MAX_MCP_BODY_BYTES
+           for v in request.headers.getlist("content-length")):
+        raise ApiError(*BODY_TOO_LARGE)
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_MCP_BODY_BYTES:
+            raise ApiError(*BODY_TOO_LARGE)
+    return bytes(body)
 
 
 @router.post("/mcp")
@@ -236,9 +250,7 @@ def build_mcp_app(
     app.add_exception_handler(ApiError, api_error_response)
     app.add_exception_handler(RequestValidationError, validation_error_response)
     app.add_exception_handler(HTTPException, unrouted_response)
-    # Inside McpGuard: a refused request is never read.
-    app.add_middleware(JsonBodyLimit, limit=MAX_MCP_BODY_BYTES,
-                       applies=lambda s: s["path"] == "/mcp")
+    # No JsonBodyLimit: it would read a body before the token is checked (see `_json_body`).
     app.add_middleware(McpGuard)
     app.include_router(router)
 

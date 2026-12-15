@@ -153,10 +153,20 @@ def test_other_methods_on_mcp_are_405_without_touching_the_database(mcp_client, 
                                                                     monkeypatch):
     monkeypatch.setattr(db, "connect", _unusable_connect)
     for c in (mcp_client, mcp_anon):
-        for method in ("PUT", "PATCH"):
+        for method in ("PUT", "PATCH", "OPTIONS"):
             r = c.request(method, "/mcp", json={})
             assert (r.status_code, r.json()["error"]["code"]) == (405, "method_not_allowed")
             assert r.headers["allow"] == "POST"
+        r = c.head("/mcp")
+        assert (r.status_code, r.headers["allow"]) == (405, "POST")
+        # A CORS preflight from Claude's own origin gets no CORS answer: a browser can never
+        # read anything from M.
+        for origin in ("https://claude.ai", "https://claude.com"):
+            r = c.options("/mcp", headers={"Origin": origin,
+                                           "Access-Control-Request-Method": "POST",
+                                           "Access-Control-Request-Headers": "authorization"})
+            assert (r.status_code, r.headers["allow"]) == (405, "POST")
+            assert not [h for h in r.headers if h.lower().startswith("access-control-")]
 
 
 def test_origin_guard(mcp_client, mcp_anon):
@@ -184,15 +194,20 @@ def test_body_limit_and_content_type(mcp_client, mcp_anon):
         return head + b"x" * (size - len(head) - len(tail)) + tail
 
     json_type = {"Content-Type": "application/json"}
-    for c in (mcp_client, mcp_anon):  # refused unread, before the token is looked at
-        r = c.post("/mcp", content=body_of(524_289), headers=json_type)
-        assert (r.status_code, r.json()["error"]["code"]) == (413, "body_too_large")
 
-        def chunks():  # no Content-Length: counted as it arrives
-            yield body_of(524_289)
+    def chunks():  # no Content-Length: counted as it arrives
+        yield body_of(300_000)
+        yield body_of(224_289)
 
-        r = c.post("/mcp", content=chunks(), headers=json_type)
-        assert (r.status_code, r.json()["error"]["code"]) == (413, "body_too_large")
+    # With the token: too large is 413, from the length at once or by counting.
+    r = mcp_client.post("/mcp", content=body_of(524_289), headers=json_type)
+    assert r.json() == {"error": {"code": "body_too_large", "message": "This request is too large."}}
+    assert r.status_code == 413
+    r = mcp_client.post("/mcp", content=chunks(), headers=json_type)
+    assert (r.status_code, r.json()["error"]["code"]) == (413, "body_too_large")
+    # Without one: the token is checked before a byte of the body is read.
+    _bad_token(mcp_anon.post("/mcp", content=body_of(524_289), headers=json_type))
+    _bad_token(mcp_anon.post("/mcp", content=chunks(), headers=json_type))
     r = mcp_client.post("/mcp", content=body_of(524_288), headers=json_type)
     assert r.status_code == 200 and r.json()["result"] == {}, r.text
     for ctype in ("text/plain", "application/x-www-form-urlencoded", "application/jsonx"):
@@ -328,16 +343,23 @@ def test_the_tools_get_the_request_identity_and_connection(mcp, mcp_app, connect
     from drop.server import mcp_tools
     from drop.server.enrollment import token_hash
 
-    seen = []
+    seen, checked_on = [], []
+    real = connector_module.connector_for_token
+
+    def recording(c, token):
+        checked_on.append(c)
+        return real(c, token)
 
     def factory(ctx):
         seen.append(ctx)
         assert ctx.conn.execute("SELECT 1").fetchone()[0] == 1  # open during the request
         return mcp_tools.registry(ctx)
 
+    monkeypatch.setattr(connector_module, "connector_for_token", recording)
     monkeypatch.setattr(mcp_app.state, "tools_factory", factory)
     mcp.result("tools/list")
     (ctx,) = seen
+    assert len(checked_on) == 1 and ctx.conn is checked_on[0]  # the very Conn the token passed on
     assert ctx.connector_id == connector.connector["id"]
     assert ctx.token_hash == token_hash(connector.token)
     assert ctx.settings is settings and ctx.blobs is mcp_app.state.blobs
@@ -361,13 +383,88 @@ def test_healthz_needs_no_token_and_no_database(mcp_anon, monkeypatch):
 
 
 def test_m_adds_nothing_to_w_or_t(client, mclient):
-    for c in (client, mclient):
-        r = c.post("/mcp", json=PING)
-        assert r.status_code in (404, 405), r.status_code
-        assert c.get("/mcp").status_code == 404
+    # What each listener answers today for M's path (W here without the web app's files).
+    for method in ("POST", "GET", "DELETE"):
+        r = client.request(method, "/mcp", json=PING)
+        assert (r.status_code, r.json()) == (404, {"detail": "Not Found"}), method
+        r = mclient.request(method, "/mcp", json=PING)
+        assert r.status_code == 404 and r.json()["error"]["code"] == "not_found", method
+
+
+def test_an_anonymous_body_that_never_arrives_is_answered_401(mcp_app, connector):
+    """The ASGI app itself, with a `receive` that never returns: the 401 cannot depend on the body
+    (a hang here fails on the timeout). With a token of the right shape that is not the live one,
+    the database is asked, and still no body is awaited."""
+    import asyncio
+
+    def scope(method: str, token: str | None, length: int) -> dict:
+        headers = [(b"content-type", b"application/json"), (b"content-length", b"%d" % length),
+                   (b"host", b"127.0.0.1:8762")]
+        if token is not None:
+            headers.append((b"authorization", f"Bearer {token}".encode()))
+        return {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+                "http_version": "1.1", "method": method, "scheme": "http", "path": "/mcp",
+                "raw_path": b"/mcp", "root_path": "", "query_string": b"", "headers": headers,
+                "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 8762)}
+
+    async def answer(method: str, token: str | None, length: int) -> tuple[int, bytes]:
+        sent = []
+
+        async def receive():
+            await asyncio.Event().wait()  # the body never comes
+
+        async def send(message):
+            sent.append(message)
+
+        await asyncio.wait_for(mcp_app(scope(method, token, length), receive, send), 5)
+        body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+        return sent[0]["status"], body
+
+    for method, token, length, status, code in (
+            ("POST", None, 500_000, 401, "bad_token"),
+            ("POST", "dropc_" + "B" * 43, 500_000, 401, "bad_token"),
+            ("POST", connector.token + "x", 500_000, 401, "bad_token"),
+            ("PUT", None, 500_000, 405, "method_not_allowed"),
+            ("PATCH", None, 500_000, 405, "method_not_allowed"),
+            ("POST", connector.token, 524_289, 413, "body_too_large")):  # the length says so
+        got, body = asyncio.run(answer(method, token, length))
+        assert (got, json.loads(body)["error"]["code"]) == (status, code), (method, token)
 
 
 # --- the real listener --------------------------------------------------------------------------
+
+
+def _status_without_sending_the_body(port: int, method: str, headers: dict[str, str]) -> int:
+    """Sends the head of a request that declares a body, and ten bytes of it, then waits (at
+    most 3 s, so a server that waits for the rest fails the test) for the status line."""
+    import socket
+
+    head = f"{method} /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n" + "".join(
+        f"{k}: {v}\r\n" for k, v in headers.items()) + "\r\n"
+    with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+        sock.settimeout(3)
+        sock.sendall(head.encode("latin-1") + b'{"jsonrpc"')
+        answer = b""
+        while b"\r\n" not in answer:
+            chunk = sock.recv(4096)  # socket.timeout (an OSError) if no answer comes
+            assert chunk, "the server closed the connection without answering"
+            answer += chunk
+    return int(answer.split(b" ", 2)[1])
+
+
+def _answered_before_the_body(port: int, token: str) -> None:
+    """M checks the token before it reads a byte of the body: a request that declares a large
+    body and sends ten bytes is answered at once, unless it carries the live token."""
+    json_body = {"Content-Type": "application/json", "Content-Length": "500000"}
+    for method, extra, status in (
+            ("POST", {}, 401),
+            ("POST", {"Authorization": "Bearer dropc_" + "C" * 43}, 401),  # right shape, unknown
+            ("POST", {"Authorization": "Bearer " + token + "x"}, 401),
+            ("PUT", {}, 405),
+            ("PATCH", {}, 405),
+            ("POST", {"Authorization": f"Bearer {token}", "Content-Length": "524289"}, 413)):
+        got = _status_without_sending_the_body(port, method, {**json_body, **extra})
+        assert got == status, (method, extra, got)
 
 
 def test_the_real_listener(tmp_path):
@@ -408,6 +505,9 @@ def test_the_real_listener(tmp_path):
         # M is not W or T: neither takes the connector's token, and T is still up.
         r = http.get(f"http://127.0.0.1:{server.tail}/api/v1/items", headers=auth)
         assert r.status_code == 401
+        _answered_before_the_body(server.mcp, minted.token)
+        r = http.post(f"{url}/mcp", content=json.dumps(PING), headers=auth)
+        assert (r.status_code, r.json()["result"]) == (200, {}), server.output()
         assert server.proc.poll() is None
     except httpx.TransportError:
         pytest.fail(f"the server stopped answering:\n{server.output()}")

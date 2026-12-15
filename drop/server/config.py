@@ -57,6 +57,14 @@ class Settings:
         if tailnet_url is not None and not tailnet_url.startswith("https://"):
             raise ValueError("DROP_TAILNET_URL must start with https://")
         client_dir = environ.get("DROP_CLIENT_DIR")
+        ports = {name: _port(environ, name, default) for name, default in (
+            ("DROP_WEB_PORT", 8760), ("DROP_TAILNET_PORT", 8761), ("DROP_MCP_PORT", 8762))}
+        names = list(ports)
+        for i, first in enumerate(names):
+            for second in names[i + 1:]:
+                if ports[first] == ports[second]:
+                    # One listener would fail to bind; worse, M could land on T's published port.
+                    raise ValueError(f"{first} and {second} must be different ports")
         return cls(
             env=env,
             data_dir=Path(environ.get("DROP_DATA_DIR", "./data")),
@@ -69,9 +77,9 @@ class Settings:
             tailnet_url=tailnet_url,
             client_dir=Path(client_dir) if client_dir else None,
             tailnet_users=tailnet_users,
-            web_port=_port(environ, "DROP_WEB_PORT", 8760),
-            tailnet_port=_port(environ, "DROP_TAILNET_PORT", 8761),
-            mcp_port=_port(environ, "DROP_MCP_PORT", 8762),
+            web_port=ports["DROP_WEB_PORT"],
+            tailnet_port=ports["DROP_TAILNET_PORT"],
+            mcp_port=ports["DROP_MCP_PORT"],
         )
 
 
