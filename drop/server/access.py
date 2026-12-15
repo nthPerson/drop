@@ -108,6 +108,31 @@ class AccessVerifier:
         self._attempted_at: float | None = None
 
     def verify(self, token: str) -> str:
+        """The owner's email from a login JWT, lower-cased; AuthError otherwise."""
+        claims = self._claims(token, "email")
+        email = claims["email"]
+        if not isinstance(email, str):
+            raise AuthError("invalid")
+        email = email.lower()
+        if email not in self._owners:
+            raise AuthError("not_owner")
+        return email
+
+    def verify_service(self, token: str) -> str:
+        """The `common_name` (a service token's Client ID) of a service-token JWT; AuthError
+        otherwise. A token that carries `email` is a person's login, never a service: refusing
+        it is what keeps another site from posting with the owner's browser session."""
+        claims = self._claims(token, "common_name")
+        if "email" in claims:
+            raise AuthError("not_service")
+        name = claims["common_name"]
+        if not isinstance(name, str) or not name:
+            raise AuthError("invalid")
+        return name
+
+    def _claims(self, token: str, identity_claim: str) -> dict[str, Any]:
+        """The claims of `token` once its signature, `aud`, `iss` and (strict) `exp` are
+        checked and `identity_claim` is present."""
         if not token:
             raise AuthError("missing")
         try:
@@ -126,7 +151,7 @@ class AccessVerifier:
                 algorithms=_ALGORITHMS,
                 audience=self._aud,
                 issuer=self._issuer,
-                options={"require": ["exp", "aud", "iss", "email"]},
+                options={"require": ["exp", "aud", "iss", identity_claim]},
                 leeway=_LEEWAY_SECONDS,
             )
             # The leeway is for tokens minted slightly "in the future" by Cloudflare's clock;
@@ -141,13 +166,7 @@ class AccessVerifier:
             raise AuthError("wrong_issuer") from None
         except jwt.InvalidTokenError:
             raise AuthError("invalid") from None
-        email = claims["email"]
-        if not isinstance(email, str):
-            raise AuthError("invalid")
-        email = email.lower()
-        if email not in self._owners:
-            raise AuthError("not_owner")
-        return email
+        return claims
 
     def _key_for(self, kid: str) -> Any:
         with self._lock:
@@ -208,11 +227,12 @@ def require_owner(
     # before `get_conn` opens a connection (pinned by a test).
     device_id = request.headers.get("x-drop-device")
     if device_id:
-        # The connector is never a device a browser can speak as: naming it counts as naming
-        # no device, so nothing sent through W is ever "from Claude".
+        # The connector and the Shortcut are never devices a browser can speak as: naming one
+        # counts as naming no device, so nothing sent through W is ever "from Claude" or "from
+        # the Shortcut".
         row = conn.execute(
             "SELECT id FROM devices WHERE id = ? AND revoked_at IS NULL"
-            " AND kind <> 'connector'", (device_id,)
+            " AND kind <> 'connector' AND kind <> 'shortcut'", (device_id,)
         ).fetchone()
         device_id = row["id"] if row else None
     return Identity(email=email, device_id=device_id or None)

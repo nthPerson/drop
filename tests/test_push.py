@@ -135,7 +135,7 @@ def test_subscribe_refuses_non_push_hosts(phone, conn, endpoint):
 def test_endpoint_check_takes_the_known_services():
     ok = [FCM + "x", "https://updates.push.services.mozilla.com/wpush/v2/x",
           "https://web.push.apple.com/x", "https://api.push.apple.com/x",
-          "https://wns2-par02p.notify.windows.com/w/?token=x", "https://push.example.invalid/x",
+          "https://wns2-par02p.notify.windows.com/w/?token=x",
           FCM + "x" * (2048 - len(FCM))]
     assert [push.endpoint_problem(e) for e in ok] == [None] * len(ok)
 
@@ -361,3 +361,50 @@ def test_losing_the_last_subscription_emits_device_updated(phone, conn, stub):
     phone.post("/api/v1/push/test", json={})
     # the first unsubscribe leaves one subscription: nothing; the 410 takes the last one
     assert (_updates(conn, before), _updates(conn, middle)) == ([me], [me])
+
+
+# --- review fix: `.invalid` push hosts only outside production ------------------------------
+
+INVALID = "https://push.example.invalid/x"
+
+
+def _app_in(env, access_settings, access_keys):
+    from dataclasses import replace
+
+    from drop.server.app_web import build_web_app
+
+    app = build_web_app(replace(access_settings, env=env), fetch_jwks=lambda: access_keys.jwks)
+    stub = Stub()
+    app.state.push_transport = stub.transport
+    jwt = access_keys.make_token(aud="AUD", iss="https://team.cloudflareaccess.com",
+                                 email="owner@example.com")
+    owner = TestClient(app, headers={"Origin": "https://drop.test",
+                                     "Cf-Access-Jwt-Assertion": jwt})  # no lifespan: no tasks
+    device = owner.post("/api/v1/devices", json={"name": "Phone", "kind": "phone"}).json()["id"]
+    owner.headers["X-Drop-Device"] = device
+    owner.get("/api/v1/push")
+    return owner, stub, device
+
+
+def test_invalid_suffix_refused_in_prod(access_settings, access_keys, conn):
+    owner, stub, device = _app_in("prod", access_settings, access_keys)
+    r = owner.put("/api/v1/push/subscription", json=Sub(INVALID).body())
+    assert (r.status_code, r.json()["error"]["code"], _count(conn)) == (422, "not_push_service", 0)
+    # a row written by hand (or before this rule) is never posted to in prod
+    keys = Sub(INVALID).body()["keys"]
+    conn.execute("INSERT INTO push_subscriptions (id, device_id, endpoint, p256dh, auth,"
+                 " created_at) VALUES ('S1', ?, ?, ?, ?, '2026-12-15T00:00:00Z')",
+                 (device, INVALID, keys["p256dh"], keys["auth"]))
+    sent = owner.post("/api/v1/push/test", json={}).json()
+    assert (stub.posts, sent["sent"]) == ([], 0)
+    assert push.endpoint_problem(INVALID) is not None
+    assert push.endpoint_problem(INVALID, allow_test_hosts=True) is None
+
+
+@pytest.mark.parametrize("env", ["dev", "test"])
+def test_invalid_suffix_accepted_outside_prod(access_settings, access_keys, conn, env):
+    owner, stub, _ = _app_in(env, access_settings, access_keys)
+    r = owner.put("/api/v1/push/subscription", json=Sub(INVALID).body())
+    sent = owner.post("/api/v1/push/test", json={}).json()
+    assert (r.status_code, _count(conn), [u for u, _ in stub.posts], sent["sent"]) == (
+        200, 1, [INVALID], 1)

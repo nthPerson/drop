@@ -157,3 +157,81 @@ def test_the_connector_is_listed_by_its_kind_while_on(client, conn):
 def test_a_name_like_the_connectors_but_longer_is_fine(client):
     for name in ("Claude", "Claude (claude.ai) 2", "Claude claude.ai"):
         assert _create(client, name=name).status_code == 201, name
+
+
+# --- M4 amendment A6: phones and browsers can be removed -----------------------------------
+
+
+def _add_subscription(conn, device_id):
+    from drop.common.ids import new_id
+
+    conn.execute("INSERT INTO push_subscriptions (id, device_id, endpoint, p256dh, auth,"
+                 " created_at) VALUES (?, ?, ?, 'p', 'a', '2026-12-15T00:00:00Z')",
+                 (new_id(), device_id, f"https://fcm.googleapis.com/fcm/send/{device_id}"))
+
+
+def _updates(conn, device_id):
+    return conn.execute("SELECT count(*) FROM events WHERE type = 'device.updated'"
+                        " AND device_id = ?", (device_id,)).fetchone()[0]
+
+
+def test_phone_can_be_removed_and_loses_push(client, conn):
+    phone = _create(client, "Pixel", kind="phone").json()["id"]
+    _add_subscription(conn, phone)
+    before = _updates(conn, phone)
+    r = client.delete(f"/api/v1/devices/{phone}")
+    listed = {d["id"] for d in client.get("/api/v1/devices").json()["devices"]}
+    subs = conn.execute("SELECT count(*) FROM push_subscriptions").fetchone()[0]
+    assert (r.status_code, phone in listed, subs, _updates(conn, phone) - before) == (
+        204, False, 0, 1)
+
+
+def test_browser_can_be_removed(client, device, conn):
+    r = client.delete(f"/api/v1/devices/{device['id']}")
+    row = conn.execute("SELECT name, revoked_at FROM devices WHERE id = ?",
+                       (device["id"],)).fetchone()
+    assert (r.status_code, row["name"], row["revoked_at"] is not None) == (
+        204, "Test browser", True)
+    assert client.delete(f"/api/v1/devices/{device['id']}").status_code == 404
+
+
+def test_removed_browser_header_counts_as_no_device(client, dclient, device):
+    client.delete(f"/api/v1/devices/{device['id']}")
+    assert dclient.get("/api/v1/me").json()["device"] is None
+    r = dclient.post("/api/v1/items", json={"kind": "text", "text": "hi"})
+    assert (r.status_code, r.json()["error"]["code"]) == (428, "device_required")
+    # it registers again, under its old name too (removed names stay taken: a new one)
+    again = _create(client, "Test browser 2")
+    assert again.status_code == 201
+
+
+def test_removed_phone_open_notify_is_cancelled_and_items_keep_target(client, conn, events):
+    from drop.common.ids import new_id
+
+    phone = _create(client, "Pixel", kind="phone").json()["id"]
+    item = new_id()
+    conn.execute("INSERT INTO items (id, kind, title, body_text, sender_device_id, origin,"
+                 " created_at, target_device_id) VALUES (?, 'text', '', 'x', NULL, 'web',"
+                 " '2026-12-15T00:00:00Z', ?)", (item, phone))
+    conn.execute("INSERT INTO deliveries (id, item_id, target_device_id, mode, status,"
+                 " requested_via, created_at, updated_at) VALUES (?, ?, ?, 'notify', 'pending',"
+                 " 'web', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z')",
+                 (new_id(), item, phone))
+    client.delete(f"/api/v1/devices/{phone}")
+    status = conn.execute("SELECT status, error_code, error_message FROM deliveries").fetchone()
+    target = client.get(f"/api/v1/items/{item}").json()["target_device"]
+    assert tuple(status) == ("cancelled", "revoked", "The device was removed.")
+    assert target == {"id": phone, "name": "Pixel", "kind": "phone"}
+
+
+def test_connector_and_shortcut_rows_cannot_be_removed_this_way(client, conn):
+    connector = client.post("/api/v1/connector/token", json={}).json()["connector"]["id"]
+    shortcut = client.post("/api/v1/shortcut/token", json={}).json()["shortcut"]["id"]
+    for did, word in ((connector, "Claude connector"), (shortcut, "iPhone Shortcut")):
+        r = client.delete(f"/api/v1/devices/{did}")
+        error = r.json()["error"]
+        assert (r.status_code, error["code"], word in error["message"]) == (
+            409, "not_removable", True)
+    live = conn.execute("SELECT count(*) FROM devices WHERE revoked_at IS NULL"
+                        " AND kind IN ('connector', 'shortcut')").fetchone()[0]
+    assert live == 2

@@ -244,16 +244,22 @@ def _finish(
             conn.execute("DELETE FROM uploads WHERE id = ?", (upload_id,))
             tmp.unlink(missing_ok=True)
         raise ApiError(422, "hash_mismatch", "The uploaded bytes do not match the hash.")
+    _commit(conn, store, upload_id, sha256, row["size"])
+    return {"sha256": sha256, "size": row["size"]}
+
+
+def _commit(conn: sqlite3.Connection, store: BlobStore, upload_id: str, sha256: str,
+            size: int) -> None:
+    """The upload's temp file becomes blob `sha256`, and its row (its reservation) goes."""
     with db.tx(conn):
         conn.execute(
             "INSERT INTO blobs (sha256, size, created_at) VALUES (?, ?, ?)"
             # Finishing known content again restarts its grace period against blob GC.
             " ON CONFLICT(sha256) DO UPDATE SET created_at = excluded.created_at",
-            (sha256, row["size"], to_iso(now_utc())),
+            (sha256, size, to_iso(now_utc())),
         )
         conn.execute("DELETE FROM uploads WHERE id = ?", (upload_id,))
-        store.commit(tmp, sha256)  # last, so a failure here rolls the rows back
-    return {"sha256": sha256, "size": row["size"]}
+        store.commit(store.tmp_path(upload_id), sha256)  # last: a failure rolls the rows back
 
 
 @router.post("/uploads/{upload_id}/finish")
@@ -287,6 +293,97 @@ async def delete_upload(upload_id: str, request: Request, conn: Conn) -> Respons
     if not deleted:
         raise not_found()
     return Response(status_code=204)
+
+
+def _incomplete() -> ApiError:
+    return ApiError(400, "incomplete", "Not all of the body arrived, so nothing was stored.")
+
+
+def _reserve(conn: sqlite3.Connection, store: BlobStore, settings: Any, device_id: str | None,
+             upload_id: str, size: int) -> None:
+    """`create_upload`'s rule: the row reserves `size` against the quota, with its temp file."""
+    tmp = store.tmp_path(upload_id)
+    with db.tx(conn):
+        if _committed_bytes(conn) + size > settings.quota_bytes:
+            raise ApiError(507, "quota_exceeded", "The server has no room left for this item.")
+        if conn.execute("SELECT count(*) FROM uploads").fetchone()[0] >= MAX_PENDING_UPLOADS:
+            raise ApiError(429, "too_many_uploads",
+                           "Too many uploads are unfinished; finish or cancel some first.")
+        conn.execute(
+            "INSERT INTO uploads (id, device_id, size, received, created_at) "
+            "VALUES (?, ?, ?, 0, ?)",
+            (upload_id, device_id, size, to_iso(now_utc())),
+        )
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        tmp.touch(exist_ok=False)
+
+
+def _write_and_hash(f: BinaryIO, digest: Any, piece: bytes) -> None:
+    _write_all(f, memoryview(piece))
+    digest.update(piece)
+
+
+def _discard(conn: sqlite3.Connection, store: BlobStore, upload_id: str) -> None:
+    """Remove a failed body's row (its reservation) and its temp file. Synchronous, so a
+    cancelled request cannot interrupt it half-way."""
+    try:
+        if conn.in_transaction:  # a failure inside a transaction has rolled it back already
+            conn.execute("ROLLBACK")
+        with db.tx(conn):
+            conn.execute("DELETE FROM uploads WHERE id = ?", (upload_id,))
+    finally:
+        store.tmp_path(upload_id).unlink(missing_ok=True)
+
+
+async def store_body(
+    conn: sqlite3.Connection,
+    store: BlobStore,
+    settings: Any,
+    device_id: str | None,
+    chunks: AsyncIterator[bytes],
+    *,
+    declared: int | None,
+    cap: int,
+) -> tuple[str, int]:
+    """Store one whole request body as a blob: `(sha256, size)`. For a client that sends a file
+    in one request (the iPhone Shortcut) rather than in chunks.
+
+    It reserves `declared` bytes (the cap when the length is not known) as `create_upload`
+    does, streams into a temp file, hashing as it goes, and commits as `_finish` does. Never
+    holds the body in memory. On every failure its row and temp file are removed, so nothing
+    stays reserved: 413 `too_large` once the bytes pass `cap`, 400 `incomplete` when fewer (or
+    more) bytes arrive than declared or the client goes away, 507 `quota_exceeded`."""
+    if declared is not None and declared > cap:
+        raise ApiError(413, "too_large", "This is too large.")
+    limit = cap if declared is None else declared
+    upload_id = new_id()
+    await run_in_threadpool(_reserve, conn, store, settings, device_id, upload_id, limit)
+    try:
+        async with _locks.hold(upload_id):
+            digest = hashlib.sha256()
+            size = 0
+            with store.tmp_path(upload_id).open("r+b", buffering=0) as f:
+                try:
+                    async for piece in chunks:
+                        if not piece:
+                            continue
+                        size += len(piece)
+                        if size > limit:
+                            if declared is None:
+                                raise ApiError(413, "too_large", "This is too large.")
+                            raise _incomplete()
+                        await run_in_threadpool(_write_and_hash, f, digest, piece)
+                except ClientDisconnect:
+                    raise _incomplete() from None
+                if declared is not None and size != declared:
+                    raise _incomplete()
+                await run_in_threadpool(os.fsync, f.fileno())
+            sha256 = digest.hexdigest()
+            await run_in_threadpool(_commit, conn, store, upload_id, sha256, size)
+    except BaseException:
+        _discard(conn, store, upload_id)
+        raise
+    return sha256, size
 
 
 class BlobCheck(BaseModel):

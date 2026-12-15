@@ -23,6 +23,7 @@ from drop.server import (
     push,
     routes_deliveries,
     routes_items,
+    shortcut,
     sweeper,
     uploads,
 )
@@ -59,6 +60,7 @@ api.include_router(downloads.router)
 api.include_router(enrollment.web_router)
 api.include_router(connector.router)
 api.include_router(push.router)
+api.include_router(shortcut.router)
 
 
 @api.get("/me")
@@ -204,5 +206,7 @@ def build_web_app(
         return JSONResponse(body, status_code=200 if body["ok"] else 503)
 
     app.include_router(api)
+    # The one route under /api/v1 outside `api`: the iPhone Shortcut's, behind `require_shortcut`.
+    app.include_router(shortcut.ingest_router)
     mount_web(app, settings.web_dist)
     return app

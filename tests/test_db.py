@@ -283,3 +283,37 @@ def test_0005_leaves_other_names_alone(tmp_path, monkeypatch):
     assert names == {**{i: n for n, i in ids.items()},
                      revoked: f"Claude (Claude.AI) ({revoked[-4:]})"}
     c.close()
+
+
+def test_0007_suffixes_a_device_named_like_the_shortcut(tmp_path, monkeypatch):
+    import sqlite3
+
+    from drop.common.ids import new_id
+    from drop.server import db
+
+    c, latest = _db_at_4(tmp_path, monkeypatch, "s.db")
+    named = _add_device(c, "IPHONE shortcut", "phone")
+    keep = _add_device(c, "iPhone Shortcuts")
+    assert db.migrate(c) == latest
+    names = {r["id"]: r["name"] for r in c.execute("SELECT id, name FROM devices")}
+    assert names == {named: f"IPHONE shortcut ({named[-4:]})", keep: "iPhone Shortcuts"}
+    assert c.execute("SELECT count(*) FROM shortcut_cloudflare").fetchone()[0] == 0
+    c.execute("INSERT INTO devices (id, name, kind, created_at) VALUES"
+              " (?, 'iPhone Shortcut', 'shortcut', '2026-12-15T00:00:00Z')", (new_id(),))
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute("INSERT INTO devices (id, name, kind, created_at) VALUES"
+                  " (?, 'Another', 'shortcut', '2026-12-15T00:00:00Z')", (new_id(),))
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute("INSERT INTO shortcut_cloudflare VALUES (2, 'a', 'b', 'c')")
+    assert c.execute("SELECT count(*) FROM sqlite_temp_master").fetchone()[0] == 0
+    c.close()
+
+    # When that short name is taken (ignoring case), the whole id is the suffix.
+    c, latest = _db_at_4(tmp_path, monkeypatch, "t.db")
+    named = _add_device(c, "iphone Shortcut")
+    short = _add_device(c, f"IPHONE SHORTCUT ({named[-4:]})", "phone")
+    assert db.migrate(c) == latest
+    names = {r["id"]: r["name"] for r in c.execute("SELECT id, name FROM devices")}
+    assert names == {named: f"iphone Shortcut ({named})",
+                     short: f"IPHONE SHORTCUT ({named[-4:]})"}
+    c.close()

@@ -42,7 +42,10 @@ from drop.server.events import Broker, EventLog
 log = logging.getLogger(__name__)
 
 PUSH_HOSTS = ("fcm.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com")
-PUSH_SUFFIXES = (".push.apple.com", ".notify.windows.com", ".invalid")
+PUSH_SUFFIXES = (".push.apple.com", ".notify.windows.com")
+# Test stubs only (`https://push.invalid/<id>` in the end-to-end tests): never in production,
+# where how a `.invalid` name resolves depends on resolver settings this code does not control.
+TEST_SUFFIXES = (".invalid",)
 # A name whose last label starts with a letter: never 2130706433 or 0x7f000001.
 HOST_RE = re.compile(r"([a-z0-9-]+\.)*[a-z][a-z0-9-]*")
 MAX_ENDPOINT = 2048
@@ -62,12 +65,13 @@ ELLIPSIS = "…"
 # --- the endpoint check --------------------------------------------------------------------
 
 
-def endpoint_problem(endpoint: object) -> str | None:
+def endpoint_problem(endpoint: object, *, allow_test_hosts: bool = False) -> str | None:
     """Why the server must not post to `endpoint`, or None when it is a known push service.
 
     `NOT_PUSH` for what is no push service at all: not https, over `MAX_ENDPOINT` characters,
     anything but printable ASCII, credentials, an IP literal, localhost, a host that is not a
-    plain DNS name, or one that `urlsplit` and `httpx` read differently."""
+    plain DNS name, or one that `urlsplit` and `httpx` read differently. A `.invalid` host passes
+    only with `allow_test_hosts` (outside production: `allows_test_hosts(settings)`)."""
     if not isinstance(endpoint, str) or not 0 < len(endpoint) <= MAX_ENDPOINT:
         return NOT_PUSH
     if not all("!" <= ch <= "~" for ch in endpoint) or "\\" in endpoint:
@@ -91,7 +95,14 @@ def endpoint_problem(endpoint: object) -> str | None:
         return NOT_PUSH
     if host in PUSH_HOSTS or host.endswith(PUSH_SUFFIXES):
         return None
+    if allow_test_hosts and host.endswith(TEST_SUFFIXES):
+        return None
     return f"{host} is not a known push service"
+
+
+def allows_test_hosts(settings: Any) -> bool:
+    """Whether `.invalid` stub hosts are accepted: anywhere but production."""
+    return settings.env != "prod"
 
 
 def _host(endpoint: str) -> str:
@@ -159,13 +170,14 @@ def _b64(value: object) -> bytes | None:
 
 
 def subscribe(conn: sqlite3.Connection, device_id: str, endpoint: object, p256dh: object,
-              auth: object, now: datetime, *, events: EventLog | None = None) -> dict[str, Any]:
+              auth: object, now: datetime, *, events: EventLog | None = None,
+              allow_test_hosts: bool = False) -> dict[str, Any]:
     """Store (or move to `device_id`) the subscription for `endpoint`; returns its `id`,
     `device_id` and `created_at`. 422 `not_push_service`, 422 `bad_subscription`, 428
     `device_required` for a device that is not a live browser, phone or machine, or 429
     `too_many_subscriptions` past `MAX_SUBSCRIPTIONS` rows. `device.updated` is appended for a
     device whose `push` flag this changes (this one, and the endpoint's previous holder)."""
-    if endpoint_problem(endpoint) is not None:
+    if endpoint_problem(endpoint, allow_test_hosts=allow_test_hosts) is not None:
         raise ApiError(422, "not_push_service",
                        "Notifications go only through a known push service.")
     assert isinstance(endpoint, str)
@@ -352,9 +364,9 @@ def notices_for(conn: sqlite3.Connection,
 
 
 def _post(row: sqlite3.Row, data: bytes, notice: Notice, keys_: Keys, origin: str,
-          transport: httpx.BaseTransport | None) -> int | None:
+          transport: httpx.BaseTransport | None, allow_test_hosts: bool) -> int | None:
     """One post; its status code, or None when nothing was sent or nothing answered."""
-    if endpoint_problem(row["endpoint"]) is not None:  # a row from before a rule, or by hand
+    if endpoint_problem(row["endpoint"], allow_test_hosts=allow_test_hosts) is not None:  # a row from before a rule, or by hand
         log.warning("push refused: subscription=%s is no push service", row["id"])
         return None
     host = _host(row["endpoint"])
@@ -376,7 +388,8 @@ def _post(row: sqlite3.Row, data: bytes, notice: Notice, keys_: Keys, origin: st
 
 def send_to_device(conn: sqlite3.Connection, device_id: str, notice: Notice, *, origin: str,
                    transport: httpx.BaseTransport | None = None,
-                   broker: Broker | None = None) -> dict[str, int]:
+                   broker: Broker | None = None,
+                   allow_test_hosts: bool = False) -> dict[str, int]:
     """Push `notice` to every subscription of `device_id`; counts of `sent`, `failed` and
     `removed` (a 404 or 410: the push service no longer knows it). Blocking: call it from a
     worker thread. All posts come first, then one transaction records them."""
@@ -391,7 +404,8 @@ def send_to_device(conn: sqlite3.Connection, device_id: str, notice: Notice, *, 
         counts["failed"] = len(rows)
         return counts
     data = payload(notice, origin)
-    outcomes = [(row["id"], _post(row, data, notice, keys_, origin, transport)) for row in rows]
+    outcomes = [(row["id"], _post(row, data, notice, keys_, origin, transport, allow_test_hosts))
+                for row in rows]
     at = to_iso(now_utc())
     events = EventLog(conn, broker)
     with events.tx():
@@ -440,7 +454,8 @@ def push_since(settings: Any, cursor: int, *, transport: httpx.BaseTransport | N
                     break
                 try:
                     send_to_device(conn, device_id, notice, origin=settings.public_origin,
-                                   transport=transport, broker=broker)
+                                   transport=transport, broker=broker,
+                                   allow_test_hosts=allows_test_hosts(settings))
                 except Exception as e:  # noqa: BLE001 -- by type only; the next push goes on
                     log.warning("push failed: device=%s error=%s", device_id, type(e).__name__)
     finally:
@@ -522,7 +537,8 @@ def put_subscription(body: JsonObject, request: Request, identity: Owner,
     if not isinstance(raw, dict):
         raw = {}
     sub = subscribe(conn, device_id, body.get("endpoint"), raw.get("p256dh"), raw.get("auth"),
-                    now_utc(), events=_events(request, conn))
+                    now_utc(), events=_events(request, conn),
+                    allow_test_hosts=allows_test_hosts(request.app.state.settings))
     return {"subscription": sub}
 
 
@@ -544,4 +560,5 @@ def post_test(body: JsonObject, request: Request, identity: Owner,
                     tag="test", ttl=60, urgency="normal")
     state = request.app.state
     return send_to_device(conn, device_id, notice, origin=state.settings.public_origin,
-                          transport=getattr(state, "push_transport", None), broker=state.broker)
+                          transport=getattr(state, "push_transport", None), broker=state.broker,
+                          allow_test_hosts=allows_test_hosts(state.settings))
