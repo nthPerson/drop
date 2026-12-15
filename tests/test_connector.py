@@ -298,7 +298,7 @@ def test_connector_row_cannot_be_renamed_or_removed_as_a_device(client, conn, ev
     r = client.patch(f"/api/v1/devices/{cid}", json={"name": "Claude elsewhere"})
     assert (r.status_code, r.json()["error"]["code"]) == (409, "connector_name_fixed")
     r = client.delete(f"/api/v1/devices/{cid}")
-    assert (r.status_code, r.json()["error"]["code"]) == (409, "not_a_machine")
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "not_removable")
     assert _events_since(conn, mark, "device.updated") == []
     row = _row(conn)
     assert row["name"] == "Claude (claude.ai)" and row["revoked_at"] is None

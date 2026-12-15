@@ -23,6 +23,8 @@ log = logging.getLogger(__name__)
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 _UPLOAD_PATH = re.compile(r"/api/v1/uploads/[^/]+")
+# The iPhone Shortcut's one route (shortcut.py), matched exactly.
+INGEST_PATH = "/api/v1/ingest"
 
 CSP = (
     "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; "
@@ -66,6 +68,12 @@ def _media_type(value: str) -> str:
     return value.split(";", 1)[0].strip().lower()
 
 
+def is_ingest(scope: Scope) -> bool:
+    """`POST /api/v1/ingest`, exactly: the one route whose body may be any file, sent by a client
+    that is not a browser."""
+    return scope["method"] == "POST" and _route_path(scope) == INGEST_PATH
+
+
 class MutationGuard:
     def __init__(self, app: ASGIApp, public_origin: str) -> None:
         self.app = app
@@ -84,11 +92,27 @@ class MutationGuard:
         await self.app(scope, receive, send)
 
     def _refusal(self, scope: Scope) -> tuple[int, str, str] | None:
+        if is_ingest(scope):
+            return self._ingest_refusal(scope)
         if _header_values(scope, b"origin") != [self.public_origin]:
             return 403, "bad_origin", "The request did not come from this site."
         if any(v != "same-origin" for v in _header_values(scope, b"sec-fetch-site")):
             return 403, "cross_site", "Cross-site requests are not accepted."
         return content_type_refusal(scope)
+
+    def _ingest_refusal(self, scope: Scope) -> tuple[int, str, str] | None:
+        """The Shortcuts app is no browser: it sends no `Origin`, and its body is any file. What a
+        browser adds to a cross-site request is still refused here; a browser that sends neither
+        header is refused by `require_shortcut`, which takes no login JWT and needs the token."""
+        if any(v not in ("none", "same-origin")
+               for v in _header_values(scope, b"sec-fetch-site")):
+            return 403, "cross_site", "Cross-site requests are not accepted."
+        origins = _header_values(scope, b"origin")
+        if origins and origins != [self.public_origin]:
+            return 403, "bad_origin", "The request did not come from this site."
+        if len(_header_values(scope, b"content-type")) > 1:
+            return 415, "bad_content_type", "This content type is not accepted here."
+        return None
 
 
 def content_type_refusal(scope: Scope) -> tuple[int, str, str] | None:
@@ -134,6 +158,11 @@ class JsonBodyLimit:
         if any(v.strip().isdigit() and int(v) > limit
                for v in _header_values(scope, b"content-length")):
             await self._refuse(scope, receive, send)
+            return
+        if is_ingest(scope):
+            # No byte of the Shortcut's body is read before its JWT and token are checked: the
+            # route bounds its JSON as it reads, after `require_shortcut` (shortcut.py).
+            await self.app(scope, receive, send)
             return
         body = bytearray()
         while True:

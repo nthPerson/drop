@@ -326,3 +326,26 @@ def test_unauthenticated_request_never_touches_database(access_client, monkeypat
     assert r.status_code == 401 and r.json()["error"]["code"] == "signed_out"
     r = access_client.get("/api/v1/me", headers={"Cf-Access-Jwt-Assertion": "garbage"})
     assert r.status_code == 401
+
+
+def test_verify_service_requires_common_name_and_no_email(access_keys):
+    v = _verifier(access_keys.jwks, [], [0.0])
+    base = {"aud": "AUD", "iss": "https://team.cloudflareaccess.com", "sub": "", "type": "app"}
+    assert v.verify_service(access_keys.make_token(**base, common_name="abc12345.access")) \
+        == "abc12345.access"
+    assert [_service_code(v, access_keys.make_token(**claims)) for claims in (
+        base, {**base, "common_name": ""}, {**base, "common_name": 7},
+        {**base, "common_name": "abc12345.access", "email": "owner@example.com"},
+        {**GOOD, "common_name": "abc12345.access"},
+        {**base, "common_name": "abc12345.access", "aud": "OTHER"},
+        {**base, "common_name": "abc12345.access", "exp": int(time.time()) - 1},
+    )] == ["invalid", "invalid", "invalid", "not_service", "not_service", "wrong_audience",
+           "expired"]
+    # and the owner's check refuses the service token, which has no email
+    assert _code(v, access_keys.make_token(**base, common_name="abc12345.access")) == "invalid"
+
+
+def _service_code(verifier, token):
+    with pytest.raises(AuthError) as e:
+        verifier.verify_service(token)
+    return e.value.code
