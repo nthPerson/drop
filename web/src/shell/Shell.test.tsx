@@ -187,4 +187,32 @@ describe("narrow", () => {
     expect(location.hash).toBe("#/");
     expect(await screen.findByText(/this device:/)).toBeVisible();
   });
+
+  test("widening the window closes the menu sheet for good: narrowing again does not reopen it", async () => {
+    let wide = false;
+    const listeners = new Set<() => void>();
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      get matches() {
+        return wide;
+      },
+      media: query,
+      addEventListener: (_: string, f: () => void) => listeners.add(f),
+      removeEventListener: (_: string, f: () => void) => listeners.delete(f),
+    }));
+    const resize = (to: boolean) =>
+      act(() => {
+        wide = to;
+        for (const f of [...listeners]) f();
+      });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Menu" }));
+    expect(screen.getByRole("dialog", { name: "Menu" })).toBeVisible();
+
+    resize(true);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(await screen.findByRole("complementary")).toBeVisible();
+    resize(false);
+    expect(await screen.findByRole("button", { name: "Menu" })).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
 });

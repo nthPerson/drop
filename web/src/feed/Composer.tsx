@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { api, SignedOutError } from "../api/client";
 import { ApiError, type Item, type ServerLimits } from "../api/types";
@@ -210,14 +210,16 @@ export function Composer({ limits, signedOut, onSent, onFiles }: Props) {
     }
   });
 
-  useEffect(() => {
+  // The window listeners are layout effects: they are in place in the very commit that shows the
+  // composer, so a file dropped at once is never left to the browser to open.
+  useLayoutEffect(() => {
     const paste = (e: ClipboardEvent) => onPaste(e);
     window.addEventListener("paste", paste);
     return () => window.removeEventListener("paste", paste);
   }, []);
 
   // The whole window is a drop zone for files and folders.
-  useEffect(() => {
+  useLayoutEffect(() => {
     let depth = 0;
     const hasFiles = (e: DragEvent) => e.dataTransfer?.types.includes("Files") ?? false;
     const enter = (e: DragEvent) => {

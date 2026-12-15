@@ -118,7 +118,8 @@ test.each([
 test("the header shows the sender and the pin toggle; no emoji anywhere", () => {
   const { container } = render(card(make("dir")));
   expect(screen.getByText("iPhone – Safari")).toBeVisible();
-  expect(screen.getByRole("button", { name: "Pin" })).toHaveAttribute("aria-pressed", "false");
+  // The label says which way it goes; `aria-pressed` as well would read "Unpin, pressed".
+  expect(screen.getByRole("button", { name: "Pin" })).not.toHaveAttribute("aria-pressed");
   expect(container.textContent).not.toMatch(/\p{Extended_Pictographic}/u);
 });
 
@@ -218,7 +219,7 @@ test("expiry: in N d, soon within three days, pinned", () => {
   rerender(card(text({ pinned: true, expires_at: null })));
   expect(screen.getByText("pinned")).toBeVisible();
   expect(screen.queryByText(/expires/)).toBeNull();
-  expect(screen.getByRole("button", { name: "Unpin" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: "Unpin" })).not.toHaveAttribute("aria-pressed");
 });
 
 test("on the phone the expiry ends the action row", () => {

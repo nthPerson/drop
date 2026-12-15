@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, SignedOutError } from "../api/client";
 import { ApiError, type EnrollCode } from "../api/types";
 import { CopyButton } from "../feed/ItemActions";
@@ -6,6 +6,24 @@ import { CopyButton } from "../feed/ItemActions";
 /** How often "Expires in N min" is brought up to date. */
 const TICK_MS = 30_000;
 const MINUTE_MS = 60_000;
+/** How long the server keeps a code (UI and server alike say ten minutes). */
+const CODE_TTL_MS = 10 * MINUTE_MS;
+
+/** A code and when this page stops showing it, by this browser's clock. */
+interface Shown {
+  code: EnrollCode;
+  end: number;
+}
+
+/**
+ * The end of a code just received: ten minutes from now, which needs no agreement between the
+ * browser's clock and the server's. `expires_at` only brings it forward, and only when it is a
+ * time still to come by this clock (a fast clock or a malformed value is ignored).
+ */
+function endFor(code: EnrollCode, receivedAt: number): number {
+  const left = Date.parse(code.expires_at) - receivedAt;
+  return receivedAt + (Number.isFinite(left) && left > 0 ? Math.min(CODE_TTL_MS, left) : CODE_TTL_MS);
+}
 
 /**
  * Settings → Add a machine: a one-time enrolment code and the commands to run on the new machine.
@@ -13,7 +31,8 @@ const MINUTE_MS = 60_000;
  * alone (never the address or storage), and goes when it expires or the section is left.
  */
 export function AddMachine() {
-  const [code, setCode] = useState<EnrollCode | null>(null);
+  const [shown, setShown] = useState<Shown | null>(null);
+  const code = shown?.code ?? null;
   const [now, setNow] = useState(0);
   const [expired, setExpired] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -26,9 +45,10 @@ export function AddMachine() {
     setError(null);
     try {
       const fresh = await api<EnrollCode>("/enroll-codes", { method: "POST", body: {} });
-      setNow(Date.now());
+      const receivedAt = Date.now();
+      setNow(receivedAt);
       setExpired(false);
-      setCode(fresh);
+      setShown({ code: fresh, end: endFor(fresh, receivedAt) });
     } catch (err) {
       if (err instanceof ApiError) setError(err.message);
       // Signed out: the app-wide banner says so.
@@ -38,17 +58,18 @@ export function AddMachine() {
     }
   };
 
-  // Count down while a code is shown; forget it once it has expired.
-  useEffect(() => {
-    if (!code) return;
-    const end = Date.parse(code.expires_at);
+  // Count down while a code is shown; forget it once it has expired. A layout effect, so the
+  // countdown runs from the very commit that shows the code.
+  useLayoutEffect(() => {
+    if (!shown) return;
+    const { end } = shown;
     let timer: ReturnType<typeof setTimeout>;
     const schedule = () => {
       timer = setTimeout(
         () => {
           const t = Date.now();
           if (t >= end) {
-            setCode(null);
+            setShown(null);
             setExpired(true);
           } else {
             setNow(t);
@@ -60,7 +81,7 @@ export function AddMachine() {
     };
     schedule();
     return () => clearTimeout(timer);
-  }, [code]);
+  }, [shown]);
 
   // The new code takes the focus from the button it replaces, so it is read out at once.
   useEffect(() => {
@@ -72,7 +93,7 @@ export function AddMachine() {
     if (expired && document.activeElement === document.body) buttonRef.current?.focus();
   }, [expired]);
 
-  const minutes = code ? Math.max(1, Math.ceil((Date.parse(code.expires_at) - now) / MINUTE_MS)) : 0;
+  const minutes = shown ? Math.max(1, Math.ceil((shown.end - now) / MINUTE_MS)) : 0;
 
   return (
     <section className="settings-section" aria-labelledby="settings-add-machine">

@@ -37,6 +37,18 @@ export function Preview({ id, thisDeviceId, wide, onClose, onRemoved }: Props) {
   // Whatever had focus when the preview opened (the card's name) gets it back on close.
   const [opener] = useState(() => document.activeElement as HTMLElement | null);
   const close = useEffectEvent(onClose);
+  // A delete can finish after the preview has closed; navigating then would move the reader on
+  // from wherever they went meanwhile.
+  const shown = useRef(false);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
+  const removed = (removedId: string) => {
+    if (shown.current) onRemoved(removedId);
+  };
 
   useEffect(() => {
     let live = true;
@@ -133,7 +145,7 @@ export function Preview({ id, thisDeviceId, wide, onClose, onRemoved }: Props) {
                   {error}
                 </p>
               )}
-              <ActionRow item={state.item} place="preview" wide={wide} onRemoved={onRemoved} onError={setError} />
+              <ActionRow item={state.item} place="preview" wide={wide} onRemoved={removed} onError={setError} />
             </>
           )}
         </div>

@@ -162,3 +162,46 @@ test("Delete in the preview asks in place, then removes the item", async () => {
   expect(onRemoved).toHaveBeenCalledWith(ID);
   expect(confirm).not.toHaveBeenCalled();
 });
+
+test("a delete that finishes after the preview has closed does not navigate", async () => {
+  serve(file("report.pdf", "application/pdf"));
+  let finish: (r: Response) => void = () => {};
+  const serveGet = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+  fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+    init?.method === "DELETE" ? new Promise<Response>((resolve) => (finish = resolve)) : serveGet(url, init),
+  );
+  const onRemoved = vi.fn();
+  const { unmount } = open({ onRemoved });
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+  expect(fetchMock).toHaveBeenCalledWith(`/api/v1/items/${ID}`, expect.objectContaining({ method: "DELETE" }));
+  unmount(); // Escape or Back closed it while the DELETE was in flight
+  await act(async () => finish(new Response(null, { status: 204 })));
+  expect(onRemoved).not.toHaveBeenCalled();
+});
+
+test.each(["javascript:alert(1)", "data:text/html,<script>alert(1)</script>"])(
+  "a %s link is text, never an anchor or an Open link action",
+  async (url) => {
+    serve(item({ kind: "link", text: url }));
+    open();
+    expect(await screen.findByText(url)).toBeVisible();
+    expect(screen.queryByRole("link", { name: url })).toBeNull();
+    expect(document.querySelector('a[href^="javascript:"], a[href^="data:"]')).toBeNull();
+    const actions = controls(screen.getByTestId("preview-actions"));
+    expect(actions.map((a) => a.textContent)).toEqual(["Copy", "Delete"]);
+  },
+);
+
+test.each([["drawing.svg", "image/svg+xml"], ["page.html", "text/html"]])(
+  "%s is download-only in the preview, never shown in place",
+  async (name, mime) => {
+    serve(file(name, mime));
+    open();
+    expect(await screen.findByText("Pictures, audio and video are shown here. Other types are download-only.")).toBeVisible();
+    expect(screen.queryByTestId("preview-media")).toBeNull();
+    expect(document.querySelector("img, iframe, object, embed")).toBeNull();
+    const [download] = controls(screen.getByTestId("preview-actions"));
+    expect(download).toHaveAttribute("href", `/api/v1/items/${ID}/files/0?download=1`);
+  },
+);

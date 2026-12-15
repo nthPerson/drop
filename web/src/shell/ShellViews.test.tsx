@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useEffect } from "react";
 import type { Device, Me } from "../api/types";
 import { App } from "../App";
@@ -58,6 +58,13 @@ function go(hash: string) {
   });
 }
 
+/** Files dragged over the window: the composer's listener claims them (`preventDefault`). */
+function dragOver(): Event {
+  const over = Object.assign(new Event("dragover", { cancelable: true }), { dataTransfer: { types: ["Files"] } });
+  window.dispatchEvent(over);
+  return over;
+}
+
 /** A file dragged in from the desktop and dropped anywhere on the window. */
 function dropFile(name: string): Event {
   const file = new File(["x"], name);
@@ -100,6 +107,8 @@ test.each([
   render(<App />);
   await screen.findByRole("complementary");
   expect(location.hash).toBe(hash);
+  // The precondition itself, not a delay: the window's drop listener is in place.
+  await waitFor(() => expect(dragOver().defaultPrevented).toBe(true));
 
   const drop = dropFile("dropped.txt");
   expect(drop.defaultPrevented).toBe(true);

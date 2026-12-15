@@ -1,6 +1,6 @@
 /* Drop — the Harbor Blue theme (UI spec §5.1). Phone layout under 900 px, sidebar from 900 px.
-   Classes only: the CSP forbids inline styles. Colours come from the role properties below and
-   nowhere else. */
+   Classes only: the CSP forbids inline styles. Colours come from the role properties below; the
+   backdrop and the shadows alone use black at a low opacity, which is not a palette colour. */
 
 :root {
   color-scheme: light dark;
@@ -94,7 +94,7 @@ h2 {
   margin: 0;
 }
 
-/* Focus: a 2 px primary outline with a 2 px gap. Scrolling containers keep room for it. */
+/* Focus: a 2 px primary outline with a 2 px gap. */
 :focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
@@ -109,7 +109,10 @@ h2 {
   flex: none;
 }
 
-.visually-hidden {
+/* An empty status region is hidden this way too, never with display: none: it stays in the
+   accessibility tree, so what it says next is announced. */
+.visually-hidden,
+.settings-note:empty {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -598,10 +601,6 @@ a.text-btn:hover,
   font-size: 14px;
 }
 
-.settings-note:empty {
-  display: none;
-}
-
 /* Add a machine: the code in large monospace, then each command with its Copy button. */
 .enroll {
   display: flex;
@@ -915,6 +914,21 @@ a.text-btn:hover,
 
 .tree-dir {
   cursor: pointer;
+}
+
+/* On the phone a file's link and a folder's row are controls too: at least 44 px tall. */
+@media (max-width: 899.98px) {
+  .tree-file a {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--control-height);
+  }
+
+  .tree-dir {
+    box-sizing: border-box;
+    min-height: var(--control-height);
+    padding-block: 12px;
+  }
 }
 
 /* Actions: secondary buttons in a row; Delete (desktop) or the expiry (phone) at the far end. */

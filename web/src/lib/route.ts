@@ -66,6 +66,12 @@ export function useRoute(): {
   const [place, setPlace] = useState<Place>(() => placeFor(parseHash(location.hash), { view: "feed" }));
   /** The position of the entry shown now, for numbering the next one. */
   const current = useRef(0);
+  /**
+   * The address `back()` left from, until the browser arrives at the entry before it. Traversal is
+   * asynchronous: without this, a second `back()` meanwhile (a double tap, Escape as a delete
+   * finishes) would step back once more, possibly out of the app.
+   */
+  const leavingFrom = useRef<string | null>(null);
 
   useEffect(() => {
     // Write the address in its one spelling (`""` becomes `#/`) and number the entry, without adding one.
@@ -75,14 +81,31 @@ export function useRoute(): {
     }
     current.current = entryIndex() ?? 0;
     const onHashChange = () => {
-      // A link or a typed address made a fresh entry: number it after the one it came from.
-      if (entryIndex() === null) history.replaceState({ dropIndex: current.current + 1 } satisfies EntryState, "");
-      current.current = entryIndex() ?? 0;
+      leavingFrom.current = null;
       const route = parseHash(location.hash);
+      // A link or a typed address made a fresh entry: number it after the one it came from, and
+      // write an unknown address in its one spelling (`#/`), in place.
+      const fresh = entryIndex() === null;
+      const index = fresh ? current.current + 1 : (entryIndex() ?? 0);
+      if (fresh || location.hash !== hrefFor(route)) {
+        history.replaceState({ dropIndex: index } satisfies EntryState, "", hrefFor(route));
+      }
+      current.current = index;
       setPlace((p) => placeFor(route, p.base));
     };
+    const onPopState = () => {
+      // Back to an entry with the same address: no hashchange follows, so it has arrived now.
+      if (leavingFrom.current === location.hash) {
+        leavingFrom.current = null;
+        current.current = entryIndex() ?? 0;
+      }
+    };
     window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
+    window.addEventListener("popstate", onPopState);
+    return () => {
+      window.removeEventListener("hashchange", onHashChange);
+      window.removeEventListener("popstate", onPopState);
+    };
   }, []);
 
   const navigate = useCallback((to: Route, opts: { replace?: boolean } = {}) => {
@@ -95,7 +118,11 @@ export function useRoute(): {
   }, []);
 
   const back = useCallback(() => {
-    if (current.current > 0) history.back();
+    if (leavingFrom.current !== null) return; // already on the way back
+    if (current.current > 0) {
+      leavingFrom.current = location.hash;
+      history.back();
+    }
     // Nothing of ours behind this entry: a preview closes onto its list; any other view goes to the feed.
     else navigate(place.route.view === "item" ? place.base : { view: "feed" }, { replace: true });
   }, [navigate, place]);

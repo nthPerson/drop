@@ -18,3 +18,40 @@ test("every Harbor Blue role has its light and dark value", () => {
 test("M0's property names are gone", () => {
   for (const old of ["--bg:", "--surface-2", "--accent", "--amber", "--danger", "--pin:"]) expect(css).not.toContain(old);
 });
+
+/** The body of each `@media (<query>)` block, braces balanced. */
+function mediaBlocks(query: string): string[] {
+  const blocks: string[] = [];
+  const head = `@media ${query} {`;
+  for (let at = css.indexOf(head); at !== -1; at = css.indexOf(head, at + 1)) {
+    let depth = 0;
+    const start = at + head.length;
+    for (let i = start - 1; i < css.length; i++) {
+      if (css[i] === "{") depth++;
+      else if (css[i] === "}" && --depth === 0) {
+        blocks.push(css.slice(start, i));
+        break;
+      }
+    }
+  }
+  return blocks;
+}
+const ruleFor = (text: string, selector: string) => {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.match(new RegExp(`(?:^|[},\\s])${escaped}\\s*(?:,[^{]*)?{([^}]*)}`, "m"))?.[1] ?? "";
+};
+
+test("an empty status region stays in the layout, so what it says next is announced", () => {
+  // display: none takes a live region out of the accessibility tree; filling it then is read
+  // out unreliably (VoiceOver above all). Visually hidden keeps it there.
+  const empty = ruleFor(css, ".settings-note:empty");
+  expect(empty).not.toMatch(/display:\s*none/);
+  expect(empty).toContain("position: absolute");
+  expect(empty).toContain("clip-path: inset(50%)");
+});
+
+test("on the phone, file-tree rows are at least the control height", () => {
+  const phone = mediaBlocks("(max-width: 899.98px)").join("\n");
+  expect(ruleFor(phone, ".tree-file a")).toContain("min-height: var(--control-height)");
+  expect(ruleFor(phone, ".tree-dir")).toContain("min-height: var(--control-height)");
+});

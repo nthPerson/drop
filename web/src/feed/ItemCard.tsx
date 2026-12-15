@@ -91,7 +91,6 @@ export function ItemCard({ item, thisDeviceId, wide, onChanged, onRemoved, onOpe
           type="button"
           className={item.pinned ? "icon-btn pin pinned" : "icon-btn pin"}
           aria-label={item.pinned ? "Unpin" : "Pin"}
-          aria-pressed={item.pinned}
           title={item.pinned ? "Unpin" : "Pin — keep until unpinned"}
           disabled={busy}
           onClick={() => void togglePin()}

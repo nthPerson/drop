@@ -79,4 +79,50 @@ describe("useRoute", () => {
     expect(goBack).toHaveBeenCalledOnce();
     goBack.mockRestore();
   });
+
+  test("a second back() before the hashchange does nothing: Back never steps twice", () => {
+    const goBack = vi.spyOn(history, "back").mockImplementation(() => {});
+    const { result } = renderHook(() => useRoute());
+    act(() => result.current.navigate({ view: "pinned" }));
+    act(() => result.current.navigate({ view: "item", id: ID }));
+    act(() => result.current.back());
+    act(() => result.current.back()); // a double tap, or Escape and a delete finishing
+    expect(goBack).toHaveBeenCalledOnce();
+    act(() => {
+      history.replaceState({ dropIndex: 1 }, "", "#/pinned"); // where history.back() lands
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    expect(result.current.route).toEqual({ view: "pinned" });
+    act(() => result.current.back()); // arrived: Back works again
+    expect(goBack).toHaveBeenCalledTimes(2);
+    goBack.mockRestore();
+  });
+
+  test("a back() that lands on an entry with the same address is done at popstate", () => {
+    const goBack = vi.spyOn(history, "back").mockImplementation(() => {});
+    const { result } = renderHook(() => useRoute());
+    act(() => result.current.navigate({ view: "settings" }));
+    act(() => result.current.navigate({ view: "settings" }));
+    act(() => result.current.back());
+    act(() => {
+      history.replaceState({ dropIndex: 1 }, "", "#/settings"); // no hashchange follows
+      window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+    });
+    act(() => result.current.back());
+    expect(goBack).toHaveBeenCalledTimes(2);
+    goBack.mockRestore();
+  });
+
+  test("an unknown address typed later is rewritten to #/ in place", () => {
+    const { result } = renderHook(() => useRoute());
+    history.pushState(null, "", "#/machine/thinkpad");
+    const length = history.length;
+    act(() => {
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    expect(location.hash).toBe("#/");
+    expect(result.current.route).toEqual({ view: "feed" });
+    expect(history.length).toBe(length);
+    expect((history.state as { dropIndex: number }).dropIndex).toBe(1);
+  });
 });

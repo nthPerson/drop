@@ -22,8 +22,8 @@ function serve(body: () => EnrollCode) {
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals(); // first: a stubbed setTimeout restores the fake one it replaced
   vi.useRealTimers();
-  vi.unstubAllGlobals();
 });
 
 test("nothing is asked of the server until the owner asks for a code", () => {
@@ -64,27 +64,90 @@ test("Copy puts the command on the clipboard", async () => {
   expect(await screen.findByText("Copied")).toBeVisible();
 });
 
+/**
+ * Fake time, moved only by the test (no `shouldAdvanceTime`). Testing Library advances fake
+ * timers through a `jest` global while it waits; this gives it vitest's.
+ */
+function fakeClock() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  vi.stubGlobal("jest", { advanceTimersByTime: (ms: number) => vi.advanceTimersByTime(ms) });
+}
+const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+/** Asks for a code and waits until it is shown and its countdown is running. */
+async function receive(button = "Create a code") {
+  fireEvent.click(screen.getByRole("button", { name: button }));
+  expect(await screen.findByText("Expires in 10 min")).toBeVisible();
+  await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0));
+}
+const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
 test("the countdown goes down; an expired code says so, is gone, and another can be made", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
+  fakeClock();
   serve(() => code());
   render(<AddMachine />);
-  fireEvent.click(screen.getByRole("button", { name: "Create a code" }));
-  expect(await screen.findByText("Expires in 10 min")).toBeVisible();
+  await receive();
   expect(screen.queryByRole("button", { name: /Create/ })).toBeNull();
 
-  await act(async () => vi.advanceTimersByTime(4 * 60 * 1000 + 1000));
+  await advance(4 * 60 * 1000 + 1000);
   expect(screen.getByText("Expires in 6 min")).toBeVisible();
 
-  await act(async () => vi.advanceTimersByTime(6 * 60 * 1000));
+  await advance(6 * 60 * 1000);
   expect(screen.getByText("This code has expired.")).toBeVisible();
   expect(screen.queryByText("7K2QM-X94TD")).toBeNull();
   expect(screen.queryByText(COMMAND)).toBeNull();
   expect(screen.queryByText(/Expires in/)).toBeNull();
   expect(screen.getByRole("button", { name: "Create another code" })).toBeVisible();
 
-  fireEvent.click(screen.getByRole("button", { name: "Create another code" }));
-  expect(await screen.findByText("Expires in 10 min")).toBeVisible();
+  await receive("Create another code");
   expect(screen.queryByText("This code has expired.")).toBeNull();
+});
+
+test.each([
+  ["15 minutes fast", 15],
+  ["15 minutes slow", -15],
+])("a browser clock %s still gives the code the server's ten minutes", async (_name, skew) => {
+  fakeClock();
+  const server = Date.now();
+  vi.setSystemTime(server + skew * 60_000);
+  serve(() => code({ expires_at: iso(server + TEN_MIN) }));
+  render(<AddMachine />);
+  await receive();
+  await advance(9 * 60 * 1000 + 1000);
+  expect(screen.getByText("Expires in 1 min")).toBeVisible();
+  expect(screen.getByText("7K2QM-X94TD")).toBeVisible();
+  await advance(60 * 1000);
+  expect(screen.getByText("This code has expired.")).toBeVisible();
+});
+
+test("an expiry the server gives as sooner than ten minutes is kept", async () => {
+  fakeClock();
+  serve(() => code({ expires_at: iso(Date.now() + 3 * 60 * 1000) }));
+  render(<AddMachine />);
+  fireEvent.click(screen.getByRole("button", { name: "Create a code" }));
+  expect(await screen.findByText("Expires in 3 min")).toBeVisible();
+  await advance(3 * 60 * 1000);
+  expect(screen.getByText("This code has expired.")).toBeVisible();
+});
+
+test("an expiry that is not a time counts ten minutes and never schedules a NaN delay", async () => {
+  fakeClock();
+  const delays: unknown[] = [];
+  const fakeSetTimeout = globalThis.setTimeout;
+  const recording = (f: () => void, ms?: number) => {
+    delays.push(ms);
+    return fakeSetTimeout(f, ms);
+  };
+  // `clock` is how Testing Library tells fake timers from real ones.
+  vi.stubGlobal("setTimeout", Object.assign(recording, { clock: (fakeSetTimeout as unknown as { clock: unknown }).clock }));
+  serve(() => code({ expires_at: "not a time" }));
+  render(<AddMachine />);
+  await receive();
+  expect(screen.queryByText(/NaN/)).toBeNull();
+  await advance(10 * 60 * 1000);
+  expect(screen.getByText("This code has expired.")).toBeVisible();
+  expect(delays.length).toBeGreaterThan(0);
+  expect(delays.every((ms) => ms === undefined || Number.isFinite(ms))).toBe(true);
 });
 
 test("no install line when the server has none", async () => {

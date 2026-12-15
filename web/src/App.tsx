@@ -88,7 +88,9 @@ function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: bool
   const previewId = route.view === "item" ? route.id : null;
   const view: ShellView = route.view === "item" ? base.view : route.view;
   const current = { ...me, server };
-  // The sheet belongs to the phone layout; widening the window takes it (and the inert shell) away.
+  // The sheet belongs to the phone layout; widening the window closes it (and frees the inert
+  // shell) for good, so narrowing again does not bring it back unasked.
+  if (wide && menuOpen) setMenuOpen(false);
   const sheetOpen = menuOpen && !wide;
 
   return (

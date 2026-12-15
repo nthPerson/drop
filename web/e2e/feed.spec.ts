@@ -308,8 +308,7 @@ test("after a reload the feed keeps its order and the pin", async ({ page }) => 
 
   await page.reload();
   await expect(shown).toHaveText(texts);
-  const pinned = card(page, "order bravo").getByRole("button", { name: "Unpin" });
-  await expect(pinned).toHaveAttribute("aria-pressed", "true");
+  await expect(card(page, "order bravo").getByRole("button", { name: "Unpin" })).toBeVisible();
   await expect(card(page, "order bravo").getByText(/expires/)).toHaveCount(0);
   await expect(card(page, "order alpha").getByText(/expires in/)).toBeVisible();
 });
