@@ -25,6 +25,10 @@ STREAM_TIMEOUT = httpx.Timeout(connect=10, read=60, write=10, pool=10)
 class AgentApi:
     def __init__(self, api: ApiClient):
         self.api = api
+        # Called after each `progress` request the server answered: the agent's heartbeat
+        # (`Agent` sets it), so a long write that renews its claim keeps the agent alive in
+        # its status file.
+        self.on_renew: Callable[[], None] | None = None
 
     def me(self) -> dict[str, Any]:
         return self.api.get_json("/api/v1/me")
@@ -59,8 +63,11 @@ class AgentApi:
         return Claimed(delivery, item, claim)
 
     def progress(self, c: Claimed, bytes_done: int) -> bool:
-        """Renews the claim; False when it has lapsed."""
-        return self._held(c, "progress", {"claim": c.claim, "bytes": bytes_done})
+        """Renews the claim; False when it has lapsed. Calls `on_renew` either way."""
+        held = self._held(c, "progress", {"claim": c.claim, "bytes": bytes_done})
+        if self.on_renew is not None:
+            self.on_renew()
+        return held
 
     def complete(self, c: Claimed, result: DeliveryResult | None) -> bool:
         """Reports the delivery as delivered (`result` None for a notice); False when the claim

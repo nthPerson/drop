@@ -332,18 +332,20 @@ def run(args: argparse.Namespace, ctx: Context) -> Result:
         raise CliError("already_running", "An agent is already running for this user on this "
                        "machine.", exit_code=EXIT_REFUSED, hint="See it: drop agent service status")
     stop = threading.Event()
-    log_handler = open_log(config_dir)
     try:
-        agent = Agent(AgentApi(api), Journal(files.journal), _perform, policy=policy,
-                      runs_as=args.runs_as, status_path=files.status, sleep=stop.wait)
-        with _stop_on_signals(stop):
-            code = agent.run(stop)
+        log_handler = open_log(config_dir)
         try:
-            write_status(files.status, stopped_at=now_utc())
-        except OSError:
-            pass  # the next run reads this one as an unclean stop
+            agent = Agent(AgentApi(api), Journal(files.journal), _perform, policy=policy,
+                          runs_as=args.runs_as, status_path=files.status, sleep=stop.wait)
+            with _stop_on_signals(stop, agent):
+                code = agent.run(stop)
+            try:
+                write_status(files.status, stopped_at=now_utc())
+            except OSError:
+                pass  # the next run reads this one as an unclean stop
+        finally:
+            log_handler.close()
     finally:
-        log_handler.close()
         lock.release()
     if code == EXIT_AUTH:
         raise CliError(agent.stopped_by or "bad_token", "The server no longer accepts this "
@@ -363,13 +365,16 @@ def _perform(c: Claimed) -> DeliveryResult | None:
 
 
 @contextmanager
-def _stop_on_signals(stop: threading.Event) -> Iterator[None]:
-    """SIGINT and SIGTERM set `stop`, and the agent stops at its next chance (within the
-    server's 20-second ping); a second signal stops it at once, as Ctrl-C does."""
+def _stop_on_signals(stop: threading.Event, agent: Agent) -> Iterator[None]:
+    """SIGINT and SIGTERM set `stop`. An agent waiting for the server stops at once; one writing
+    a delivery finishes and reports it first, and claims no more. A second signal stops it at
+    once whatever it is doing, as Ctrl-C does (the journal reports that delivery as interrupted
+    on the next start). On Windows the service stops the agent with TerminateProcess instead."""
     def handler(signum: int, frame: Any) -> None:
         if stop.is_set():
             raise KeyboardInterrupt
         stop.set()
+        agent.stop_now_if_idle()
 
     previous = {}
     for sig in (signal.SIGINT, signal.SIGTERM):  # both exist on Windows too

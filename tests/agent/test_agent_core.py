@@ -1,9 +1,13 @@
 import contextlib
 import json
 import logging
+import os
+import signal
+import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -385,7 +389,7 @@ class _FakeClock:
 
 def _fake_stream(agent, monkeypatch, plans, *, then_empty=False):
     """Replaces `agent.api.stream`: each connection plays the next plan, a list of events or
-    numbers (seconds the fake clock moves on). Past the last plan, the stream refuses to connect,
+    numbers (seconds the fake clock moves on), or "refuse". Past the last plan, the stream refuses to connect,
     or with `then_empty` ends at once every time. A test whose agent reconnects more than 50
     times fails, rather than spin."""
     plans, connections = list(plans), []
@@ -397,6 +401,8 @@ def _fake_stream(agent, monkeypatch, plans, *, then_empty=False):
         if not plans and not then_empty:
             raise CliError("unreachable", "The Drop server cannot be reached.", exit_code=4)
         plan = plans.pop(0) if plans else []
+        if plan == "refuse":
+            raise CliError("unreachable", "The Drop server cannot be reached.", exit_code=4)
 
         def events():
             for step in plan:
@@ -578,3 +584,304 @@ def test_agent_run_with_a_revoked_token_exits_3_and_cleans_up(agent_cli, enrolle
 def test_agent_run_needs_an_agent_configuration(agent_cli, enrolled_cli):
     r = agent_cli("agent", "run", "--json")
     assert (r.code, r.out["error"]["code"]) == (3, "agent_not_configured")
+
+
+# --- fix round 1: stopping, heartbeats, claims kept across an outage, state re-reported ---------
+
+posix_only = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows stops the agent with TerminateProcess")
+
+
+def _statuses(dclient, deliveries):
+    return [dclient.get(f"/api/v1/deliveries/{d['id']}").json()["status"] for d in deliveries]
+
+
+def test_a_stop_ends_the_drain_after_the_delivery_in_progress(agent, deliver_to_machine, dclient):
+    sent = [deliver_to_machine(f"{n}.txt", n.encode()) for n in "abc"]
+    stop = threading.Event()
+    perform = agent.perform
+
+    def perform_then_stop(c):
+        stop.set()  # asked to stop while the first delivery is being written
+        return perform(c)
+
+    agent.perform = perform_then_stop
+    assert agent.run(stop) == 0
+    assert len(agent.performed) == 1
+    assert _statuses(dclient, sent) == ["delivered", "pending", "pending"]
+
+
+def _when_connected(agent, then, *, within_s=10.0):
+    """A thread that runs `then()` once the agent's status says it is connected; returns it."""
+    def wait():
+        deadline = time.monotonic() + within_s
+        while time.monotonic() < deadline:
+            status = read_status(agent.status_path)
+            if status and status.get("connected"):
+                then()
+                return
+            time.sleep(0.02)
+
+    thread = threading.Thread(target=wait, daemon=True)
+    thread.start()
+    return thread
+
+
+def _sigterm_if_handled(sent):
+    # Only while the agent's handler is installed: the default action would end pytest.
+    if callable(signal.getsignal(signal.SIGTERM)):
+        sent.append(time.monotonic())
+        os.kill(os.getpid(), signal.SIGTERM)
+
+
+@posix_only
+def test_sigterm_while_the_stream_is_idle_stops_the_run_at_once(agent, monkeypatch):
+    from drop.cli.api import ApiClient as Client
+    from drop.cli.cmd_agent import _stop_on_signals
+    from drop.server import events
+
+    monkeypatch.setattr(events, "MAX_STREAM_S", 30.0)  # idle: the next ping is 20 s away
+    responses, open_stream = [], Client.stream
+
+    @contextlib.contextmanager
+    def recording(self, path, **kwargs):
+        with open_stream(self, path, **kwargs) as response:
+            responses.append(response)
+            yield response
+
+    monkeypatch.setattr(Client, "stream", recording)
+    stop, sent = threading.Event(), []
+    killer = _when_connected(agent, lambda: _sigterm_if_handled(sent))
+    watchdog = threading.Timer(25, stop.set)  # never hangs: the stream ends by 30 s anyway
+    watchdog.start()
+    try:
+        with _stop_on_signals(stop, agent):
+            assert agent.run(stop) == 0
+        ended = time.monotonic()
+    finally:
+        watchdog.cancel()
+        killer.join(10)
+    assert sent and ended - sent[0] < 5, "the idle read was not interrupted"
+    assert responses and all(r.is_closed for r in responses)
+    assert read_status(agent.status_path)["connected"] is False
+
+
+@posix_only
+def test_agent_run_stops_on_sigterm_and_records_it(agent_cli, enrolled_cli, policy_files,
+                                                  agent_environ, client, conn):
+    from drop.agent.lock import AgentLock
+
+    files = agent_files(Path(agent_environ["DROP_CONFIG_DIR"]))
+    me = conn.execute("SELECT id FROM devices WHERE name = 'lark-dev'").fetchone()["id"]
+    sent = []
+    probe = SimpleNamespace(status_path=files.status)
+    killer = _when_connected(probe, lambda: _sigterm_if_handled(sent), within_s=20)
+    # never hangs: a revoke ends the run with exit 3 (and fails the test) if the signal does not
+    watchdog = threading.Timer(25, lambda: client.delete(f"/api/v1/devices/{me}"))
+    watchdog.start()
+    try:
+        r = agent_cli("agent", "run", "--json")
+        ended = time.monotonic()
+    finally:
+        watchdog.cancel()
+        killer.join(10)
+    assert (r.code, r.out) == (0, {"ok": True, "stopped": True})
+    assert sent and ended - sent[0] < 5
+    status = read_status(files.status)
+    assert status["stopped_at"] and status["connected"] is False
+    lock = AgentLock(files.lock)
+    assert lock.acquire()
+    lock.release()
+
+
+@posix_only
+def test_a_signal_during_a_delivery_does_not_interrupt_the_write(agent, deliver_to_machine,
+                                                                dclient):
+    from drop.cli.cmd_agent import _stop_on_signals
+
+    sent = [deliver_to_machine(f"{n}.txt", n.encode()) for n in "abc"]
+    perform, finished = agent.perform, []
+
+    def perform_through_a_signal(c):
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(0.2)  # the handler runs here, in the middle of the write
+        finished.append(c.delivery["id"])
+        return perform(c)
+
+    agent.perform = perform_through_a_signal
+    stop = threading.Event()
+    with _stop_on_signals(stop, agent):
+        assert agent.run(stop) == 0
+    assert finished == [sent[0]["id"]]
+    assert _statuses(dclient, sent) == ["delivered", "pending", "pending"]
+
+
+def _recording_status(monkeypatch, order):
+    real = runner.write_status
+
+    def write(path, **fields):
+        if "heartbeat_at" in fields:
+            order.append("beat")
+        real(path, **fields)
+
+    monkeypatch.setattr(runner, "write_status", write)
+
+
+def test_the_heartbeat_is_written_between_deliveries(agent, deliver_to_machine, monkeypatch):
+    agent.clock = _FakeClock()
+    deliver_to_machine("a.txt", b"a"); deliver_to_machine("b.txt", b"b")
+    order, perform = [], agent.perform
+
+    def slow(c):
+        order.append("perform")
+        agent.clock.now += 31
+        return perform(c)
+
+    agent.perform = slow
+    _recording_status(monkeypatch, order)
+    assert agent.drain() == 2
+    assert order == ["perform", "beat", "perform", "beat"]
+
+
+def test_a_renewed_claim_writes_the_heartbeat(agent, deliver_to_machine, monkeypatch):
+    agent.clock = _FakeClock()
+    deliver_to_machine("a.txt", b"a")
+    order, perform = [], agent.perform
+
+    def long_write(c):
+        for _ in range(3):
+            agent.clock.now += 31
+            order.append("progress")
+            assert agent.api.progress(c, 1) is True
+        return perform(c)
+
+    agent.perform = long_write
+    _recording_status(monkeypatch, order)
+    agent.drain()
+    assert order[:6] == ["progress", "beat"] * 3
+    assert agent.api.on_renew is not None
+
+
+def test_the_heartbeat_is_written_around_every_long_backoff(agent_with_dead_transport,
+                                                           monkeypatch):
+    agent, stop, order = agent_with_dead_transport, threading.Event(), []
+    agent.clock = _FakeClock()
+    me = agent.api.me
+
+    def ask():
+        order.append("me")
+        return me()
+
+    def sleep(seconds):
+        order.append(seconds)
+        agent.clock.now += seconds
+        if seconds == 60:
+            stop.set()
+
+    monkeypatch.setattr(agent.api, "me", ask)
+    agent.sleep = sleep
+    _recording_status(monkeypatch, order)
+    assert agent.run(stop) == 0
+    sleeps = [i for i, step in enumerate(order) if isinstance(step, int)]
+    assert all(order[i - 1] == "beat" for i in sleeps)  # never older than the sleep before it
+    assert all(order[i + 1] == "beat" for i in sleeps if order[i] >= runner.HEARTBEAT_S
+               and i + 1 < len(order))
+
+
+def _drains_then_stop(agent, n):
+    stop, drain, count = threading.Event(), agent.drain, []
+
+    def counted():
+        try:
+            return drain()
+        finally:
+            count.append(1)
+            if len(count) >= n:
+                stop.set()
+
+    agent.drain = counted
+    return stop
+
+
+def test_a_server_lost_during_a_write_is_reported_interrupted_on_the_same_claim(
+        agent, deliver_to_machine, dclient):
+    d = deliver_to_machine("a.txt", b"a")
+    agent.perform_raises = CliError("unreachable", "The Drop server cannot be reached.",
+                                    exit_code=4)
+    stop = _drains_then_stop(agent, 2)
+    assert agent.run(stop) == 0
+    got = dclient.get(f"/api/v1/deliveries/{d['id']}").json()
+    assert (got["status"], got["error"]["code"], got["attempt"]) == ("failed", "interrupted", 1)
+    assert len(agent.performed) == 1 and agent.sleeps == [1]
+
+
+def test_a_server_lost_before_the_report_completes_it_on_the_same_claim(
+        agent, deliver_to_machine, dclient, monkeypatch):
+    d = deliver_to_machine("a.txt", b"a")
+    complete, calls = agent.api.complete, []
+
+    def lost_once(c, result):
+        calls.append(c.claim)
+        if len(calls) == 1:
+            raise CliError("unreachable", "The Drop server cannot be reached.", exit_code=4)
+        return complete(c, result)
+
+    monkeypatch.setattr(agent.api, "complete", lost_once)
+    stop = _drains_then_stop(agent, 2)
+    assert agent.run(stop) == 0
+    assert dclient.get(f"/api/v1/deliveries/{d['id']}").json()["status"] == "delivered"
+    assert len(agent.performed) == 1 and len(set(calls)) == 1 == len(calls) - 1
+
+
+def test_a_kept_claim_that_lapsed_is_dropped_quietly(agent, deliver_to_machine, dclient):
+    d = deliver_to_machine("a.txt", b"a")
+
+    def lost_then_cancelled(c):
+        agent.performed.append(c)
+        assert dclient.post(f"/api/v1/deliveries/{d['id']}/cancel", json={}).status_code == 200
+        raise CliError("unreachable", "The Drop server cannot be reached.", exit_code=4)
+
+    agent.perform = lost_then_cancelled
+    stop = _drains_then_stop(agent, 2)
+    assert agent.run(stop) == 0  # the failure is answered 409 and dropped; the agent goes on
+    assert dclient.get(f"/api/v1/deliveries/{d['id']}").json()["status"] == "cancelled"
+    assert len(agent.performed) == 1 and agent.sleeps == [1]
+
+
+def _count_reports(agent, monkeypatch, order):
+    report = agent.api.report_state
+
+    def counted(state):
+        order.append("state")
+        return report(state)
+
+    monkeypatch.setattr(agent.api, "report_state", counted)
+
+
+def test_the_state_is_reported_again_after_a_failed_connection(agent, monkeypatch):
+    agent.clock, order, stop = _FakeClock(), [], threading.Event()
+    _count_reports(agent, monkeypatch, order)
+    _fake_stream(agent, monkeypatch, [[61], "refuse", [61]])
+
+    def sleep(seconds):
+        order.append("sleep")
+        if order.count("sleep") == 2:
+            stop.set()
+
+    agent.sleep = sleep
+    assert agent.run(stop) == 0
+    assert order == ["state", "sleep", "state", "sleep"]
+
+
+def test_the_state_is_not_reported_again_after_a_clean_rollover(agent, monkeypatch):
+    agent.clock, order, stop = _FakeClock(), [], threading.Event()
+    _count_reports(agent, monkeypatch, order)
+    _fake_stream(agent, monkeypatch, [[61], [61], [61]])
+
+    def sleep(seconds):
+        order.append("sleep")
+        stop.set()
+
+    agent.sleep = sleep
+    assert agent.run(stop) == 0
+    assert order == ["state", "sleep"]

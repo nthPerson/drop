@@ -15,7 +15,7 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +24,7 @@ from drop.agent.journal import Journal
 from drop.agent.messages import DeliveryRefused, is_clean, receipt
 from drop.agent.model import Claimed, DeliveryResult
 from drop.agent.policy import Policy
+from drop.agent.sse import SseEvent
 from drop.agent.status import ERROR_CODE, write_status
 from drop.cli.errors import EXIT_AUTH, EXIT_REFUSED, EXIT_UNREACHABLE, CliError
 from drop.common.destinations import MACHINE_NAME, is_root_alias
@@ -55,6 +56,10 @@ class _Stopped(Exception):
         super().__init__(code)
         self.exit_code = exit_code
         self.code = code
+
+
+class _StopNow(Exception):
+    """Raised by the signal handler, through `Agent.stop_now_if_idle`, into an idle stream read."""
 
 
 def _ends_run(error: CliError) -> _Stopped | None:
@@ -128,11 +133,15 @@ class Agent:
         self.stopped_by: str | None = None  # the code `run` stopped with, when not 0
         self._compact_at = JOURNAL_COMPACT_BYTES
         self._last_drain = clock()
-        self._next_heartbeat = clock()
+        self._next_heartbeat = float("-inf")  # the first check writes one
         self._started_at = now_utc()
         self._begun = False
         self._standing: str | None = None
         self._up_since: float | None = None
+        self._stop_event: threading.Event | None = None
+        self._idle = False  # True only while waiting for the server's next frame
+        self._kept: list[Claimed] = []  # claims a lost connection cut short, settled on reconnect
+        api.on_renew = self._beat  # a long write renews its claim every 30 s: a sign of life
 
     # --- the loop ------------------------------------------------------------------------------
 
@@ -140,19 +149,23 @@ class Agent:
         """Runs until `stop` is set (0), the server refuses this machine's token (3), or the
         server or this client is too old for the other (5). Any other failure to reach the
         server is waited out, backing off through `BACKOFF_S`."""
-        self.stopped_by, self._standing = None, None
+        self.stopped_by, self._standing, self._stop_event = None, None, stop
         self._started_at, self._begun = now_utc(), False
         self._status(connected=False, connected_since=None, last_error=None)
-        failures, ready = 0, False
+        failures, checked, started, report_due = 0, False, False, True
         while not stop.is_set():
             self._up_since = None
             error_code = None
             try:
-                if not ready:
+                if not checked:
                     self._check_server()
+                    checked = True
+                if report_due:  # at start, and after a failure: the server may have lost it
                     self._report_state()
+                    report_due = False
+                if not started:
                     self._start_up()
-                    ready = True
+                    started = True
                 self._listen(stop)
             except _Stopped as ended:
                 return self._stop(ended)
@@ -175,7 +188,17 @@ class Agent:
             # requests are refused): wait before trying again.
             self.sleep(BACKOFF_S[min(failures, len(BACKOFF_S) - 1)])
             failures += 1
+            report_due = True
+            self._beat()  # the status was written just before the sleep; and now again if due
         return 0
+
+    def stop_now_if_idle(self) -> None:
+        """For the signal handler, after it has set `stop`: interrupts the run at once if it is
+        waiting for the server's next frame, and does nothing otherwise, so a delivery being
+        written is finished and reported first. Call it only from a signal handler on the
+        thread that runs `run` (Python runs handlers there)."""
+        if self._idle:
+            raise _StopNow
 
     def _stop(self, ended: _Stopped) -> int:
         self.stopped_by = ended.code
@@ -221,16 +244,28 @@ class Agent:
             self._status(connected=True, connected_since=now_utc(), last_error=self._standing)
             log.info("connected to the agent stream")
             self._drain()  # the stream starts at "now": what came before is listed here
-            if stop.is_set():
-                return
-            for event in events:
+            while (event := self._next_event(events, stop)) is not None:
                 if event.type.startswith("delivery.") \
                         or self.clock() - self._last_drain >= self.poll_s:
                     self._drain()
-                if self.clock() >= self._next_heartbeat:
-                    self._status()
-                if stop.is_set():
-                    return
+                self._beat()
+
+    def _next_event(self, events: Iterator[SseEvent], stop: threading.Event) -> SseEvent | None:
+        """The stream's next frame; None when it has ended or a stop has come.
+
+        The idle flag is up only inside the outer `try`, and the inner `finally` lowers it before
+        anything else runs: a `_StopNow` raised by a signal that lands anywhere in here, even
+        just after `next` has returned, is caught here and never reaches a delivery."""
+        try:
+            try:
+                self._idle = True
+                if stop.is_set():  # set before the flag went up: the handler did not raise
+                    return None
+                return next(events, None)
+            finally:
+                self._idle = False
+        except _StopNow:
+            return None
 
     def _drain(self) -> None:
         self._last_drain = self.clock()
@@ -239,10 +274,15 @@ class Agent:
     # --- deliveries ----------------------------------------------------------------------------
 
     def drain(self) -> int:
-        """Claims and handles each pending delivery; returns how many it handled."""
+        """Settles the claims a lost connection cut short, then claims and handles each pending
+        delivery until `run`'s stop is set; returns how many it handled."""
+        self._settle_kept()
         handled = 0
         for delivery in self.api.pending():
+            if self._stop_event is not None and self._stop_event.is_set():
+                break  # the rest stay pending for the next run
             delivery_id = delivery["id"]
+            claimed = None
             try:
                 claimed = self.api.claim(delivery_id)
                 if claimed is None:
@@ -250,13 +290,30 @@ class Agent:
                     continue
                 self.handle(claimed)
             except CliError as error:
+                if claimed is not None and error.exit_code == EXIT_UNREACHABLE:
+                    self._kept.append(claimed)  # the claim is still ours: settle it on reconnect
                 if _goes_up(error):
                     raise
                 log.warning("delivery %s: %s", delivery_id, _code(error))
                 continue
             handled += 1
             self._compact_if_large()
+            self._beat()
         return handled
+
+    def _settle_kept(self) -> None:
+        """Handles each kept claim again: the journal says what is left, a report of what was
+        written or `interrupted` for a write cut short. A claim that lapsed meanwhile is answered
+        409, and dropped: the server puts the delivery back and the journal handles it then."""
+        while self._kept:
+            c = self._kept[0]
+            try:
+                self.handle(c)
+            except CliError as error:
+                if _goes_up(error):
+                    raise  # still kept
+                log.warning("delivery %s: %s", c.delivery["id"], _code(error))
+            self._kept.pop(0)
 
     def handle(self, c: Claimed) -> None:
         """Writes and reports one claimed delivery, journalled by (delivery id, attempt) as the
@@ -290,7 +347,7 @@ class Agent:
             return
         except CliError as error:
             if _goes_up(error):
-                raise  # the journal says "writing": reported as interrupted when claimed again
+                raise  # the journal says "writing": `drain` keeps the claim and fails it later
             log.error("delivery %s attempt %d: server answered %s", delivery_id, attempt,
                       _code(error))
             self._fail(c, "agent_error")
@@ -301,6 +358,9 @@ class Agent:
                       type(error).__name__)
             self._fail(c, "agent_error")
             return
+        # Reported even if this record could not be written: the files are in place, and the
+        # server's receipt is the record that matters (a claim requeued later would be failed
+        # as interrupted, which is the safe side).
         self._journal(self.journal.written, delivery_id, attempt, result)
         self._complete(c, result)
 
@@ -363,6 +423,11 @@ class Agent:
             return
         if size >= self._compact_at:
             self._compact()
+
+    def _beat(self) -> None:
+        """Writes the heartbeat if one is due."""
+        if self.clock() >= self._next_heartbeat:
+            self._status()
 
     def _status(self, **fields: Any) -> None:
         """Sets `fields` and the heartbeat in the status file. Until a write has succeeded, each
