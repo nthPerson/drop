@@ -93,7 +93,9 @@ tests/           server tests; tests of the deploy scripts with stubbed docker a
 - **Every API route requires the owner by default.** Routes hang off the one router in
   `app_web.py` (`APIRouter(prefix="/api/v1", dependencies=[Depends(require_owner)])`). A test
   walks all routes and fails on an unprotected one; only `/healthz`, `/readyz` and the static
-  app are exempt. Authenticate before touching the database.
+  app are exempt. The one exception is `POST /api/v1/ingest` (`shortcut.py`'s own router): it
+  takes a Cloudflare service-token JWT plus the Shortcut's own `drops_` token, and can only add
+  one feed item; give it no second route. Authenticate before touching the database.
 - **Every route on listener T requires a device token** (only `/client/…` and
   `POST /api/v1/enroll` are exempt); who is asking comes from the socket that accepted the
   request and its token, never from a header.

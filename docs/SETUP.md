@@ -1141,7 +1141,8 @@ numbered J1 to J8. Do J1 to J3 for each phone or tablet you want; J4 to J6 only 
 Shortcut.
 
 - **The app** is the web app, installed: it opens from the Home Screen or launcher in a window of
-  its own, and keeps working to the point of showing the last page when you are offline.
+  its own. Once it has been opened online twice, it also opens when you are offline, from a copy
+  it keeps; the feed itself needs the network.
 - **Notifications** reach a phone when you choose it in the **To:** picker. Drop sends the
   notification to the phone's own push service (Google's or Apple's, whichever the browser
   uses); the item itself stays in the feed. A phone is only ever notified: nothing is written to
@@ -1164,7 +1165,11 @@ Every step uses `drop.example.com`: put your own hostname in its place.
 ### J1. Install on Android (every device)
 
 1. In Chrome on the tablet or phone, open `https://drop.example.com` and sign in. Name the device
-   if Drop asks.
+   if Drop asks. It is then listed in **Settings**, **Phones, tablets and browsers**, under
+   **Phones and tablets**; on a large tablet, where Chrome asks for the desktop site, too (Drop
+   suggests the name `Android tablet – Chrome` there). A Linux computer with a touch screen looks
+   the same to Drop: it is listed there too, and its **Share from other apps** shows only the
+   Android line, so save the Cloudflare values of J4 from another computer.
 2. Chrome's menu, **Install app**. (If your browser offers its own button, **Settings**, **This
    device**, **Install as an app**, **Install Drop** does the same. If it offers none, the page
    says how: "On iPhone: Share → Add to Home Screen. On Android: Chrome's menu → Install app.")
@@ -1218,8 +1223,9 @@ in inside the app.
    battery use.
 5. From the desktop, choose the phone in **To:** (under **Phones and tablets**), then send
    a text. A notification arrives. Tapping it opens Drop on that item. A photo sent the same way
-   can be saved from its card: on the phone, **Save** hands the file to the share sheet, and
-   **Save Image** puts it in Photos.
+   can be saved from its card: on an iPhone, **Save** hands the file to the share sheet, and
+   **Save Image** puts it in Photos (if the share sheet refuses the file twice, **Save** becomes
+   an ordinary download); on Android, **Save** downloads it.
 
 In the picker a phone with notifications off shows "Notifications are off on this device" under
 its name. You can still choose it: the item is marked for it in the feed, and it waits there. The
@@ -1228,9 +1234,10 @@ notification to the push service; it cannot know that the phone showed it.
 
 **Turning notifications off:** the same switch. **Lost or replaced phone:** **Settings**,
 **Phones, tablets and browsers**, **Remove** next to its name, then **Remove** again to confirm. A
-removed phone gets no more notifications and anything still on its way to it is cancelled;
-opening Drop there again asks for a name, as on its first visit. The same list holds your
-browsers.
+removed phone gets no more notifications. Opening Drop there again asks for a name, as on its
+first visit, and it can take its old name again. What the removed phone sent stays in the feed;
+once another phone or browser takes its name, those items show it with the end of its id added,
+for example `iPhone – app (7QX2)`. The same list holds your browsers.
 
 ### J4. The service token (once, only for the Shortcut)
 
@@ -1334,7 +1341,7 @@ read -rs DROP_TOKEN   # paste the Drop token, Enter; nothing is shown
 H=(-H "CF-Access-Client-Id: <Client ID>" -H "CF-Access-Client-Secret: <Client Secret>" -H "Authorization: Bearer $DROP_TOKEN")
 curl -si -X POST "${H[@]}" -H "Content-Type: application/json" --data '{"text":"hello from curl"}' https://drop.example.com/api/v1/ingest
 echo "a file" > /tmp/ingest-check.txt
-curl -si -X POST "${H[@]}" --data-binary @/tmp/ingest-check.txt "https://drop.example.com/api/v1/ingest?name=ingest-check.txt"
+curl -si -X POST "${H[@]}" -H "Content-Type: text/plain" --data-binary @/tmp/ingest-check.txt "https://drop.example.com/api/v1/ingest?name=ingest-check.txt"
 ```
 
 Each answers `HTTP/2 201` and `{"item":{"id":"…","kind":"text","created_at":"…"}}` (`"kind":"file"`
