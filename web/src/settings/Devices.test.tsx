@@ -85,6 +85,16 @@ test("removing this device leaves this browser without one, so the name is asked
   expect(props.onChanged).toHaveBeenCalledTimes(1);
 });
 
+test("the question says what happens to a phone or browser: no cancelled deliveries, and the name may be kept", () => {
+  for (const self of [false, true]) {
+    const question = removeDeviceQuestion("iPhone – app", self);
+    expect(question).not.toMatch(/cancel/i);
+    expect(question).toMatch(/^Remove iPhone – app\? It gets no more notifications\./);
+    expect(question).toContain("asks for a name");
+    expect(question).toContain("the same name");
+  }
+});
+
 test("a refusal says why, keeps the row and gives focus back to Remove", async () => {
   serve(() => json(409, { error: { code: "not_removable", message: "This device cannot be removed this way." } }));
   const props = show();

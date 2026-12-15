@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { api, DEVICE_KEY } from "../api/client";
 import type { Device, DeviceInfo, Item } from "../api/types";
 import { App } from "../App";
-import { describeUserAgent, FOLLOW_RETRIES, FOLLOW_RETRY_MS } from "../device/DeviceGate";
+import { FOLLOW_RETRIES, FOLLOW_RETRY_MS } from "../device/DeviceGate";
 import { BROWSER_DEVICE_KEY } from "../machines/browserOn";
 import { LIMITS, makeDevice, makeItem, makeMe } from "../test/factories";
 
@@ -1086,9 +1086,4 @@ describe("the installed app", () => {
     expect(standalone.goHome).not.toHaveBeenCalled();
   });
 
-  test("the installed app names itself app, apart from the browser tab", () => {
-    const iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
-    expect(describeUserAgent(iphone, 5).name).toBe("iPhone – Safari");
-    expect(describeUserAgent(iphone, 5, true)).toEqual({ name: "iPhone – app", kind: "phone", platform: "iOS" });
-  });
 });

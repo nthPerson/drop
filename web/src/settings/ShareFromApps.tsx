@@ -27,6 +27,7 @@ import {
 } from "../api/shortcut";
 import { ApiError, type CloudflareStatus, type CloudflareValues, type ShortcutStatus } from "../api/types";
 import { CopyButton } from "../feed/ItemActions";
+import { thisBrowser } from "../lib/userAgent";
 import { useWide } from "../lib/useWide";
 import { ignoreRepeatedPress } from "../picker/ToPicker";
 import { onText } from "./Connector";
@@ -38,11 +39,12 @@ const day = (iso: string) =>
  * Settings → Share from other apps (M4): what the iPhone Shortcut needs. The owner saves the
  * Cloudflare service token's two values, creates the Shortcut's Drop token, and on the phone copies
  * each into the Shortcut. None of the three is ever put in the page: each is copied from memory
- * (never the address, storage, a log or rendered state). On Android the share sheet lists Drop
- * itself, so the section is one line.
+ * (never the address, storage, a log or rendered state). On Android (a tablet asking for the
+ * desktop site included: `describeUserAgent`) the share sheet lists Drop itself, so the section is
+ * one line.
  */
 export function ShareFromApps() {
-  const android = /Android/.test(navigator.userAgent);
+  const android = thisBrowser().platform === "Android";
   return (
     <section className="settings-section" aria-labelledby="settings-share">
       <h2 id="settings-share" className="settings-heading">

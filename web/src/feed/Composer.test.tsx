@@ -128,7 +128,7 @@ test("sendFiles_reports_outcome", async () => {
   expect(await act(() => handle.current!.sendFiles([], feed))).toBe("refused");
 });
 
-test("a shared upload the owner cancels counts as refused", async () => {
+test("a shared upload the owner cancels reports cancelled", async () => {
   serve(hangUntilAborted);
   const handle: { current: ComposerApi | null } = { current: null };
   render(<Composer limits={LIMITS} signedOut={false} onSent={() => {}} handle={handle} />);
@@ -137,7 +137,7 @@ test("a shared upload the owner cancels counts as refused", async () => {
     outcome = handle.current!.sendFiles([new File(["a"], "a.txt")], { kind: "feed" });
   });
   fireEvent.click(within(screen.getByTestId("pending-card")).getByRole("button", { name: /Cancel/ }));
-  expect(await outcome).toBe("refused");
+  expect(await outcome).toBe("cancelled");
 });
 
 

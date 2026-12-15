@@ -369,13 +369,14 @@ export function shortcutErrorText(e: unknown, action: ShortcutAction): string | 
 
 /**
  * Settings → Phones, tablets and browsers: what "Remove" asks before it acts. A browser or phone has
- * no token; it is simply asked for a name again the next time it opens Drop.
+ * no token and nothing on its way to it (a phone's notice is delivered at once); it is simply asked
+ * for a name again the next time it opens Drop, and removing it freed its name.
  */
 export function removeDeviceQuestion(name: string, thisDevice: boolean): string {
   const after = thisDevice
-    ? "This browser then asks for a name, as on its first visit."
-    : "Opening Drop there again asks for a name, as on its first visit.";
-  return `Remove ${name}? It gets no more notifications, and anything still on its way to it is cancelled. ${after}`;
+    ? "This browser then asks for a name, as on its first visit; it can take the same name again."
+    : "Opening Drop there again asks for a name, as on its first visit; it can take the same name again.";
+  return `Remove ${name}? It gets no more notifications. ${after}`;
 }
 
 /** A share from another app that the worker could not read or keep (Android's share target). */

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, DEVICE_KEY, SignedOutError, waitForSignIn } from "../api/client";
 import { ApiError, type Device, type Me } from "../api/types";
-import { isStandalone } from "../lib/standalone";
+import { thisBrowser } from "../lib/userAgent";
 import { fallBackToBrowser } from "../machines/browserOn";
 
 export type RegisteredMe = Me & { device: Device };
@@ -10,57 +10,6 @@ export type RegisteredMe = Me & { device: Device };
 export const FOLLOW_RETRIES = 3;
 /** …after this long, doubling each time (1, 2 and 4 seconds). */
 export const FOLLOW_RETRY_MS = 1000;
-
-interface UaInfo {
-  name: string;
-  kind: "browser" | "phone";
-  platform: string;
-}
-
-/**
- * A `"iPhone – Safari"` style default name, the device kind and the platform, from the user agent.
- * The installed app is "app" (`"iPhone – app"`): on iPhone the Home Screen app and the Safari tab
- * keep separate storage, so they are separate devices.
- */
-export function describeUserAgent(ua: string, maxTouchPoints = 0, standalone = false): UaInfo {
-  const browser = standalone
-    ? "app"
-    : /EdgiOS|Edg\//.test(ua)
-    ? "Edge"
-    : /SamsungBrowser/.test(ua)
-      ? "Samsung Internet"
-      : /OPR\//.test(ua)
-        ? "Opera"
-        : /FxiOS|Firefox\//.test(ua)
-          ? "Firefox"
-          : /CriOS|Chrome\//.test(ua)
-            ? "Chrome"
-            : /Safari\//.test(ua)
-              ? "Safari"
-              : "Browser";
-
-  let device: string;
-  let platform: string;
-  let kind: UaInfo["kind"] = "browser";
-  if (/iPhone/.test(ua)) {
-    [device, platform, kind] = ["iPhone", "iOS", "phone"];
-  } else if (/iPad/.test(ua) || (/Macintosh/.test(ua) && maxTouchPoints > 1)) {
-    [device, platform, kind] = ["iPad", "iPadOS", "phone"];
-  } else if (/Android/.test(ua)) {
-    [device, platform, kind] = [/Mobile/.test(ua) ? "Android phone" : "Android tablet", "Android", "phone"];
-  } else if (/Macintosh|Mac OS X/.test(ua)) {
-    [device, platform] = ["Mac", "macOS"];
-  } else if (/Windows/.test(ua)) {
-    [device, platform] = ["Windows", "Windows"];
-  } else if (/CrOS/.test(ua)) {
-    [device, platform] = ["Chromebook", "ChromeOS"];
-  } else if (/Linux/.test(ua)) {
-    [device, platform] = ["Linux", "Linux"];
-  } else {
-    [device, platform] = ["Device", ""];
-  }
-  return { name: `${device} – ${browser}`, kind, platform };
-}
 
 interface Props {
   /**
@@ -170,7 +119,7 @@ export function DeviceGate({ children }: Props) {
 }
 
 function NameDeviceSheet({ onRegistered }: { onRegistered: (device: Device) => void }) {
-  const [info] = useState(() => describeUserAgent(navigator.userAgent, navigator.maxTouchPoints, isStandalone()));
+  const [info] = useState(thisBrowser);
   const [name, setName] = useState(info.name);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

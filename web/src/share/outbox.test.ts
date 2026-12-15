@@ -167,6 +167,25 @@ test("refused text with files sent says nothing: the share is in the feed", asyn
   expect(store.map.size).toBe(0);
 });
 
+test("a shared upload the owner cancels is removed without a word; a refused one is still reported", async () => {
+  const store = memoryStore([entry("1", { files: [file("a.txt")] }), entry("2", { files: [file("b.txt")] })]);
+  const cancelled = sink({ files: ["cancelled"] });
+  expect(await sendShare(store, "1", cancelled, fakeLocks())).toBe("cancelled");
+  expect(cancelled.toast).not.toHaveBeenCalled();
+  const refused = sink({ files: ["refused"] });
+  expect(await sendShare(store, "2", refused, fakeLocks())).toBe("refused");
+  expect(refused.toast).toHaveBeenCalledWith(SHARE_FAILED);
+  expect(store.map.size).toBe(0);
+});
+
+test("refused text with its files cancelled still says the share was not taken", async () => {
+  const store = memoryStore([entry("1", { text: "too long", files: [file("a.txt")] })]);
+  const s = sink({ text: ["refused"], files: ["cancelled"] });
+  expect(await sendShare(store, "1", s, fakeLocks())).toBe("refused");
+  expect(s.toast).toHaveBeenCalledWith(SHARE_FAILED);
+  expect(store.map.size).toBe(0);
+});
+
 test("a share discarded in another window while its text is sent does not come back, nor are its files sent", async () => {
   const store = memoryStore([entry("1", { text: "note", files: [file("a.txt")] })]);
   const s = sink();

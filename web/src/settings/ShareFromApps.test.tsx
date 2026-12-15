@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import {
   ANDROID_SHARE,
   CLOUDFLARE_FORGET_TEXT,
+  SHORTCUT_INTRO,
   SHORTCUT_OFF_TEXT,
   SHORTCUT_TOKEN_HINT,
 } from "../api/deliveries";
@@ -173,6 +174,31 @@ test("android_shows_one_line", () => {
   expect(section().querySelectorAll("p")).toHaveLength(1);
   expect(within(section()).queryAllByRole("button")).toHaveLength(0);
   expect(f).not.toHaveBeenCalled();
+});
+
+test("an Android tablet asking for the desktop site shows the one line too", () => {
+  const f = serve({});
+  vi.stubGlobal("navigator", {
+    ...navigator,
+    userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    maxTouchPoints: 10,
+  });
+  render(<ShareFromApps />);
+  expect(within(section()).getByText(ANDROID_SHARE)).toBeVisible();
+  expect(within(section()).queryAllByRole("button")).toHaveLength(0);
+  expect(f).not.toHaveBeenCalled();
+});
+
+test("a Linux desktop without touch gets the Shortcut's form", () => {
+  serve({ [GET]: () => json(200, { shortcut: OFF, cloudflare: NOT_SET }) });
+  vi.stubGlobal("navigator", {
+    ...navigator,
+    userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    maxTouchPoints: 0,
+  });
+  render(<ShareFromApps />);
+  expect(within(section()).queryByText(ANDROID_SHARE)).toBeNull();
+  expect(within(section()).getByText(SHORTCUT_INTRO)).toBeVisible();
 });
 
 test("bad_client_id_message_shown", async () => {

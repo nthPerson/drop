@@ -71,7 +71,7 @@ export interface ComposerApi {
   setTarget(t: Target): void;
   /**
    * Sends loose files to `to` as the composer sends picked ones, with their pending cards, and says
-   * how it ended (`SendOutcome`); a send the owner cancels counts as refused. For the share outbox.
+   * how it ended (`SendOutcome`); a send the owner cancels is `cancelled`. For the share outbox.
    */
   sendFiles(files: File[], to: Target): Promise<SendOutcome>;
 }

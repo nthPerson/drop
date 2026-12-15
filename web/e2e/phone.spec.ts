@@ -182,23 +182,28 @@ test("a registered phone removed from another device's Settings leaves the picke
     await other.keyboard.press("Escape");
     await expect(picker).toHaveCount(0);
 
-    // The device in use removes itself: it has none left, and the name sheet appears.
+    // The device in use removes itself: it has none left, and the name sheet appears. Removing it
+    // freed its name, so it can take the same one again.
     await other.getByRole("complementary").getByRole("link", { name: "Settings" }).click();
-    await section.getByRole("button", { name: `Remove ${deskName}` }).click();
+    const removing = section.getByRole("button", { name: `Remove ${deskName}` });
+    await removing.click();
+    await expect(section.getByRole("group")).not.toContainText("cancelled");
     await section.getByRole("group").getByRole("button", { name: "Remove" }).click();
     await expect(other.getByLabel("Name this device")).toBeVisible();
-    const again = unique("desk-again");
-    await other.getByLabel("Name this device").fill(again);
+    await other.getByLabel("Name this device").fill(deskName);
     await other.getByRole("button", { name: "Continue" }).click();
-    await expect(section.getByRole("button", { name: `Remove ${again}` })).toBeVisible();
-    await expect(section.getByRole("button", { name: `Remove ${deskName}` })).toHaveCount(0);
+    await expect(other.getByText("That name is taken")).toHaveCount(0);
+    await expect(removing).toHaveCount(1);
   } finally {
     await desk.close();
   }
 
-  // The phone itself, opened again, is asked for a name.
+  // The phone itself, opened again, is asked for a name, and its old one is free.
   await page.reload();
   await expect(page.getByLabel("Name this device")).toBeVisible();
+  await page.getByLabel("Name this device").fill(phone);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("button", { name: /^To: / })).toBeVisible();
 });
 
 test.describe("with notifications allowed", () => {

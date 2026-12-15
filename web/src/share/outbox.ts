@@ -8,10 +8,11 @@ export { openIdbOutbox, type OutboxStore, type Share } from "./idb";
 
 /**
  * How a send ended, for the outbox: `sent`; `refused` (the server's 4xx other than 401, 428 or 429,
- * or the page's own refusal: the entry can never be sent); or `retry` (signed out, offline, the
+ * or the page's own refusal: the entry can never be sent); `cancelled` (the owner pressed Cancel on
+ * its upload: removed like a refusal, but nothing is said); or `retry` (signed out, offline, the
  * server's 5xx or rate limit), which keeps the entry for the next drain.
  */
-export type SendOutcome = "sent" | "refused" | "retry";
+export type SendOutcome = "sent" | "refused" | "cancelled" | "retry";
 
 /** Where the outbox's shares go; `feedSink` is the page's. */
 export interface ShareSink {
@@ -109,10 +110,12 @@ export function sendShare(
     const files = entry.files ?? [];
     const text = shareText(entry);
     let sent = false;
+    let refused = false;
     if (text !== null) {
       const outcome = await sink.postText(text);
       if (outcome === "retry") return "retry";
       sent = outcome === "sent";
+      refused = outcome === "refused";
       if (files.length > 0) {
         // Discard does not wait for the lock: a share discarded meanwhile must not come back.
         if (!(await store.all()).some((e) => e.id === id)) return "gone";
@@ -123,11 +126,14 @@ export function sendShare(
       const outcome = await sink.sendFiles(files);
       if (outcome === "retry") return "retry";
       sent ||= outcome === "sent";
+      refused ||= outcome === "refused";
     }
     await store.remove(entry.id);
-    // Said only when nothing of the share reached the feed.
-    if (!sent) sink.toast(SHARE_FAILED);
-    return sent ? "sent" : "refused";
+    // Said only when nothing of the share reached the feed, and not because the owner cancelled it.
+    if (sent) return "sent";
+    if (!refused) return "cancelled";
+    sink.toast(SHARE_FAILED);
+    return "refused";
   });
 }
 

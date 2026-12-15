@@ -118,9 +118,13 @@ function refusal(group: SelectionGroup, limits: ServerLimits): string | null {
   return null;
 }
 
-/** All refused: refused. Any to try again: retry (a share is then sent again whole). Else sent. */
+/**
+ * All cancelled: cancelled. None sent nor to try again: refused. Any to try again: retry (a share is
+ * then sent again whole). Else sent.
+ */
 function overall(outcomes: SendOutcome[]): SendOutcome {
-  if (outcomes.every((o) => o === "refused")) return "refused";
+  if (outcomes.every((o) => o === "cancelled")) return "cancelled";
+  if (outcomes.every((o) => o === "refused" || o === "cancelled")) return "refused";
   return outcomes.includes("retry") ? "retry" : "sent";
 }
 
@@ -270,7 +274,7 @@ export function Composer({
         (e: unknown): SendOutcome => {
           // A cancelled upload is already gone from the list and reports nothing; the owner chose
           // not to send it.
-          if (controller.signal.aborted) return "refused";
+          if (controller.signal.aborted) return "cancelled";
           update(key, { error: failure(e, to) });
           return sendOutcome(e);
         },
