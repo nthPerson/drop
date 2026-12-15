@@ -33,10 +33,29 @@ Windows desktop. Each milestone adds its own here as it lands.
 
 - [ ] Re-run the authenticated smoke check from Part D of `docs/SETUP.md`; it has never
       been confirmed passing with a real Access cookie.
+- [ ] Upload `skills/drop` to claude.ai as a skill and confirm it reaches Claude Code on
+      lark-dev and thinkpad (`docs/SETUP.md`, step G5).
+- [ ] Look at the new web interface (sidebar, Pinned, Settings, cards, preview) on a phone
+      and on a desktop.
+
+## Decisions made during M1 that the owner may want to revisit
+
+- The "Saved to Downloads" confirmation from the interface spec (§5.2) is not built: a
+  plain download link cannot know when the save has finished.
+- The Pinned row in the sidebar shows no number when nothing is pinned (the interface spec
+  says "with a count").
+- In Settings, "Add a machine" shows the install line before the enrol command.
+- A file dropped or pasted in any view is sent, and the app switches to the feed.
+- A revoked device keeps its name, so the name cannot be enrolled again; to be settled with
+  M2's revocation.
+- `drop get` never overwrites and never sets an executable bit, and on Windows it refuses a
+  drive that cannot hold the Mark of the Web (FAT32, exFAT) rather than write files there
+  unmarked.
+- Engineering: `tests/test_events.py::test_stream_ends_at_cut_off_despite_a_steady_flow_of_events`
+  is timing-sensitive and should be made deterministic (planned with M2).
 
 ## Not started
 
-- M1 CLI and Claude Code skill
 - M2 Agents and deliveries
 - M3 Claude connector
 - M4 Phone app

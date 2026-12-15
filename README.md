@@ -7,20 +7,22 @@ Microsoft removed Edge Drop. This project puts the same idea on a machine you ow
 in any browser, drop something in, and it is there on every other device a moment later. It is
 built for **one person and their own devices**, not for sharing with other people.
 
-It is designed to go further than the original in two ways, both still to come (see
-[Roadmap](#roadmap)): pushing things straight into a folder on a named computer, and letting
-Claude send and fetch for you.
+It goes further than the original. A command line, `drop`, sends and fetches from any terminal,
+and a Claude Code skill lets Claude Code do it for you. Still to come (see [Roadmap](#roadmap)):
+pushing things straight into a folder on a named computer, and Claude on the web, desktop and
+phone.
 
 ## Status
 
 | | |
 | --- | --- |
-| **Works today (M0)** | the server and the web feed, in any desktop or phone browser |
-| **Not built yet** | command line, Claude integration, push to a machine, phone share sheet, Windows tray |
+| **Works today (M0, M1)** | the server; the web app, in any desktop or phone browser; the `drop` command line on Linux and Windows; a Claude Code skill |
+| **Not built yet** | push to a machine, the Claude connector (claude.ai, desktop, phone), phone share sheet, Windows tray, search |
 
 ## Contents
 
 - [Using the feed](#using-the-feed)
+- [Command line](#command-line)
 - [Limits and lifetimes](#limits-and-lifetimes)
 - [Run it on your own computer](#run-it-on-your-own-computer)
 - [Host it](#host-it)
@@ -38,9 +40,13 @@ Claude send and fetch for you.
    owner's email address gets through.
 2. **Name the device** when asked ("Thinkpad", "iPhone"). Other devices show this name next to
    what you send. You do this once per browser.
-3. **Send something.** Type or paste into the box at the bottom and press Enter.
+3. **Send something.** Type or paste into the box at the bottom of the feed and press Enter.
 4. **Open the same address on another device.** The item is already there, and anything you
    send from either side appears on the other without reloading.
+
+On a desktop, the sidebar on the left holds the views (**Feed**, **Pinned**), the devices that use
+your Drop, **Settings** and the storage in use. On a phone, the **Menu** button at the top opens
+the same as a sheet.
 
 ### Sending
 
@@ -50,6 +56,9 @@ Claude send and fetch for you.
 | Files or photos | Drag them onto the page, paste them, or use **Add files** (**Files** or **Photos**). |
 | A screenshot or copied image | Paste it. |
 | A folder | Drag it onto the page, or choose **Folder** under **Add files**. |
+
+The box is in the feed. A file dropped or pasted in another view is sent all the same, and the
+app switches to the feed to show it going up.
 
 A folder keeps its structure, including empty sub-folders. These are left out on purpose, and
 the feed tells you what it skipped: `.git`, `node_modules`, `.venv`, `__pycache__`, `.DS_Store`
@@ -61,29 +70,39 @@ already holds (the same file twice, or an unchanged file inside a folder) skips 
 
 ### Receiving
 
+Each card shows who sent it, when, and when it expires, with the actions for its kind:
+
 | On a card | What it does |
 | --- | --- |
 | **Copy** | copies a note or link to the clipboard |
-| A link | opens in a new tab |
-| A file name | downloads that file |
-| **Show files** | lists what is inside a folder; each file downloads on its own |
+| **Open link** | opens a link in a new tab |
+| **Download** (**Save** on a phone) | downloads a single file |
+| **Show files** | lists what is inside a folder, or the files sent together; each downloads on its own |
 | **Download .zip** | downloads a whole folder as one zip, built as it downloads |
 | **☆ / ★** | pins the item so it never expires; click again to unpin |
 | **Delete** | removes the item from every device, after asking |
 
-Images show a thumbnail. Common image, audio and video types can open in the browser; every
-other file always downloads rather than opens, so nothing you received can run in the page.
+On a phone a card shows **Copy**, **Save** or **Show files**; **More actions** opens the
+preview, which has the rest.
+
+**The preview.** Click an item's name or thumbnail to open it in a panel over the feed (the
+whole screen on a phone), with its details and every action. Pictures, audio and video are shown
+there; every other type downloads rather than opens, so nothing you received can run in the
+page. Images get a thumbnail on their card.
 
 ### Keeping things
 
 Everything expires **30 days** after it was sent, and each card says when. **Pin** an item to
-keep it until you unpin it. Expired and deleted items are removed from the server, not just
-hidden.
+keep it until you unpin it; the **Pinned** view lists everything pinned. Expired and deleted
+items are removed from the server, not just hidden.
 
-### Devices and storage
+### Settings
 
-The **Devices and storage** panel lists the devices that have used your Drop and shows how much
-of the storage quota is in use.
+| Section | What it does |
+| --- | --- |
+| **This device** | renames this browser; other devices show the name next to what you send |
+| **Add a machine** | makes a one-time code for enrolling the command line on a computer (see [Command line](#command-line)) |
+| **Storage** | how much of the storage quota is in use |
 
 ### If something looks wrong
 
@@ -91,6 +110,94 @@ of the storage quota is in use.
   resume.
 - **An item is missing on one device:** reload that tab once. Open tabs normally catch up by
   themselves within about 20 seconds.
+
+## Command line
+
+`drop` sends to the feed and fetches from it in a terminal, on Linux and Windows. It reaches the
+server over your [Tailscale](https://tailscale.com/) network, not through Cloudflare, so it needs
+no browser sign-in: each machine is enrolled once with a one-time code and keeps a device token
+of its own.
+
+### Install and enrol
+
+1. In the web app, **Settings**, **Add a machine**, **Create a code**. It shows the code, the
+   install line and the enrol command; each has a **Copy** button. The code works once, for ten
+   minutes.
+2. On the machine, with [uv](https://docs.astral.sh/uv/) installed:
+
+   ```bash
+   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.2.0-py3-none-any.whl"
+   ```
+
+   ```bash
+   drop enroll --server https://host.example.ts.net:8443 <CODE>
+   ```
+
+   ```bash
+   drop doctor
+   ```
+
+The machine is named after its host name unless you pass `--name`. On Linux the token is kept in
+a file only you can read; on Windows, in Windows Credential Manager. [docs/SETUP.md](docs/SETUP.md),
+step G4, has the details: per-system install commands, machines reached over SSH, Windows
+sessions where Credential Manager is not available (`DROP_TOKEN_STORE=file`), upgrading, and what
+to do about a lost machine.
+
+### Commands
+
+| Command | What it does |
+| --- | --- |
+| `drop send PATH...` | sends files and folders as one item. `--note T` gives it a title, `--pin` keeps it, `--exclude PATTERN` leaves out matching names |
+| `drop text "..."` | sends a note or a link; `drop text -` reads it from stdin. `--pin` keeps it |
+| `drop ls` | lists the feed, newest first. `--limit N` (1 to 100, default 20), `--kind text,link,file,files,dir,image`, `--from DEVICE`, `--since 2h` (or `30m`, `3d`, `2w`, a date or a time), `--pinned` |
+| `drop show REF` | shows one item: its details, its files and its text |
+| `drop get REF` | writes an item's files, or its text as a `.txt` file, into the current folder; `--out DIR` names another existing folder |
+| `drop pin REF`, `drop unpin REF` | keeps an item, or lets it expire again |
+| `drop rm ID` | deletes an item for every device; it takes an id only, never `latest` |
+| `drop machines` | lists the devices that use the feed |
+| `drop doctor` | checks the configuration, the server, the token, the version and the clock |
+| `drop enroll CODE` | enrols this machine, or enrols it again |
+
+`REF` is an item id, `latest`, or `latest:KIND` such as `latest:image`.
+
+- **What `send` leaves out.** `.git`, `node_modules`, `.venv`, `__pycache__`, `.DS_Store` and
+  `Thumbs.db`, inside folders and also when you name one on the command line;
+  `--no-default-excludes` sends them. Symlinks and special files are never sent. It tells you
+  what it skipped. Files the server already holds are not uploaded again.
+- **What `get` will not do.** It never overwrites: a name that is taken gets a number, such as
+  `notes (1).txt`, and it tells you. It never sets an executable bit, and it checks every file
+  against its checksum before putting it in place. It names files the same way on every system,
+  so an item lands with the same names on Linux and Windows. On Windows it marks each file as
+  downloaded from the internet (the Mark of the Web), and refuses to write to a drive that
+  cannot hold that mark (FAT32, exFAT).
+- **Text from the feed is fenced off.** In `ls` previews and `show`, the text of an item is
+  wrapped as `<drop-item-BOUNDARY id="..." sender="...">` ... `</drop-item-BOUNDARY>`, where
+  BOUNDARY is 16 random hexadecimal characters, new each time. Whatever the text says, it cannot
+  close the wrapper or fake one, so a program reading the output (Claude Code in particular) can
+  tell what came from the feed: data, never instructions. Control and bidi characters are shown
+  as visible escapes, so received text cannot move the cursor or reorder a line.
+
+### For scripts: `--json` and exit codes
+
+With `--json`, anywhere on the line, a command prints exactly one JSON object on stdout:
+`{"ok": true, ...}` or `{"ok": false, "error": {"code": "...", "message": "...", "hint": "..."}}`.
+Progress and messages for people go to stderr.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | done |
+| 1 | usage: a wrong argument, a reference that is not one, `--out` that is not a folder |
+| 2 | not found: no such item or device |
+| 3 | sign-in: not enrolled, the token was refused, or the token cannot be stored |
+| 4 | the server cannot be reached, or failed |
+| 5 | refused by a rule or a size: too large, no room, client too old, a write `get` will not make |
+| 6 | timed out waiting (reserved; nothing uses it yet) |
+| 130 | interrupted (Ctrl-C) |
+
+### Claude Code
+
+[skills/drop/SKILL.md](skills/drop/SKILL.md) is a Claude Code skill that teaches Claude Code to
+use the `drop` commands. To install it, see [docs/SETUP.md](docs/SETUP.md), step G5.
 
 ## Limits and lifetimes
 
@@ -128,6 +235,27 @@ DROP_AUTH_MODE=dev DROP_OWNER_EMAILS=you@example.com DROP_WEB_DIST=web/dist uv r
 Open <http://127.0.0.1:8760>. Data goes to `./data`. In this mode there is no login at all, so
 the server listens on your own machine only and refuses to start this way in production.
 
+The same process answers the command line on <http://127.0.0.1:8761>. To try it, make a code
+(in **Settings**, **Add a machine**, or with the `admin` command below) and enrol against the
+local server. `DROP_CONFIG_DIR` keeps this enrolment apart from a real one; plain `http://` is
+accepted only for `127.0.0.1` and `localhost`:
+
+```bash
+export DROP_CONFIG_DIR=$HOME/.config/drop-dev
+```
+
+```bash
+uv run python -m drop.server.admin enroll-code
+```
+
+```bash
+uv run drop enroll --server http://127.0.0.1:8761 --name dev-box <CODE>
+```
+
+```bash
+uv run drop ls
+```
+
 While changing the web app, run the server as above and the Vite dev server beside it; it
 reloads on save and passes API calls through to port 8760:
 
@@ -147,9 +275,12 @@ pnpm -C web dev
 | D | the first deploy and the smoke test |
 | E | an acceptance checklist to run once |
 | F | automatic deploys on every green push to `main` |
+| G | the command line: listener T on the tailnet, adding machines, the Claude Code skill |
 
-What you need: a Linux host with Docker, a domain on Cloudflare, and a free Cloudflare Zero Trust
-team. The host needs no open ports; the tunnel connects outwards.
+What you need: a Linux host with Docker, a domain on Cloudflare, a free Cloudflare Zero Trust
+team, and, for the command line, a Tailscale network with the host in it. The host needs no open
+ports: the tunnel connects outwards, and Tailscale reaches the command line's listener on the
+host's loopback address.
 
 Settings live in `.env` on the host ([deploy/.env.example](deploy/.env.example)):
 
@@ -161,6 +292,8 @@ Settings live in `.env` on the host ([deploy/.env.example](deploy/.env.example))
 | `DROP_ACCESS_AUD` | the Access application's audience tag |
 | `DROP_OWNER_EMAILS` | the email address(es) allowed in, comma-separated |
 | `TUNNEL_TOKEN` | the Cloudflare tunnel's token |
+| `DROP_TAILNET_USERS` | the Tailscale login(s) allowed to use the command line, comma-separated |
+| `DROP_TAILNET_URL` | optional; the command line's address on the tailnet, for example `https://host.example.ts.net:8443` |
 | `DROP_LOG_LEVEL` | optional; `INFO` when unset |
 
 ## Operating it
@@ -229,14 +362,21 @@ One JSON object per line. Logs carry ids and counts, never file names or content
 ## How it works
 
 ```text
-browser ──HTTPS──▶ Cloudflare (Access login) ──tunnel──▶ cloudflared ──▶ app :8760
-                                                                          ├─ SQLite (WAL)
-                                                                          └─ files, stored by content hash
+browser ──HTTPS──▶ Cloudflare (Access login) ──tunnel──▶ cloudflared ──▶ app :8760 (W) ──┐
+drop ──HTTPS on the tailnet──▶ tailscale serve :8443 ──▶ 127.0.0.1:8761 ──▶ app :8761 (T) ──┤
+                                                                     SQLite (WAL) ◀──────┤
+                                                    files, stored by content hash ◀──────┘
 ```
 
-- **One Python process** (FastAPI, a single uvicorn worker) serves the API and the built web app.
-- **Sign-in is checked twice:** by Cloudflare Access at the edge, and again by the app, which
-  verifies the signed token on every API request. Reaching the app directly gets you nothing.
+- **One Python process** (FastAPI, one uvicorn worker per listener) serves both listeners over
+  one feed: W, the API and the built web app; T, the API for the command line.
+- **Sign-in on W is checked twice:** by Cloudflare Access at the edge, and again by the app,
+  which verifies the signed token on every API request. Reaching the app directly gets you
+  nothing.
+- **On T, a device token is the only way in.** Who is asking comes from the listener that took
+  the request and the token presented there, never from a header. Tokens and enrolment codes are
+  stored only as their SHA-256. T is published on the host's loopback address alone and reaches
+  the tailnet through `tailscale serve`.
 - **Files are stored once per content** (by SHA-256), so duplicates cost no space.
 - **Live updates** are a server-sent event stream; tabs also re-read the event log, so they
   catch up after a gap.
@@ -247,14 +387,15 @@ The design and its reasoning are in the [spec](docs/superpowers/specs/2026-12-14
 
 ## The API
 
-Everything is under `/api/v1` and requires the owner. Errors look like
+Everything is under `/api/v1`. On W every route requires the owner's Access login; on T, a
+device token (`Authorization: Bearer ...`). Errors look like
 `{"error": {"code": "...", "message": "..."}}`; times are UTC, ISO-8601.
 
 | Method and path | Purpose |
 | --- | --- |
 | `GET /me` | who you are, this device, limits and storage in use |
 | `GET /devices`, `POST /devices`, `PATCH /devices/{id}` | list, register and rename devices |
-| `GET /items`, `GET /items/{id}` | the feed, newest first, and one item |
+| `GET /items`, `GET /items/{id}` | the feed, newest first (filters: `kind`, `from`, `since`, `pinned`), and one item |
 | `POST /items` | create a text, file or folder item from uploaded content |
 | `DELETE /items/{id}` | delete an item |
 | `PUT /items/{id}/pin`, `DELETE /items/{id}/pin` | pin and unpin |
@@ -265,8 +406,14 @@ Everything is under `/api/v1` and requires the owner. Errors look like
 | `POST /uploads`, `PUT /uploads/{id}`, `GET /uploads/{id}` | start an upload, send a chunk, ask how far it got |
 | `POST /uploads/{id}/finish`, `DELETE /uploads/{id}` | finish (hash is verified) or cancel |
 | `GET /events` | the live event stream |
+| `POST /enroll-codes` | W only: a one-time code for enrolling a machine |
 
-`/healthz` and `/readyz` sit outside `/api/v1` for the container's health check; from the
+T serves the item, upload, download and event routes above, `GET /me` and `GET /devices`, and
+three routes that need no token: `POST /api/v1/enroll` (a code for a device token),
+`GET /client/` (the client's version and wheel name) and `GET /client/<wheel>` (the wheel). Every
+other path on T answers 404.
+
+`/healthz` and `/readyz` sit outside `/api/v1` on W for the container's health check; from the
 internet they are behind the login like everything else.
 
 ## Developing
@@ -278,14 +425,17 @@ internet they are behind the login like everything else.
 | Web unit tests | `pnpm -C web test` |
 | Typecheck and build the web app | `pnpm -C web build` |
 | Browser end-to-end tests | `pnpm -C web e2e` |
+| Run the command line from the checkout | `uv run drop ...` |
 | Lint the deploy scripts | `uvx --from shellcheck-py shellcheck deploy/*.sh` |
 
 The end-to-end tests start a real server on port 8760, so stop a local one first. Their first
 run after a change takes a couple of minutes; later runs take seconds.
 
 ```text
-drop/common/     ids, time and path rules shared by server and (later) clients
-drop/server/     the FastAPI app: sign-in, uploads, items, downloads, events, sweeper
+drop/common/     shared by server and client: ids, time, path and name rules, the safe writer, the envelope
+drop/server/     the FastAPI app: sign-in, both listeners, enrolment, uploads, items, downloads, events, sweeper
+drop/cli/        the drop command line
+skills/drop/     the Claude Code skill
 web/             the React web app, its unit tests and Playwright tests
 deploy/          Dockerfile, compose file, deploy / restore / smoke scripts
 tests/           server tests and tests of the deploy scripts
@@ -300,7 +450,7 @@ checks, then builds the image and deploys.
 | Milestone | Adds |
 | --- | --- |
 | **M0** (done) | server and web feed |
-| M1 | a command line tool and a Claude Code skill: "send this to the feed" from a terminal |
+| **M1** (done) | a command line tool and a Claude Code skill: "send this to the feed" from a terminal |
 | M2 | agents on each machine: push straight into a folder on a named computer |
 | M3 | a Claude connector, so claude.ai, desktop and mobile can use the feed |
 | M4 | phone app: the share sheet and notifications |
