@@ -1170,6 +1170,8 @@ Every step uses `drop.example.com`: put your own hostname in its place.
    suggests the name `Android tablet – Chrome` there). A Linux computer with a touch screen looks
    the same to Drop: it is listed there too, and its **Share from other apps** shows only the
    Android line, so save the Cloudflare values of J4 from another computer.
+   A tablet you named before version 0.5.0 may be under **Browsers** instead: **Remove** it there,
+   then open Drop on it again and name it.
 2. Chrome's menu, **Install app**. (If your browser offers its own button, **Settings**, **This
    device**, **Install as an app**, **Install Drop** does the same. If it offers none, the page
    says how: "On iPhone: Share → Add to Home Screen. On Android: Chrome's menu → Install app.")
