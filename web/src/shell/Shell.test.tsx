@@ -84,7 +84,7 @@ describe("wide", () => {
     render(<App />);
     expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
     expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("aria-current", "page");
-    expect(screen.queryByText("composer")).toBeNull();
+    expect(screen.getByText("composer")).not.toBeVisible();
   });
 });
 

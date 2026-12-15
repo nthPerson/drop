@@ -322,6 +322,16 @@ a.text-btn:hover,
   font-weight: 600;
 }
 
+/* The feed and its composer: grid items of the shell when shown, gone (with their contents out of
+   the tab order and the accessibility tree) when another view is. */
+.feed-view {
+  display: contents;
+}
+
+.feed-view[hidden] {
+  display: none;
+}
+
 .composer-slot {
   position: relative;
   grid-area: composer;

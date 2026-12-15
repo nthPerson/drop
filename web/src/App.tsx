@@ -75,6 +75,11 @@ function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: bool
   );
   const closeMenu = useCallback(() => setMenuOpen(false), []);
   const openItem = useCallback((id: string) => navigate({ view: "item", id }), [navigate]);
+  // Files dropped or pasted in any other view are sent from the feed, which is shown so their cards are seen.
+  const onFeed = route.view === "feed";
+  const showFeed = useCallback(() => {
+    if (!onFeed) navigate({ view: "feed" });
+  }, [onFeed, navigate]);
 
   // An item address keeps the list it was opened from mounted (and scrolled) under the preview.
   const previewId = route.view === "item" ? route.id : null;
@@ -96,17 +101,16 @@ function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: bool
         ) : (
           <PhoneBar me={me} view={view} onBack={back} onMenu={() => setMenuOpen(true)} menuRef={menuRef} />
         )}
-        {view === "feed" ? (
-          <>
-            <Feed onActivity={onActivity} sent={sent} thisDeviceId={me.device.id} wide={wide} onOpen={openItem} />
-            <footer className="composer-slot">
-              <Toast />
-              <Composer limits={me.server} signedOut={signedOut} onSent={onSent} />
-            </footer>
-          </>
-        ) : (
-          <Settings me={current} onRenamed={onRenamed} />
-        )}
+        {/* The feed and the composer stay mounted in every view, hidden outside the feed, so uploads,
+            a half-written message, the scroll position and the event stream survive a visit elsewhere. */}
+        <div className="feed-view" hidden={view !== "feed"}>
+          <Feed onActivity={onActivity} sent={sent} thisDeviceId={me.device.id} wide={wide} onOpen={openItem} />
+          <footer className="composer-slot">
+            <Toast />
+            <Composer limits={me.server} signedOut={signedOut} onSent={onSent} onFiles={showFeed} />
+          </footer>
+        </div>
+        {view === "settings" && <Settings me={current} onRenamed={onRenamed} />}
       </div>
       {previewId !== null && (
         <Preview key={previewId} id={previewId} thisDeviceId={me.device.id} wide={wide} onClose={back} onRemoved={back} />

@@ -42,7 +42,7 @@ test("Settings has an address, Back returns to the feed, and a rename reaches th
   await sidebar(page).getByRole("link", { name: "Settings" }).click();
   await expect(page).toHaveURL(/#\/settings$/);
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-  await expect(composer(page)).toHaveCount(0);
+  await expect(composer(page)).toBeHidden();
 
   await page.goBack();
   await expect(page).toHaveURL(/#\/$/);
@@ -74,4 +74,25 @@ test("on a phone-sized screen the menu sheet opens and closes without changing t
   await page.getByRole("button", { name: "Back" }).click();
   await expect(page).toHaveURL(/#\/$/);
   await expect(composer(page)).toBeVisible();
+});
+
+test("a visit to Settings keeps the draft, and a file dropped there is sent from the feed", async ({ page }) => {
+  await nameDevice(page, "e2e-drop-settings");
+  await composer(page).fill("still here after Settings");
+  await sidebar(page).getByRole("link", { name: "Settings" }).click();
+  await expect(composer(page)).toBeHidden();
+
+  const dataTransfer = await page.evaluateHandle(() => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(["dropped while in Settings"], "settings-drop.txt", { type: "text/plain" }));
+    return dt;
+  });
+  await page.dispatchEvent("body", "dragenter", { dataTransfer });
+  await expect(page.getByText("Drop to send")).toBeVisible();
+  await page.dispatchEvent("body", "drop", { dataTransfer });
+
+  await expect(page).toHaveURL(/#\/$/);
+  await expect(page.getByTestId("item-card").filter({ hasText: "settings-drop.txt" })).toBeVisible();
+  await expect(page.getByText("Drop to send")).toHaveCount(0);
+  await expect(composer(page)).toHaveValue("still here after Settings");
 });
