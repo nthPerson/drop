@@ -123,7 +123,8 @@ of its own.
 1. In the web app, **Settings**, **Add a machine**, **Create a code**. It shows the code, the
    install line and the enrol command; each has a **Copy** button. The code works once, for ten
    minutes.
-2. On the machine, with [uv](https://docs.astral.sh/uv/) installed:
+2. On the machine, with [uv](https://docs.astral.sh/uv/) installed and its tool folder
+   (`~/.local/bin`) on `PATH`:
 
    ```bash
    uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.2.0-py3-none-any.whl"
@@ -136,6 +137,10 @@ of its own.
    ```bash
    drop doctor
    ```
+
+   If the shell then says `drop` is not found, run `uv tool update-shell` and open a new
+   terminal. [docs/SETUP.md](docs/SETUP.md), step G4, has blocks for Linux and Windows that also
+   install uv and work in the same terminal.
 
 The machine is named after its host name unless you pass `--name`. On Linux the token is kept in
 a file only you can read; on Windows, in Windows Credential Manager. [docs/SETUP.md](docs/SETUP.md),
