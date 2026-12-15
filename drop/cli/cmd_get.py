@@ -19,7 +19,7 @@ from drop.cli.output import Context, Result
 from drop.cli.refs import resolve_ref
 from drop.common.ids import is_id
 from drop.common.names import safe_segment
-from drop.common.paths import MAX_SEGMENT_BYTES, has_unsafe_chars
+from drop.common.paths import has_unsafe_chars
 from drop.common.safewrite import (
     MAX_CLASH_NUMBER,
     Fetch,
@@ -33,6 +33,11 @@ _SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 # The earliest modification time Windows can set (its clock starts in 1601), with a day to spare;
 # the same bound on every OS, so an item is written alike everywhere.
 EARLIEST_MTIME = datetime(1601, 1, 2, tzinfo=UTC)
+# A name made from a title is cut to this many UTF-16 code units (what Windows counts), the same
+# on every OS. With `.txt` and the writer's staging folder it fits below an --out of about 130
+# characters within Windows' 259; and at most 3 UTF-8 bytes per unit keep it far below the
+# 255-byte segment limit elsewhere.
+TITLE_NAME_UNITS = 80
 
 # WriteRefused code -> (message, hint). The message is followed by the refusal's detail.
 _REFUSED = {
@@ -113,17 +118,25 @@ def _manifest(item: dict[str, Any]) -> tuple[list[ManifestFile], list[str]]:
     return files, dirs
 
 
+def _cut(name: str) -> str:
+    """`name` cut to TITLE_NAME_UNITS UTF-16 code units, between characters (never inside a
+    surrogate pair, so never inside a UTF-8 sequence either)."""
+    units = 0
+    for i, ch in enumerate(name):
+        units += 2 if ord(ch) > 0xFFFF else 1
+        if units > TITLE_NAME_UNITS:
+            return name[:i]
+    return name
+
+
 def _text_file(item: dict[str, Any]) -> tuple[ManifestFile, bytes]:
     """A text or link item as `<title>.txt` (or `<id>.txt`), holding the text and a newline."""
     text, title = item.get("text"), item.get("title")
     if not isinstance(text, str):
         raise bad_response()
     if isinstance(title, str) and title:
-        stem = safe_segment(title.replace("/", "_").replace("\\", "_"))
-        # One segment of at most MAX_SEGMENT_BYTES with its extension; cutting may leave a
-        # trailing dot or space, which safe_segment removes again.
-        room = MAX_SEGMENT_BYTES - len(".txt")
-        stem = safe_segment(stem.encode("utf-8")[:room].decode("utf-8", "ignore"))
+        # Cutting may leave a trailing dot or space, which safe_segment removes again.
+        stem = safe_segment(_cut(safe_segment(title.replace("/", "_").replace("\\", "_"))))
     else:
         stem = item["id"]
     data = (text + "\n").encode("utf-8")

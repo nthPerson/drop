@@ -100,16 +100,22 @@ def test_get_a_titled_text_uses_a_safe_title(enrolled_cli, mclient, tmp_path):
     assert (out / "Parking_ level 2.txt").read_bytes() == b"line 1\nline 2\n"
 
 
-def test_a_long_title_is_cut_to_one_segment(enrolled_cli, mclient, tmp_path):
-    r = mclient.post("/api/v1/items", json={"kind": "text", "text": "x", "title": "t" * 256})
-    assert r.status_code == 201
+@pytest.mark.parametrize(("title", "stem"), [
+    ("t" * 256, "t" * 80),
+    ("\u00e9" * 256, "\u00e9" * 80),  # two UTF-8 bytes each
+    ("\u65e5" * 256, "\u65e5" * 80),  # three UTF-8 bytes each: 240 bytes
+    ("\U0001d11e" * 256, "\U0001d11e" * 40),  # four bytes, two UTF-16 units: never split
+    ("a" * 79 + ". " + "b" * 175, "a" * 79),  # the cut leaves no trailing dot
+    ("a" * 79 + " " + "b" * 176, "a" * 79),  # nor a trailing space
+], ids=["ascii", "two-byte", "three-byte", "astral", "dot-at-cut", "space-at-cut"])
+def test_a_long_title_is_cut_to_a_name_every_machine_holds(enrolled_cli, mclient, tmp_path,
+                                                            title, stem):
+    r = mclient.post("/api/v1/items", json={"kind": "text", "text": "x", "title": title})
+    assert r.status_code == 201, r.text
     out = tmp_path / "out"; out.mkdir()
     r = enrolled_cli("get", "latest", "--out", str(out), "--json")
-    if sys.platform == "win32":  # 255 characters below any folder pass Windows' path limit
-        assert (r.code, r.out["error"]["code"]) == (5, "path_too_long")
-        return
-    assert r.code == 0
-    assert [p.name for p in out.iterdir()] == ["t" * 251 + ".txt"]
+    assert r.code == 0, r.out
+    assert [p.name for p in out.iterdir()] == [stem + ".txt"]
 
 
 def test_get_a_link_writes_a_txt_never_a_shortcut(enrolled_cli, tmp_path):
