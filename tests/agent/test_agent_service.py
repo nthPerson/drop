@@ -9,7 +9,7 @@ import json
 import os
 import subprocess
 import sys
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PureWindowsPath
 
 import pytest
@@ -28,6 +28,7 @@ from drop.cli.errors import CliError
 from drop.common.timeutil import now_utc
 
 REAL_RUN = subprocess.run
+REAL_POPEN = subprocess.Popen
 PYTHON = Path("/home/o/.local/share/uv/tools/nth-drop/bin/python")
 SYSTEM32 = r"C:\Windows\System32"
 
@@ -51,6 +52,8 @@ def test_systemd_unit_text():
             "--runs-as systemd") in unit
     assert "RestartPreventExitStatus=3 5" in unit and "WantedBy=default.target" in unit
     assert "Environment=DROP_CONFIG_DIR" not in unit
+    service_part = unit.split("[Service]")[1].split("[Install]")[0]
+    assert "\nTimeoutStopSec=600\n" in service_part  # fix round 1: a delivery in hand finishes
 
 
 def test_systemd_install_runs_exactly_these_commands(tmp_path):
@@ -71,6 +74,14 @@ def test_startup_shortcut_script_quotes_values():
     assert "o''n" in s and "WindowStyle = 7" in s and "-m drop.cli agent run --runs-as startup" in s
 
 
+@pytest.mark.parametrize("quote", ["\u2019", "\u2018", "\u201a", "\u201b"])
+def test_the_shortcut_script_doubles_typographic_single_quotes(quote):
+    # PowerShell ends a single-quoted string at any of these as well as at '.
+    s = startup_shortcut_script(PureWindowsPath(f"C:\\Users\\O{quote}Neil\\Drop agent.lnk"),
+                                PureWindowsPath(r"C:\t\pythonw.exe"), "-P", PureWindowsPath(r"C:\t"))
+    assert f"O{quote}{quote}Neil" in s and f"O{quote}Neil" not in s.replace(quote * 2, "")
+
+
 def test_no_systemd_is_refused_without_an_extra_call(tmp_path):
     calls = []
     def run(argv, **kw):
@@ -86,18 +97,26 @@ def _status_at(path, **fields):
     `DROP_CONFIG_DIR` of the CLI's)."""
     from drop.agent.status import write_status
 
-    write_status(path, **{"pid": os.getpid(), "runs_as": "startup", "connected": True,
-                          "heartbeat_at": now_utc(), **fields})
+    write_status(path, **{"pid": 4242, "runs_as": "startup", "connected": True,
+                          "started_at": now_utc(), "heartbeat_at": now_utc(), **fields})
 
 
-def _startup(tmp_path, *, environ=None, run=None, popen=None, kill=None, config_dir=None):
+def _startup(tmp_path, *, environ=None, run=None, popen=None, terminate=None, config_dir=None,
+             python=None):
+    """A `StartupService` under `tmp_path` whose interpreter folder holds `python.exe` and
+    `pythonw.exe`; `terminate` (pid, started_at, images) -> bool is a fake that kills nothing."""
     environ = {"DROP_STARTUP_DIR": str(tmp_path / "Startup"), "USERPROFILE": str(tmp_path),
                **(environ or {})}
+    if python is None:
+        (tmp_path / "py").mkdir(exist_ok=True)
+        for name in ("python.exe", "pythonw.exe"):
+            (tmp_path / "py" / name).touch()
+        python = tmp_path / "py" / "python.exe"
     return StartupService(run=run or (lambda argv, **kw: ok()),
                           popen=popen or (lambda argv, **kw: None),
-                          kill=kill or (lambda pid, sig: None), environ=environ,
-                          config_dir=config_dir or tmp_path / "cfg", lock_wait_s=0.5,
-                          system_dir=SYSTEM32)
+                          terminate=terminate or (lambda pid, started_at, images: False),
+                          environ=environ, config_dir=config_dir or tmp_path / "cfg",
+                          lock_wait_s=0.5, system_dir=SYSTEM32, python=python)
 
 
 def test_the_shortcut_carries_the_file_token_store(tmp_path):
@@ -232,20 +251,22 @@ def test_a_failed_shortcut_starts_nothing(tmp_path):
 
 def test_startup_stop_kills_the_pid_only_while_the_lock_is_held(tmp_path):
     files = agent_files(tmp_path / "cfg")
-    _status_at(files.status, pid=4242)
+    started = now_utc()
+    _status_at(files.status, pid=4242, started_at=started)
     killed = []
     held = AgentLock(files.lock)
 
-    def kill(pid, sig):
-        killed.append(pid)
+    def kill(pid, started_at, images):
+        killed.append((pid, started_at))
         held.release()  # the agent ends, and its lock with it
+        return True
 
-    svc = _startup(tmp_path, kill=kill)
+    svc = _startup(tmp_path, terminate=kill)
     svc.stop()
     assert killed == []  # nothing held the lock: nothing runs
     assert held.acquire()
     svc.stop()
-    assert killed == [4242]
+    assert killed == [(4242, started)]
     probe = AgentLock(files.lock)
     assert probe.acquire()  # stop's own probes let go of the lock
     probe.release()
@@ -258,7 +279,7 @@ def test_startup_stop_gives_up_when_the_agent_keeps_its_lock(tmp_path):
     assert held.acquire()
     try:
         with pytest.raises(CliError) as e:
-            _startup(tmp_path).stop()
+            _startup(tmp_path, terminate=lambda pid, started_at, images: True).stop()
     finally:
         held.release()
     assert (e.value.code, e.value.exit_code) == ("still_running", 5)
@@ -272,7 +293,7 @@ def test_startup_stop_never_kills_a_pid_it_cannot_trust(tmp_path):
     assert held.acquire()
     try:
         with pytest.raises(CliError) as e:
-            _startup(tmp_path, kill=lambda pid, sig: killed.append(pid)).stop()
+            _startup(tmp_path, terminate=lambda *a: killed.append(a) or True).stop()
     finally:
         held.release()
     assert (e.value.code, killed) == ("cannot_stop", [])
@@ -584,3 +605,307 @@ def test_agent_run_config_dir_reads_that_folder(agent_cli, enrolled_cli, policy_
     assert (r.code, r.out["error"]["code"]) == (3, "bad_token")
     assert read_status(agent_files(Path(real)).status)["last_error"] == "bad_token"
     assert not (tmp_path / "empty" / "agent").exists()
+
+
+# --- fix round 1, part 2 (review): start, identifying the agent, minors ------------------------
+
+
+class _LockSpy:
+    """Stands in for `AgentLock` in `drop.agent.service`: records each probe, and fails the
+    test if anything takes the lock once the agent has been launched."""
+
+    launched = False
+    probes = 0
+    held = False
+
+    def __init__(self, path):
+        pass
+
+    def acquire(self):
+        assert not _LockSpy.launched, "the lock was probed after the agent was launched"
+        _LockSpy.probes += 1
+        return not _LockSpy.held
+
+    def release(self):
+        pass
+
+
+@pytest.fixture
+def lock_spy(monkeypatch):
+    monkeypatch.setattr(service, "AgentLock", _LockSpy)
+    _LockSpy.launched, _LockSpy.probes, _LockSpy.held = False, 0, False
+    return _LockSpy
+
+
+def _installed(tmp_path):
+    (tmp_path / "Startup").mkdir(exist_ok=True)
+    (tmp_path / "Startup" / "Drop agent.lnk").write_bytes(b"")
+
+
+def test_startup_start_launches_and_reports_without_probing_again(tmp_path, lock_spy):
+    """Important 1: a probe after the launch would race the new agent's own acquire."""
+    _installed(tmp_path)
+    started = []
+
+    def popen(argv, **kw):
+        started.append(argv)
+        lock_spy.launched = True
+
+    report = _startup(tmp_path, popen=popen).start()
+    assert len(started) == 1 and lock_spy.probes == 1
+    assert (report["service"], report["active"], report["enabled"]) == ("startup", True, True)
+
+
+def test_startup_start_does_nothing_while_an_agent_holds_the_lock(tmp_path, lock_spy):
+    _installed(tmp_path)
+    _status_at(agent_files(tmp_path / "cfg").status)
+    lock_spy.held = True
+    started = []
+    report = _startup(tmp_path, popen=lambda argv, **kw: started.append(argv)).start()
+    assert started == [] and report["active"] is True
+
+
+def test_startup_start_without_the_shortcut_is_not_installed(tmp_path, lock_spy):
+    with pytest.raises(CliError) as e:
+        _startup(tmp_path).start()
+    assert (e.value.code, lock_spy.probes) == ("not_installed", 0)
+
+
+def test_the_cli_start_reports_what_start_returned(agent_cli, monkeypatch):
+    class Fake:
+        def start(self):
+            return {"service": "startup", "active": True, "enabled": True, "detail": "Started."}
+
+        def status(self):
+            raise AssertionError("status after start probes the lock")
+
+    monkeypatch.setattr(service, "service_for", lambda *a, **kw: Fake())
+    r = agent_cli("agent", "service", "start", "--json")
+    assert (r.code, r.out["active"], r.out["detail"]) == (0, True, "Started.")
+
+
+def _held_with(tmp_path, **fields):
+    files = agent_files(tmp_path / "cfg")
+    _status_at(files.status, **fields)
+    held = AgentLock(files.lock)
+    assert held.acquire()
+    return held
+
+
+@pytest.mark.parametrize("fields", [
+    {"heartbeat_at": now_utc() - timedelta(minutes=10),  # the reviewer's stale status: a run
+     "started_at": now_utc() - timedelta(hours=1)},       # ended by TerminateProcess
+    {"pid": None}, {"pid": "4242"}, {"pid": True}, {"pid": 0}, {"pid": 2 ** 32},
+    {"pid": 2 ** 70}, {"pid": os.getpid()}, {"started_at": None}, {"started_at": "yesterday"},
+    {"stopped_at": now_utc()},
+])
+def test_stop_terminates_only_a_process_proven_to_be_the_agent(tmp_path, fields):
+    """Important 2 and Minor 5: nothing is ended unless the identity check (the fake here
+    refuses, as a dead or reused pid would) accepts it, and a bad pid never reaches it."""
+    held = _held_with(tmp_path, **fields)
+    asked = []
+    try:
+        with pytest.raises(CliError) as e:
+            _startup(tmp_path, terminate=lambda *a: asked.append(a) or False).stop()
+    finally:
+        held.release()
+    assert e.value.code == "cannot_stop" and e.value.exit_code == 5
+    if "heartbeat_at" in fields:
+        assert len(asked) == 1 and "could not be identified" in e.value.message
+    else:
+        assert asked == []
+
+
+@pytest.mark.parametrize("runs_as", ["foreground", "systemd", None])
+@pytest.mark.parametrize("action", ["stop", "uninstall", "install"])
+def test_a_foreground_agent_is_never_terminated_on_windows(tmp_path, runs_as, action):
+    """Minor 4: on Windows only the Startup agent is ended; one in a terminal is left alone."""
+    held = _held_with(tmp_path, runs_as=runs_as)
+    asked, started, ran = [], [], []
+    svc = _startup(tmp_path, terminate=lambda *a: asked.append(a) or True,
+                   popen=lambda argv, **kw: started.append(argv),
+                   run=lambda argv, **kw: ran.append(argv) or ok())
+    try:
+        with pytest.raises(CliError) as e:
+            getattr(svc, action)()
+    finally:
+        held.release()
+    assert e.value.code == "cannot_stop" and "terminal" in e.value.message
+    assert asked == [] and started == [] and ran == []  # install changed nothing
+
+
+def test_the_identity_check_gets_the_tool_interpreters(tmp_path):
+    held = _held_with(tmp_path)
+    asked = []
+
+    def terminate(pid, started_at, images):
+        asked.append(images)
+        held.release()
+        return True
+
+    _startup(tmp_path, terminate=terminate).stop()
+    images = {PureWindowsPath(i).name.lower() for i in asked[0]}
+    assert images == {"python.exe", "pythonw.exe"}
+    assert str(tmp_path / "py" / "pythonw.exe") in asked[0]
+    assert os.path.realpath(tmp_path / "py" / "pythonw.exe") in asked[0]
+
+
+def test_a_terminate_that_lost_the_race_to_a_clean_exit_is_a_stop(tmp_path):
+    held = _held_with(tmp_path)
+
+    def gone(*a):
+        held.release()  # it exited on its own just before the check
+        return False
+
+    _startup(tmp_path, terminate=gone).stop()
+
+
+def _when(seconds):
+    return datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC) + timedelta(seconds=seconds)
+
+
+@pytest.mark.parametrize("image,created,accepted", [
+    (r"C:\tools\drop\Scripts\pythonw.exe", -1.5, True),
+    (r"c:\TOOLS\drop\scripts\PYTHONW.EXE", -1.5, True),        # Windows ignores case
+    (r"C:\tools\drop\Scripts\python.exe", 0.9, True),          # started_at has no fraction
+    (r"C:\tools\drop\Scripts\pythonw.exe", -299, True),        # a slow start at logon
+    (r"C:\tools\drop\Scripts\pythonw.exe", 3, False),          # created after the agent began
+    (r"C:\tools\drop\Scripts\pythonw.exe", -400, False),       # far older than the run
+    (r"C:\tools\other\Scripts\pythonw.exe", -1, False),        # another environment
+    (r"C:\Windows\System32\notepad.exe", -1, False),
+])
+def test_is_agent_process(image, created, accepted):
+    images = (r"C:\tools\drop\Scripts\pythonw.exe", r"C:\tools\drop\Scripts\python.exe")
+    assert service.is_agent_process(image, _when(created), _when(0), images) is accepted
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process identity")
+def test_terminate_if_agent_with_a_real_process():
+    import time as time_module
+
+    # The base interpreter, as the agent's own process is under a venv launcher; by its
+    # resolved path, as Windows names a process.
+    program = os.path.realpath(getattr(sys, "_base_executable", None) or sys.executable)
+    child = REAL_POPEN([program, "-c", "import time; time.sleep(60)"])
+    try:
+        time_module.sleep(0.5)
+        began = now_utc()  # as the agent's started_at: just after its process was created
+        images = (program,)
+        assert not service.terminate_if_agent(child.pid, began, (r"C:\nowhere\python.exe",))
+        assert not service.terminate_if_agent(child.pid, began - timedelta(hours=1), images)
+        assert not service.terminate_if_agent(child.pid, began + timedelta(hours=1), images)
+        assert child.poll() is None  # each refusal left it running
+        assert service.terminate_if_agent(child.pid, began, images)
+        child.wait(timeout=10)
+    finally:
+        if child.poll() is None:
+            child.kill()
+
+
+def test_startup_install_refuses_a_missing_pythonw(tmp_path):
+    """Minor 7: no shortcut to a missing target; a failed launch is not `internal`."""
+    (tmp_path / "bare").mkdir()
+    (tmp_path / "bare" / "python.exe").touch()
+    ran = []
+    svc = _startup(tmp_path, python=tmp_path / "bare" / "python.exe",
+                   run=lambda argv, **kw: ran.append(argv) or ok())
+    with pytest.raises(CliError) as e:
+        svc.install()
+    assert (e.value.code, e.value.exit_code, ran) == ("no_service", 5, [])
+
+    def refuse(argv, **kw):
+        raise PermissionError("blocked")
+
+    _installed(tmp_path)
+    with pytest.raises(CliError) as e:
+        _startup(tmp_path, popen=refuse).start()
+    assert (e.value.code, e.value.exit_code) == ("no_service", 5)
+
+
+def test_systemd_install_refuses_while_an_agent_runs_outside_the_unit(tmp_path):
+    """Minor 3: its agent would exit 5 and stay stopped."""
+    files = agent_files(tmp_path / "cfg")
+    held = AgentLock(files.lock)
+    assert held.acquire()
+    calls = []
+
+    def run(argv, **kw):
+        calls.append(argv)
+        return ok("inactive\n")
+
+    try:
+        with pytest.raises(CliError) as e:
+            SystemdUserService(run=run, unit_dir=tmp_path / "units",
+                               config_dir=tmp_path / "cfg").install()
+        assert (e.value.code, e.value.exit_code) == ("already_running", 5)
+        assert calls == [["systemctl", "--user", "is-active", "drop-agent.service"]]
+        assert not (tmp_path / "units" / "drop-agent.service").exists()
+        calls.clear()
+        active = SystemdUserService(run=lambda argv, **kw: calls.append(argv) or ok("active\n"),
+                                    unit_dir=tmp_path / "units", config_dir=tmp_path / "cfg")
+        assert active.install()["active"] is True  # the unit's own agent: restarted
+    finally:
+        held.release()
+    probe = AgentLock(files.lock)
+    assert probe.acquire()
+    probe.release()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="loginctl and os.getuid are POSIX")
+def test_lingering_is_asked_by_user_id_not_by_name(tmp_path):
+    """Minor 6: a $USER starting with - would be read as an option."""
+    (tmp_path / "drop-agent.service").write_text("[Unit]\n")
+    calls = []
+    SystemdUserService(run=lambda argv, **kw: calls.append(argv) or ok("active\n"),
+                       unit_dir=tmp_path, environ={"USER": "--evil"}).status()
+    assert calls[2] == ["loginctl", "show-user", str(os.getuid()), "-p", "Linger", "--value"]
+
+
+def test_an_unchanged_unit_is_not_rewritten(tmp_path, monkeypatch):
+    svc = SystemdUserService(run=lambda argv, **kw: ok(), unit_dir=tmp_path, environ={})
+    svc.install()
+
+    def no_write(*a, **kw):
+        raise AssertionError("the unit was rewritten")
+
+    monkeypatch.setattr(service, "write_atomically", no_write)
+    svc.install()
+
+
+def test_systemd_start_and_stop(tmp_path):
+    (tmp_path / "drop-agent.service").write_text("[Unit]\n")
+    calls = []
+    answers = iter(["", "active\n", "enabled\n", "yes\n", "", "inactive\n", "enabled\n", "yes\n"])
+    svc = SystemdUserService(run=lambda argv, **kw: calls.append(argv) or ok(next(answers)),
+                             unit_dir=tmp_path)
+    assert svc.start()["active"] is True
+    assert svc.stop()["active"] is False
+    assert [c[:3] for c in calls if c[0] == "systemctl" and c[2] in ("start", "stop")] == [
+        ["systemctl", "--user", "start"], ["systemctl", "--user", "stop"]]
+
+
+def test_cannot_stop_without_a_pid_or_with_its_own(tmp_path):
+    for pid in (None, os.getpid()):
+        held = _held_with(tmp_path, pid=pid)
+        try:
+            with pytest.raises(CliError) as e:
+                _startup(tmp_path, terminate=lambda *a: True).stop()
+        finally:
+            held.release()
+        assert e.value.code == "cannot_stop"
+
+
+def test_doctor_neutralises_control_characters_in_the_agents_problems(
+        agent_cli, enrolled_cli, policy_files, fresh_status, tailnet_app, agent_environ):
+    """Minor 10: the status file's `problems` reach the terminal only through terminal_safe."""
+    fresh_status(started_at=now_utc(), problems=["Root x (/home/o/\x1b[2Jevil) is not used."])
+    config = json.loads((Path(agent_environ["DROP_CONFIG_DIR"]) / "config.json").read_text())
+    ticket = tailnet_app.state.presence.join(config["device_id"])
+    try:
+        human = agent_cli("doctor")
+        machine = agent_cli("doctor", "--json")
+    finally:
+        tailnet_app.state.presence.leave(ticket)
+    assert "\x1b" not in human.out and "\\x1b[2Jevil" in human.out
+    assert machine.out["ok"] is True
+    assert "\x1b[2Jevil" in _check(machine.out, "agent")["detail"]  # JSON escapes it

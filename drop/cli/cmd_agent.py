@@ -110,7 +110,7 @@ def _config_dir(ctx: Context) -> Path:
     return Path(os.path.abspath(ctx.config_dir()))
 
 
-def _policy_error(error: agent_policy.PolicyError, config_dir: Path) -> CliError:
+def policy_error(error: agent_policy.PolicyError, config_dir: Path) -> CliError:
     path = config_dir / agent_policy.AGENT_FILE
     if error.code == "agent_not_configured":
         return CliError("agent_not_configured",
@@ -129,7 +129,7 @@ def _load(ctx: Context) -> tuple[agent_policy.AgentConfig, agent_policy.Policy]:
         cfg = agent_policy.read_config(config_dir)
         return cfg, agent_policy.load_policy(config_dir, environ=ctx.environ)
     except agent_policy.PolicyError as error:
-        raise _policy_error(error, config_dir) from None
+        raise policy_error(error, config_dir) from None
 
 
 def _save(ctx: Context, cfg: agent_policy.AgentConfig) -> None:
@@ -352,11 +352,11 @@ def service_command(args: argparse.Namespace, ctx: Context) -> Result:
         report = svc.install()
     elif action == "uninstall":
         report = svc.uninstall()
+    elif action == "start":
+        report = svc.start()
+    elif action == "stop":
+        report = svc.stop()
     else:
-        if action == "start":
-            svc.start()
-        elif action == "stop":
-            svc.stop()
         report = svc.status()
     return Result(report, [report["detail"]])
 

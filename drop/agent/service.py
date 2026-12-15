@@ -6,15 +6,13 @@ Nothing depends on finding `drop` on `PATH`: both run the tool environment's own
 Every outside command goes through the `run` (and on Windows `popen` and `kill`) the service is
 built with, so tests never reach the real systemd or Startup folder.
 """
-import getpass
 import os
 import re
-import signal
 import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PureWindowsPath
 from typing import Any, Protocol
 
@@ -37,6 +35,13 @@ UNIT_ENVIRONMENT = tuple(dict.fromkeys(("DROP_CONFIG_DIR", "DROP_TOKEN_STORE", "
                                         *(name for name, _ in deny.POSIX_VARIABLES))))
 HEARTBEAT_FRESH_S = 90  # the agent writes one at least every 30 s while it runs
 LOCK_WAIT_S = 10.0  # Windows may release a dead process's lock a little late
+# The agent's `started_at` is taken just after its process starts, and is cut to the second.
+# So its process is created at most a second after it (2 s allows for the cut), and before it by
+# the time Python takes to start and import Drop, which at logon on a busy, cold machine can be
+# long: 300 s. A reused pid belongs to a process created after the agent's had ended, so later.
+CREATED_AFTER_START_S = 2
+CREATED_BEFORE_START_S = 300
+MAX_PID = 2 ** 32 - 1  # a Windows process id is a DWORD
 # Windows process creation flags (subprocess defines them on Windows only).
 DETACHED_PROCESS, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW = 0x00000008, 0x00000200, 0x08000000
 # `-P`: the working folder (home, which deliveries write below) is never put on `sys.path`, so
@@ -47,11 +52,22 @@ _NOT_INSTALLED_HINT = "Install it: drop agent service install"
 
 
 class Service(Protocol):
+    """Each action returns the report `drop agent service` prints."""
+
     def install(self) -> dict: ...
     def uninstall(self) -> dict: ...
-    def start(self) -> None: ...
-    def stop(self) -> None: ...
+    def start(self) -> dict: ...
+    def stop(self) -> dict: ...
     def status(self) -> dict: ...
+
+
+def _lock_free(files: Any) -> bool:
+    """Takes the agent's lock and lets go of it at once: True when nothing held it."""
+    lock = AgentLock(files.lock)
+    if not lock.acquire():
+        return False
+    lock.release()
+    return True
 
 
 def heartbeat_age(status: Mapping[str, Any] | None, now: datetime) -> float | None:
@@ -114,6 +130,9 @@ def systemd_unit(python: Path, environ: Mapping[str, str],
         "Restart=on-failure",
         "RestartSec=10",
         "RestartPreventExitStatus=3 5",
+        # On a stop the agent first finishes the delivery in hand; systemd's 90 s could cut it
+        # off. Ten minutes is a claim's lifetime, after which the server requeues it anyway.
+        "TimeoutStopSec=600",
         "Environment=PYTHONUNBUFFERED=1",
         *environment,
         "",
@@ -181,7 +200,15 @@ class SystemdUserService:
     def install(self) -> dict:
         """Writes the unit when it changed, then reloads, enables and (re)starts it. The first
         command doubles as the check that a user manager exists: when it fails, the unit file is
-        put back as it was."""
+        put back as it was. An agent running outside the unit (in a terminal) is refused first:
+        the unit's own would exit `already_running` and stay stopped."""
+        if self.config_dir is not None and not _lock_free(agent_files(self.config_dir)) \
+                and self._query(["systemctl", "--user", "is-active", UNIT_NAME]) != "active":
+            raise CliError("already_running", "An agent is running outside the service, such as "
+                           "drop agent run in a terminal; it must be stopped first.",
+                           exit_code=EXIT_REFUSED,
+                           hint="Stop it (Ctrl-C where it runs), then run drop agent service "
+                                "install again.")
         text = systemd_unit(self.python, self.environ, unit_variables(self.config_dir))
         try:
             old: str | None = self.unit_path.read_text(encoding="utf-8")
@@ -212,16 +239,18 @@ class SystemdUserService:
         self._call(["systemctl", "--user", "daemon-reload"], _no_systemd)
         return self._report(False, False, f"Stopped and removed {UNIT_NAME}.")
 
-    def start(self) -> None:
+    def start(self) -> dict:
         if not self.unit_path.exists():
             raise _not_installed()
         self._call(["systemctl", "--user", "start", UNIT_NAME], lambda: _service_failed("start"))
+        return self.status()
 
-    def stop(self) -> None:
+    def stop(self) -> dict:
         """Waits for the agent to stop, which can take as long as the delivery in hand."""
         if not self.unit_path.exists():
             raise _not_installed()
         self._call(["systemctl", "--user", "stop", UNIT_NAME], lambda: _service_failed("stop"))
+        return self.status()
 
     def status(self) -> dict:
         if not self.unit_path.exists():
@@ -231,8 +260,8 @@ class SystemdUserService:
             raise _no_systemd()
         enabled = self._query(["systemctl", "--user", "is-enabled", UNIT_NAME]) or "unknown"
         detail = f"{UNIT_NAME} is {active} and {enabled}."
-        user = self.environ.get("USER") or getpass.getuser()
-        if self._query(["loginctl", "show-user", user, "-p", "Linger", "--value"]) == "no":
+        uid = str(os.getuid())  # not $USER: a name starting with - would read as an option
+        if self._query(["loginctl", "show-user", uid, "-p", "Linger", "--value"]) == "no":
             detail += " Lingering is off: the agent stops when you log out."
         return self._report(active == "active", enabled == "enabled", detail)
 
@@ -266,20 +295,21 @@ def startup_shortcut_script(lnk: PureWindowsPath, target: PureWindowsPath, args:
 
 class StartupService:
     """A shortcut in the user's Startup folder starts `pythonw.exe -P -m drop.cli agent run` at
-    logon. Nothing supervises it: `start` launches it detached, `stop` ends the process the
-    status file names, and only while the agent's lock is held (a lock this process can take
-    means no agent runs, and the pid would be stale)."""
+    logon. Nothing supervises it: `start` launches it detached, and `stop` ends the process the
+    status file names, only while the agent's lock is held (a lock this process can take means no
+    agent runs), only an agent started from the shortcut (`runs_as` `startup`; one in a terminal
+    is left alone), and only once `terminate` has proven that process to be that agent."""
 
     def __init__(self, run: Callable[..., subprocess.CompletedProcess] | None = None,
                  popen: Callable[..., Any] | None = None, *, config_dir: Path,
                  environ: Mapping[str, str] | None = None, python: Path | None = None,
-                 kill: Callable[[int, int], None] | None = None,
+                 terminate: Callable[[int, datetime, tuple[str, ...]], bool] | None = None,
                  lock_wait_s: float = LOCK_WAIT_S, system_dir: str | None = None):
         self.environ = os.environ if environ is None else environ
         self._system_dir = system_dir  # tests; else asked of Windows (`system_dir`)
         self.run = subprocess.run if run is None else run
         self.popen = subprocess.Popen if popen is None else popen
-        self.kill = os.kill if kill is None else kill  # TerminateProcess on Windows
+        self.terminate = terminate_if_agent if terminate is None else terminate
         self.config_dir = Path(config_dir).resolve()  # as the agent at logon must find it
         self.files = agent_files(self.config_dir)
         self.python = Path(sys.executable) if python is None else python
@@ -302,6 +332,20 @@ class StartupService:
     @property
     def target(self) -> Path:
         return self.python.with_name("pythonw.exe")
+
+    @property
+    def images(self) -> tuple[str, ...]:
+        """The programs a running agent of this tool environment can be: `pythonw.exe` and
+        `python.exe` beside `sys.executable`, and beside the base interpreter, which a virtual
+        environment's launcher on Windows starts as a child that is the agent's own process.
+        Each also with links resolved: Windows names a process by its resolved program, and uv
+        reaches its interpreters through a link (`cpython-3.12-…` for `cpython-3.12.15-…`)."""
+        folders = [self.python.parent]
+        base = getattr(sys, "_base_executable", None)
+        if base and self.python == Path(sys.executable):
+            folders.append(Path(base).parent)
+        paths = [str(folder / name) for folder in folders for name in ("pythonw.exe", "python.exe")]
+        return tuple(dict.fromkeys([*paths, *(os.path.realpath(p) for p in paths)]))
 
     @property
     def arguments(self) -> list[str]:
@@ -344,7 +388,15 @@ class StartupService:
     def workdir(self) -> str:
         return self.environ.get("USERPROFILE") or str(Path.home())
 
+    def _check_target(self) -> None:
+        if not self.target.is_file():
+            raise CliError("no_service", f"Drop cannot find {self.target}, which runs the agent "
+                           "without a window.", exit_code=EXIT_REFUSED, hint=_RUN_HINT)
+
     def install(self) -> dict:
+        self._check_target()
+        if not self._lock_free():  # refused before anything changes, not after the shortcut
+            self._refuse_a_terminal_agent(read_status(self.files.status) or {})
         script = startup_shortcut_script(PureWindowsPath(str(self.shortcut)),
                                          PureWindowsPath(str(self.target)), self.args,
                                          PureWindowsPath(self.workdir))
@@ -368,14 +420,20 @@ class StartupService:
         detail = f"Removed {self.shortcut}." if existed else "The agent service is not installed."
         return self._report(False, False, detail)
 
-    def start(self) -> None:
+    def start(self) -> dict:
+        """Launches the agent unless one runs. The report after a launch is not a probe of the
+        lock: the new agent is still starting, and a probe could take the lock just as it tries
+        to, which it would read as another agent running."""
         if not self.shortcut.exists():
             raise _not_installed()
-        if not self._running():
-            self._launch()
+        if self._running():
+            return self.status()
+        self._launch()
+        return self._report(True, True, "Started the agent.")
 
-    def stop(self) -> None:
+    def stop(self) -> dict:
         self._end_running_agent()
+        return self.status()
 
     def status(self) -> dict:
         enabled, active = self.shortcut.exists(), self._running()
@@ -390,39 +448,47 @@ class StartupService:
     # --- the process ---------------------------------------------------------------------------
 
     def _launch(self) -> None:
-        self.popen([str(self.target), *self.arguments], cwd=self.workdir,
-                   env=dict(self.environ), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                   stderr=subprocess.DEVNULL, close_fds=True,
-                   creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+        self._check_target()
+        try:
+            self.popen([str(self.target), *self.arguments], cwd=self.workdir,
+                       env=dict(self.environ), stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+                       creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+                       | CREATE_NO_WINDOW)
+        except OSError as error:
+            raise CliError("no_service", f"Drop could not start {self.target} "
+                           f"({type(error).__name__}).", exit_code=EXIT_REFUSED,
+                           hint=_RUN_HINT) from None
 
     def _lock_free(self) -> bool:
-        """Takes the agent's lock and lets go of it at once: True when nothing held it."""
-        lock = AgentLock(self.files.lock)
-        if not lock.acquire():
-            return False
-        lock.release()
-        return True
+        return _lock_free(self.files)
 
     def _running(self) -> bool:
         return not self._lock_free()
 
     def _end_running_agent(self) -> None:
         """Ends the agent that holds the lock, if one does, and waits (briefly) for its lock to
-        be free."""
+        be free. TerminateProcess never lets it write `stopped_at`, so the status file's pid is
+        stale after every stop until the next run writes its own: the process is proven to be
+        the agent before it is ended (`terminate`)."""
         if self._lock_free():
             return
         status = read_status(self.files.status) or {}
-        pid = status.get("pid")
-        if (not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or pid == os.getpid()
-                or status.get("stopped_at")):
-            raise CliError("cannot_stop", "An agent is running, but its status file does not say "
-                           "which process it is.", exit_code=EXIT_REFUSED,
-                           hint="Sign out of Windows and back in, or end the pythonw.exe "
-                                "process that runs drop in Task Manager.")
-        try:
-            self.kill(pid, signal.SIGTERM)
-        except OSError:
-            pass  # it has ended already
+        hint = ("Try again in a minute (an agent that has just started may not have written "
+                "its status yet). If it still fails, sign out of Windows and back in, or end the "
+                "pythonw.exe process that runs drop in Task Manager.")
+        unknown = CliError("cannot_stop", "An agent is running, but it could not be identified "
+                           "as the agent this service started.", exit_code=EXIT_REFUSED,
+                           hint=hint)
+        pid, started_at = status.get("pid"), _time(status.get("started_at"))
+        if (not isinstance(pid, int) or isinstance(pid, bool) or not 1 <= pid <= MAX_PID
+                or pid == os.getpid() or started_at is None or status.get("stopped_at")):
+            raise unknown
+        self._refuse_a_terminal_agent(status)
+        if not self.terminate(pid, started_at, self.images):
+            if self._lock_free():
+                return  # it ended on its own meanwhile
+            raise unknown
         deadline = time.monotonic() + self.lock_wait_s
         while not self._lock_free():
             if time.monotonic() >= deadline:
@@ -431,8 +497,76 @@ class StartupService:
             time.sleep(0.1)
 
     @staticmethod
+    def _refuse_a_terminal_agent(status: Mapping[str, Any]) -> None:
+        """Only the agent the shortcut started is ended; one run by hand is left alone."""
+        if status.get("runs_as") != "startup":
+            raise CliError("cannot_stop", "An agent is running in a terminal (drop agent run), "
+                           "not from the Startup shortcut; it is left alone.",
+                           exit_code=EXIT_REFUSED, hint="Stop it where it runs (Ctrl-C).")
+
+    @staticmethod
     def _report(active: bool, enabled: bool, detail: str) -> dict:
         return {"service": "startup", "active": active, "enabled": enabled, "detail": detail}
+
+
+def _time(value: object) -> datetime | None:
+    try:
+        return from_iso(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+def _image_key(path: str) -> str:
+    return str(PureWindowsPath(path)).casefold()
+
+
+def is_agent_process(image: str, created: datetime, started_at: datetime,
+                     images: tuple[str, ...]) -> bool:
+    """Whether a process with program `image`, created at `created`, is the agent whose status
+    file says it began at `started_at`: one of `images` (compared as Windows compares paths),
+    and created within the bounds `CREATED_*_S` describe."""
+    if _image_key(image) not in {_image_key(i) for i in images}:
+        return False
+    return (started_at - timedelta(seconds=CREATED_BEFORE_START_S) <= created
+            <= started_at + timedelta(seconds=CREATED_AFTER_START_S))
+
+
+def terminate_if_agent(pid: int, started_at: datetime, images: tuple[str, ...]) -> bool:
+    """Ends process `pid` when `is_agent_process` says it is the agent; False, ending nothing,
+    when it is not, cannot be opened or has gone. One handle serves the check and the
+    termination, so the pid cannot be reused by another process in between. Windows only."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # a private instance
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD,
+                                                    wintypes.LPWSTR,
+                                                    ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4]
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    process_terminate, process_query_limited_information = 0x0001, 0x1000
+    handle = kernel32.OpenProcess(process_query_limited_information | process_terminate, False,
+                                  pid)
+    if not handle:
+        return False
+    try:
+        size = wintypes.DWORD(32768)
+        name = ctypes.create_unicode_buffer(size.value)
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size)):
+            return False
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not kernel32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+            return False
+        ticks = times[0].dwHighDateTime << 32 | times[0].dwLowDateTime  # 100 ns since 1601
+        created = datetime(1601, 1, 1, tzinfo=UTC) + timedelta(microseconds=ticks // 10)
+        if not is_agent_process(name.value, created, started_at, images):
+            return False
+        return bool(kernel32.TerminateProcess(handle, 1))
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def _windows_system_dir() -> str | None:

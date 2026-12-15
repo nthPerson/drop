@@ -336,7 +336,7 @@ class _Doctor:
             if error.code == "agent_not_configured":
                 return NO_AGENT
             self.has_agent = True
-            raise cmd_agent._policy_error(error, config_dir) from None
+            raise cmd_agent.policy_error(error, config_dir) from None
         self.has_agent = True
         if policy.problems:  # sentences naming paths: shown here, never logged
             raise CliError("unusable_root", " ".join(policy.problems), exit_code=EXIT_REFUSED,
@@ -375,6 +375,9 @@ class _Doctor:
         booted = _wsl_boot() if _is_wsl() else None
         if booted is not None:
             detail += f"; WSL up since {_clock_time(booted, now)}"
+        problems = status.get("problems")  # its sentences name paths: shown, never logged
+        if isinstance(problems, list) and problems and all(isinstance(p, str) for p in problems):
+            detail += "; it reports: " + " ".join(problems)
         return detail
 
     def presence(self) -> str:
