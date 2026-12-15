@@ -116,6 +116,10 @@ test("minting shows the token once with Copy and the steps; Done forgets it", as
   // Focus goes to Copy, not the field: a screen reader would read the token out unasked.
   expect(field).not.toHaveFocus();
   expect(screen.getByRole("button", { name: "Copy" })).toHaveFocus();
+  // What a screen reader hears with that focus: the button, then the "shown once" note.
+  expect(screen.getByRole("button", { name: "Copy" })).toHaveAccessibleDescription(
+    "This token is shown once. Drop keeps only a fingerprint of it.",
+  );
   fireEvent.focus(field);
   expect(field.selectionEnd! - field.selectionStart!).toBe(0);
   const [, init] = callsTo(f, MINT)[0];
@@ -173,6 +177,9 @@ test("replace asks in place in a confirm-row and says queued deliveries are canc
 
   fireEvent.click(within(confirm).getByRole("button", { name: "Replace" }));
   expect(await screen.findByRole("textbox", { name: "Token" })).toHaveValue(NEW_TOKEN);
+  const copy = screen.getByRole("button", { name: "Copy" });
+  expect(copy).toHaveFocus();
+  expect(copy).toHaveAccessibleDescription("This token is shown once. Drop keeps only a fingerprint of it.");
   expect(callsTo(f, MINT)).toHaveLength(1);
   expect(screen.queryByRole("group")).toBeNull();
 });

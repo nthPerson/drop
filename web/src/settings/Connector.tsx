@@ -206,6 +206,7 @@ export function Connector() {
                 className="text-btn"
                 toast={false}
                 buttonRef={copyRef}
+                describedBy="connector-token-once"
                 onError={() => setCopyFailed(true)}
               />
             </div>
@@ -220,7 +221,9 @@ export function Connector() {
               <li key={step}>{step}</li>
             ))}
           </ol>
-          <p className="muted settings-note">This token is shown once. Drop keeps only a fingerprint of it.</p>
+          <p id="connector-token-once" className="muted settings-note">
+            This token is shown once. Drop keeps only a fingerprint of it.
+          </p>
           <div>
             <button type="button" className="primary-btn" onKeyDown={ignoreRepeatedPress} onClick={done}>
               Done

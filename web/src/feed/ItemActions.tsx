@@ -22,12 +22,15 @@ export function CopyButton({
   toast,
   onError,
   buttonRef,
+  describedBy,
 }: {
   text: string;
   className: string;
   toast: boolean;
   onError?: () => void;
   buttonRef?: Ref<HTMLButtonElement>;
+  /** The id of a note a screen reader reads after the button's name (`aria-describedby`). */
+  describedBy?: string;
 }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -49,7 +52,13 @@ export function CopyButton({
 
   return (
     <>
-      <button type="button" className={className} ref={buttonRef} onClick={() => void copy()}>
+      <button
+        type="button"
+        className={className}
+        ref={buttonRef}
+        aria-describedby={describedBy}
+        onClick={() => void copy()}
+      >
         Copy
       </button>
       {!toast && (
