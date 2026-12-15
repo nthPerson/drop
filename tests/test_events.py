@@ -261,36 +261,44 @@ def test_event_stream_route_ends_cleanly_after_max_lifetime(app, conn, monkeypat
             c.execute("SELECT 1")
 
 
-def test_stream_ends_at_cut_off_despite_a_steady_flow_of_events(settings, conn):
-    broker = Broker()
+def test_stream_ends_at_cut_off_despite_a_steady_flow_of_events(conn):
     captured = []
 
     class Log(EventLog):
+        def since(self, seq, limit=500):
+            self.append("item.created", item_id="X")  # a steady flow: one more on every read
+            return super().since(seq, limit)
+
         def last_seq(self):
             captured.append(super().last_seq())
             return captured[-1]
-    reader = Log(conn, broker)
-    stop = threading.Event()
-    written = [0]
+    reader = Log(conn)
+    ticks = [0.0]
 
-    def write():
-        other = db.connect(settings.data_dir / "drop.db")
-        writer = EventLog(other, broker)
-        while not stop.is_set():
-            writer.append("item.created", item_id="X")
-            written[0] += 1
-        other.close()
+    def clock():  # every read of the clock is 0.1 s later
+        ticks[0] += 0.1
+        return ticks[0]
 
-    async def main():
-        thread = threading.Thread(target=write)
-        thread.start()
-        try:
-            return await asyncio.wait_for(_all_frames(reader, 0, max_s=0.2), 3)
-        finally:
-            await asyncio.sleep(0.05)  # the writer keeps going after the stream ended
-            stop.set()
-            thread.join()
-    ids = _ids(asyncio.run(main()))
+    ids = _ids(asyncio.run(_all_frames(reader, 0, max_s=0.25, clock=clock)))
     assert len(captured) == 1 and captured[0] >= 1
     assert ids == list(range(1, captured[0] + 1))  # everything up to the cut-off, exactly once
-    assert written[0] > captured[0]
+    assert reader.last_seq() > captured[0]  # and the flow went on past it
+
+
+def test_accept_filters_frames(conn):
+    log = EventLog(conn)
+    log.append("item.created", item_id="A"); log.append("item.created", item_id="B")
+    log.append("item.created", item_id="C")
+    frames = asyncio.run(asyncio.wait_for(
+        _all_frames(log, 0, max_s=0, accept=lambda e: e["item_id"] != "B"), 2))
+    assert _ids(frames) == [1, 3]
+
+    async def first_after_skipped():
+        # A skipped event still moves the stream on: it is not read again, and the next frame
+        # is a ping, not a repeat.
+        stream = sse_frames(log, since=1, ping_s=0.01, accept=lambda e: e["item_id"] == "A")
+        try:
+            return [await stream.__anext__(), await stream.__anext__()]
+        finally:
+            await stream.aclose()
+    assert asyncio.run(asyncio.wait_for(first_after_skipped(), 2)) == [": ping\n\n"] * 2

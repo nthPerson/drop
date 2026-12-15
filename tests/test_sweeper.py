@@ -55,6 +55,11 @@ def test_expired_item_is_soft_deleted_then_purged(conn, blobs, events):
     assert conn.execute("SELECT count(*) FROM items").fetchone()[0] == 0
 
 
+def test_sweep_reports_the_delivery_counts(conn, blobs, events):
+    r = sweep(conn, blobs, events, NOW)
+    assert (r["deliveries_expired"], r["claims_requeued"], r["deliveries_purged"]) == (0, 0, 0)
+
+
 def test_pinned_item_survives(conn, blobs, events):
     make_item(conn, created=NOW - timedelta(days=400), expires=None, pinned=True)
     assert sweep(conn, blobs, events, NOW)["expired"] == 0

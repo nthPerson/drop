@@ -26,7 +26,7 @@ from typing import Any
 from drop.common.ids import is_id
 from drop.common.timeutil import now_utc, to_iso
 from drop.server import blobs as blob_fs
-from drop.server import db, enrollment, uploads
+from drop.server import db, deliveries, enrollment, uploads
 from drop.server.blobs import BlobStore, is_sha256
 from drop.server.events import EventLog
 
@@ -61,7 +61,8 @@ def _check(stop: threading.Event | None) -> None:
         raise Stopped
 
 
-def _expire(conn: sqlite3.Connection, events: EventLog, now: datetime) -> int:
+def _expire(conn: sqlite3.Connection, events: EventLog, now: datetime) -> tuple[int, int]:
+    """Soft-deletes expired items and expires their open deliveries; returns both counts."""
     with events.tx():
         ids = [
             r[0]
@@ -74,14 +75,35 @@ def _expire(conn: sqlite3.Connection, events: EventLog, now: datetime) -> int:
         for item_id in ids:
             conn.execute("UPDATE items SET deleted_at = ? WHERE id = ?", (to_iso(now), item_id))
             events.append("item.expired", item_id=item_id, actor="sweeper")
-    return len(ids)
+        ended = deliveries.end_open_tx(
+            conn, events, item_ids=ids, status="expired", code="item_expired",
+            message="The item expired before the machine came online.", now=now,
+            actor="sweeper",
+        )
+    return len(ids), ended
+
+
+def _requeue_stale_claims(conn: sqlite3.Connection, events: EventLog, now: datetime) -> int:
+    with events.tx():
+        return deliveries.requeue_stale_tx(conn, events, now)
 
 
 def _purge(conn: sqlite3.Connection, now: datetime) -> int:
-    with db.tx(conn):  # item_entries go with their item (ON DELETE CASCADE)
+    # item_entries and item_seen go with their item (ON DELETE CASCADE); its deliveries stay,
+    # with item_id NULL (ON DELETE SET NULL), so a notice can still name the item.
+    with db.tx(conn):
         return conn.execute(
             "DELETE FROM items WHERE deleted_at IS NOT NULL AND deleted_at <= ?",
             (to_iso(now - PURGE_AFTER),),
+        ).rowcount
+
+
+def _purge_deliveries(conn: sqlite3.Connection, now: datetime) -> int:
+    """Deliveries whose item was purged, `ORPHAN_KEPT` after they finished."""
+    with db.tx(conn):
+        return conn.execute(
+            "DELETE FROM deliveries WHERE item_id IS NULL AND finished_at <= ?",
+            (to_iso(now - deliveries.ORPHAN_KEPT),),
         ).rowcount
 
 
@@ -310,16 +332,19 @@ def sweep(
     upload_guard: UploadGuard | None = None,
     stop: threading.Event | None = None,
 ) -> dict[str, int | bool]:
-    """One pass: expire, purge, collect blobs, quarantine orphan files, drop stale uploads,
-    quarantine orphan temp files, prune events, purge old enrolment codes, purge old quarantine
-    days, in that order.
+    """One pass: expire items (and their open deliveries), requeue stale claims, purge items,
+    purge deliveries left without an item, collect blobs, quarantine orphan files, drop stale
+    uploads, quarantine orphan temp files, prune events, purge old enrolment codes, purge old
+    quarantine days, in that order.
 
     `upload_guard(upload_id)` returns a context manager held while that upload is deleted;
     `stop` is checked between units of work and raises `Stopped`.
     """
-    expired = _expire(conn, events, now)
+    expired, deliveries_expired = _expire(conn, events, now)
+    claims_requeued = _requeue_stale_claims(conn, events, now)
     _check(stop)
     purged = _purge(conn, now)
+    deliveries_purged = _purge_deliveries(conn, now)
     blobs_deleted = _collect_blobs(conn, blobs, now, stop)
     blobs_quarantined, orphan_pass_skipped = _quarantine_orphan_files(conn, blobs, now, stop)
     uploads_deleted = _delete_stale_uploads(conn, blobs, now, upload_guard, stop)
@@ -330,6 +355,9 @@ def sweep(
     return {
         "expired": expired,
         "purged": purged,
+        "deliveries_expired": deliveries_expired,
+        "claims_requeued": claims_requeued,
+        "deliveries_purged": deliveries_purged,
         "blobs_deleted": blobs_deleted,
         "blobs_quarantined": blobs_quarantined,
         "orphan_pass_skipped": orphan_pass_skipped,
