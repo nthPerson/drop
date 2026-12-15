@@ -94,6 +94,9 @@ def _files_under(folder):
     ({"sub": "proj/.hg", "paths": ["hgrc"]}, "denied", []),  # the target, through `sub`
     ({"sub": "proj/.HG/store", "paths": ["x"]}, "denied", []),
     ({"via": "connector", "paths": ["proj/.hg/hgrc", "proj/a.txt"]}, "denied", []),
+    # These two guard the off-Windows short-name refusal (`deny.SHORT_NAME`, `protected`), not the
+    # `.hg` rule: no rule off Windows can see which folder `HG~1` stands for. On Windows the alias
+    # is resolved instead (test_safewrite: test_a_short_name_alias_of_an_hg_folder_is_refused).
     pytest.param({"paths": ["proj/HG~1/hgrc", "proj/a.txt"]}, "denied", [],
                  marks=pytest.mark.skipif(sys.platform == "win32",
                                           reason="refused by its 8.3 shape off Windows")),

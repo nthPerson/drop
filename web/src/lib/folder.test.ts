@@ -166,6 +166,20 @@ test("skipDefaults drops the default folders and files and names what it dropped
   ]);
 });
 
+test("skipDefaults leaves out a Mercurial .hg folder as it leaves out .git", () => {
+  // A machine refuses a delivery holding a `.hg` at any depth, as it refuses a `.git`.
+  const { entries, skipped } = skipDefaults([
+    e("proj/a.txt"),
+    e("proj/.hg/hgrc"),
+    e("proj/.hg/store/data/a.txt.i"),
+    e("proj/.hgignore"),
+    e("proj/.hgtags"),
+    e("proj/hg/x.txt"),
+  ]);
+  expect(entries.map((x) => x.path)).toEqual(["proj/a.txt", "proj/.hgignore", "proj/.hgtags", "proj/hg/x.txt"]);
+  expect(skipped).toEqual(["proj/.hg"]);
+});
+
 test("entriesFromDataTransfer does not walk into skipped folders and reports them", async () => {
   let walkedIntoNodeModules = false;
   const nodeModules = { name: "node_modules", children: [new File(["d"], "dep.js")] };

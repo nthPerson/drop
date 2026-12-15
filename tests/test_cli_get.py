@@ -385,6 +385,30 @@ def test_get_still_writes_an_hg_folder_inside_a_folder(enrolled_cli, mclient, up
     assert (out / "myproject" / ".hg" / "hgrc").read_bytes() == b"x"
 
 
+def test_get_refuses_a_top_level_hg_as_it_refuses_a_tool_file(enrolled_cli, mclient,
+                                                             upload_bytes, tmp_path):
+    # `.hg/hgrc` straight into --out would make --out a Mercurial repository, hooks and all.
+    _post_dir(mclient, upload_bytes, [".hg/hgrc", ".hg/requires"])
+    out = tmp_path / "out"; out.mkdir()
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    assert (r.code, r.out["error"]["code"]) == (5, "denied")
+    assert "(tool_name)" in r.out["error"]["message"] and ".hg" in r.out["error"]["message"]
+    assert "--allow-tool-files" in r.out["error"]["hint"]
+    assert list(out.iterdir()) == []
+    r = enrolled_cli("get", "latest", "--out", str(out), "--allow-tool-files", "--json")
+    assert r.code == 0, r
+    assert (out / ".hg" / "hgrc").read_bytes() == b"x"
+
+
+def test_get_never_writes_into_an_hg_folder(enrolled_cli, mclient, upload_bytes, tmp_path):
+    out = tmp_path / "repo" / ".hg"; out.mkdir(parents=True)
+    _post_dir(mclient, upload_bytes, ["hgrc"], kind="file")
+    r = enrolled_cli("get", "latest", "--out", str(out), "--allow-tool-files", "--json")
+    assert (r.code, r.out["error"]["code"]) == (5, "denied")
+    assert "(tool_folder)" in r.out["error"]["message"]
+    assert list(out.iterdir()) == []
+
+
 def test_allow_tool_files_writes_it(enrolled_cli, mclient, upload_bytes, tmp_path):
     _post_dir(mclient, upload_bytes, ["CLAUDE.md"], kind="file")
     out = tmp_path / "out"; out.mkdir()

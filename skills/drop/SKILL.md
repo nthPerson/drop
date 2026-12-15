@@ -70,10 +70,10 @@ the text, exactly as given
   report those paths too. Never work around a refusal with `curl`, another download or a
   manual move into place.
 - `denied`: Drop does not drop an item named like a file tools load on their own (`CLAUDE.md`,
-  `.claude`, `.mcp.json`, `.vscode`, `.envrc`, `.git`) straight into the folder you are getting
-  it into, does not write into such a folder, and does not write into a protected folder
-  (`~/.ssh`, shell start-up files, startup folders). A project folder that holds those files
-  inside it is written normally. `error.message` names the reason in parentheses (`tool_name`,
+  `.claude`, `.mcp.json`, `.vscode`, `.envrc`, `.git`, `.hg`) straight into the folder you are
+  getting it into, does not write into such a folder, and does not write into a protected
+  folder (`~/.ssh`, shell start-up files, startup folders). A project folder that holds those
+  files inside it is written normally. `error.message` names the reason in parentheses (`tool_name`,
   `tool_folder`, `protected`, `home_dotfile`, `git_layout`). Report it and stop. drop get has
   a flag that lets a top-level item with such a name through, `--allow-tool-files`; it belongs
   to the owner: never add it yourself, not even when the hint names it, only when the owner
@@ -142,9 +142,9 @@ the `id`.
   remote connector or the phone asked for, which reach only the inbox and never bring a script
   or program, `not_connector_safe` and `blocked_type`. Report the reason word and the message
   to the user. Never retry a refused delivery into another folder to get around a refusal. A
-  delivery never carries a `.git` folder (sending leaves it out; a machine refuses a delivery
-  that holds one): to move a repository with its history, the owner runs drop get on the
-  destination machine, or sends an archive.
+  delivery never carries a `.git` or `.hg` folder (sending leaves them out; a machine refuses a
+  delivery that holds one): to move a repository with its history, the owner runs drop get on
+  the destination machine, or sends an archive.
 - After exit 4, 5, 6 or 130 on drop send, drop text or drop deliver with `--to` (other than the
   refusals above, which create nothing), do not send again before checking what was created:
   the item, and its delivery, may exist already, and the server has no duplicate guard, so a

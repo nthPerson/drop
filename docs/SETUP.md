@@ -743,7 +743,7 @@ usable).
   same goes for `AppData`, Windows' own dot folder: nothing is written into it unless the root
   is inside it.
 - **Files tools load on their own** (`.claude`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`,
-  `.vscode`, `.envrc`, `.git`), three rules:
+  `.vscode`, `.envrc`, `.git`, `.hg`), three rules:
   - an item that is itself named like one of them is refused;
   - top-level names that would turn the target into a git repository (`HEAD` with `objects` and
     `refs`, or `HEAD` with `commondir`, compared without regard to case) are refused, counting
@@ -757,10 +757,10 @@ usable).
   a folder holding a repository's layout anywhere inside it, nor into a sub-folder that already
   is one; and the git-layout rule also applies to each folder of a delivery's sub-folder path,
   so a repository cannot be assembled across several deliveries. **And one for Mercurial:** it
-  never writes a `.hg` at any depth of a delivery, nor into a target inside a `.hg` folder. To
-  move a repository, fetch it with `drop get` on that machine (it writes a `.git` or `.hg`
-  inside a folder item), or push and clone it. The agent never lifts any of these rules. `drop get --allow-tool-files` lifts the first
-  two, for you only; it never lifts the third, a protected folder or the dot-name rule.
+  never writes a `.hg` at any depth of a delivery. To move a repository, fetch it with
+  `drop get` on that machine (it writes a `.git` or `.hg` inside a folder item), or push and
+  clone it. The agent never lifts any of these rules. `drop get --allow-tool-files` lifts the
+  first two, for you only; it never lifts the third, a protected folder or the dot-name rule.
 
 **Off Windows**, on every Linux machine (the host and WSL included), the agent and `drop get`
 also refuse the following. The rules are there for WSL, where Windows' own folders are

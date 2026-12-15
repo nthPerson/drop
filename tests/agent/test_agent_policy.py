@@ -221,26 +221,15 @@ def test_git_vet_refuses_hg_at_any_depth(tmp_path, vet, rel):
 
 
 @pytest.mark.parametrize("vet", [git_vet, connector_vet])
-def test_git_vet_refuses_a_target_inside_hg(tmp_path, vet, monkeypatch):
-    for target in (tmp_path / "proj" / ".hg", tmp_path / "proj" / ".HG" / "store"):
-        with pytest.raises(WriteRefused) as e:
-            vet(target, ["hgrc"])
-        assert (e.value.code, e.value.detail) == ("denied", "tool_folder")
-    # An 8.3 alias of an existing .hg (Windows resolves `HG~1`): a folder whose real path the
-    # patched realpath reports as the .hg stands in, as test_safewrite's short-name test does.
-    (tmp_path / "proj" / ".hg").mkdir(parents=True)
-    (tmp_path / "proj" / "HgAlias").mkdir()
-    real_realpath = os.path.realpath
+def test_the_writer_vets_an_empty_hg_folder(tmp_path, vet):
+    # An empty `.hg` folder is enough for `hg` to take the folder above it for a repository: the
+    # writer hands planned empty folders to the vet, which refuses it at any depth.
+    from drop.common.safewrite import write_item
 
-    def realpath(path, *args, **kwargs):
-        if os.fspath(path).endswith("HgAlias"):
-            return str(tmp_path / "proj" / ".hg")
-        return real_realpath(path, *args, **kwargs)
-
-    monkeypatch.setattr(os.path, "realpath", realpath)
     with pytest.raises(WriteRefused) as e:
-        vet(tmp_path / "proj" / "HgAlias", ["hgrc"])
-    assert (e.value.code, e.value.detail) == ("denied", "tool_folder")
+        write_item(tmp_path, [], ["proj/.hg"], lambda f, sink: None, vet=vet)
+    assert (e.value.code, e.value.detail) == ("denied", "tool_name")
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize("vet", [git_vet, connector_vet])
@@ -470,6 +459,15 @@ def test_roots_add_refuses_a_tool_folder_in_plain_words(agent_cli, agent_home):
     (agent_home / ".ssh").mkdir()
     protected = agent_cli("agent", "roots", "add", "keys", "~/.ssh", "--json")
     assert protected.out["error"]["message"] != r.out["error"]["message"]
+
+
+def test_roots_add_refuses_a_folder_inside_hg_as_inside_git(agent_cli, agent_home):
+    agent_cli("agent", "init", "--json")
+    (agent_home / "proj" / ".hg" / "store").mkdir(parents=True)
+    for folder in ("~/proj/.hg", "~/proj/.hg/store"):
+        r = agent_cli("agent", "roots", "add", "proj", folder, "--json")
+        assert r.code == 5 and r.out["error"]["code"] == "denied"
+        assert "tool" in r.out["error"]["message"]
 
 
 def test_roots_add_refuses_a_link_into_a_denied_path(agent_cli, agent_home):

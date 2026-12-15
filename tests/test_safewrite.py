@@ -1007,6 +1007,37 @@ def test_a_git_name_in_the_sub_path_is_a_tool_folder(root):
     assert refused_write(root, {"x": b"x"}, sub="proj/.GIT") == "tool_folder"
 
 
+def test_an_hg_name_in_the_sub_path_or_the_root_is_a_tool_folder(root):
+    # `.hg` is a tool name: `deny.check` refuses a target inside one, root included, whoever
+    # writes (the agent never lifts it; `--allow-tool-files` does not lift it either).
+    assert refused_write(root, {"hgrc": b"x"}, sub="proj/.hg") == "tool_folder"
+    assert refused_write(root, {"x": b"x"}, sub="proj/.HG/store") == "tool_folder"
+    assert refused_write(root, {"x": b"x"}, sub="proj/.Hg", allow_tool_files=True) == "tool_folder"
+    (root / "repo" / ".hg" / "inbox").mkdir(parents=True)
+    assert refused_write(root / "repo" / ".hg" / "inbox", {"x": b"x"}) == "tool_folder"
+    assert refused_write(root / "repo" / ".hg", {"hgrc": b"x"}) == "tool_folder"
+    assert after(root) == ["repo", "repo/.hg", "repo/.hg/inbox"]
+
+
+def test_a_short_name_alias_of_an_hg_folder_is_refused(root, monkeypatch):
+    # An 8.3 alias of an existing .hg (Windows resolves `HG~1`): a folder whose real path the
+    # patched realpath reports as the .hg stands in, as the protected-folder test above does.
+    (root / "proj" / ".hg").mkdir(parents=True)
+    (root / "proj" / "HgAlias").mkdir()
+    real_realpath = os.path.realpath
+
+    def realpath(path, *args, **kwargs):
+        if os.fspath(path).endswith("HgAlias"):
+            return str(root / "proj" / ".hg")
+        return real_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+    assert refused_write(root, {"hgrc": b"x"}, sub="proj/HgAlias") == "tool_folder"
+    assert refused_write(root, {"x": b"x"}, sub="proj/HgAlias/store") == "tool_folder"
+    monkeypatch.undo()
+    assert after(root) == ["proj", "proj/.hg", "proj/HgAlias"]
+
+
 def test_folders_merely_named_objects_or_refs_are_written(root):
     write(root, {"a.txt": b"x"}, sub="proj/objects")
     write(root, {"b.txt": b"x"}, sub="proj/refs")

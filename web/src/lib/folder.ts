@@ -5,7 +5,7 @@ export interface PendingEntry {
 }
 
 /** Folders never sent, wherever they are in a selection (spec §5.4): a sent folder leaves them out. */
-const SKIPPED_FOLDERS = new Set([".git", "node_modules", ".venv", "__pycache__"]);
+const SKIPPED_FOLDERS = new Set([".git", ".hg", "node_modules", ".venv", "__pycache__"]);
 /** Files never sent: operating-system litter. */
 const SKIPPED_FILES = new Set([".DS_Store", "Thumbs.db"]);
 

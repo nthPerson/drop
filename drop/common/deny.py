@@ -28,9 +28,10 @@ from drop.common.names import name_keys
 from drop.common.paths import WINDOWS_APPDATA, WINDOWS_CONFIG_FOLDER
 
 # Claude Code's instructions, settings, hooks and MCP servers; VS Code's tasks and settings;
-# direnv; git's hooks, core.fsmonitor and core.hooksPath. Compared as `name_keys` compares.
+# direnv; git's hooks, core.fsmonitor and core.hooksPath; Mercurial's hooks and extensions
+# (`.hg/hgrc`, run on any `hg` command). Compared as `name_keys` compares.
 TOOL_NAMES = frozenset({".claude", "claude.md", "claude.local.md", ".mcp.json", ".vscode", ".envrc",
-                        ".git"})
+                        ".git", ".hg"})
 _TOOL_KEYS = [name_keys(name) for name in TOOL_NAMES]
 # Name sets git takes for a repository when it finds one in a folder: a bare repository, and
 # one whose `commondir` file points at another folder holding `objects` and `refs`.
@@ -38,9 +39,8 @@ _GIT_LAYOUTS = [[name_keys(name) for name in layout]
                 for layout in (("HEAD", "objects", "refs"), ("HEAD", "commondir"))]
 _CLAUDE_KEYS, _WORKTREES_KEYS = name_keys(".claude"), name_keys("worktrees")
 _GIT_KEYS = name_keys(".git")
-# Mercurial's repository folder: `hg` runs the hooks and loads the extensions `.hg/hgrc` names on
-# any command. Not a TOOL_NAMES name, so `drop get` writes it as before; the agent refuses it at
-# any depth and as its target (`drop.agent.policy.git_vet`, `connector_vet`).
+# Mercurial's repository folder. A TOOL_NAMES name like `.git`; the agent also refuses it at any
+# depth of an item (`drop.agent.policy.git_vet`), as it does `.git`.
 _HG_KEYS = name_keys(".hg")
 
 # The `detail` of a `denied` refusal.

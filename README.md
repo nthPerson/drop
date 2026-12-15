@@ -191,7 +191,7 @@ reached over SSH, Windows sessions where Credential Manager is not available
   (FAT32, exFAT) it refuses with `no_mark_of_the_web`: get the item into a folder on an NTFS
   drive, then copy it from there. It refuses with `denied` to write into a protected folder
   (`~/.ssh`, shell start-up files, start-up folders, Drop's own configuration) or into a folder
-  tools load on their own (`.claude`, `.git`, `.vscode`), to put a name starting with a dot
+  tools load on their own (`.claude`, `.git`, `.hg`, `.vscode`), to put a name starting with a dot
   straight into your home folder, and to drop an item named like such a file (`CLAUDE.md`,
   `.mcp.json`, `.envrc`, ...) straight into `--out`; the message names the reason.
 - **Text from the feed is fenced off.** In `ls` previews and `show`, the text of an item is
@@ -278,14 +278,15 @@ deliveries; ID is a delivery id, an item id, `latest` or `latest:KIND`.
   `build-output (1)`), and the receipt lists every rename.
 - **A project folder arrives whole,** `CLAUDE.md`, `.vscode/` and the like inside it included,
   but never a `.git` or a Mercurial `.hg`: a delivery holding either at any depth, or a git
-  repository's own layout (`HEAD` with `objects` and `refs`), is refused, and so is one into a
-  `.hg` folder, because a repository runs its own settings and hooks once a tool opens it.
-  `drop send` leaves `.git` and `.hg` out anyway, unless you add `--no-default-excludes`; to
-  move a repository, fetch it on that machine with `drop get` (or push and clone it). What else is refused (`denied`): anything that would land in a protected
-  folder (`drop get`'s list plus the paths the machine's `agent.toml` adds, in
-  [docs/SETUP.md](docs/SETUP.md), Part H), and an item that is itself named like a file tools
-  load on their own (`CLAUDE.md`, `.claude`, `.mcp.json`, `.vscode`, `.envrc`). Send the folder
-  that holds it instead, or fetch it on that machine with `drop get --allow-tool-files`.
+  repository's own layout (`HEAD` with `objects` and `refs`), is refused, because a repository
+  runs its own settings and hooks once a tool opens it. `drop send` leaves `.git` and `.hg` out
+  anyway, unless you add `--no-default-excludes`; to move a repository, fetch it on that
+  machine with `drop get` (or push and clone it). What else is refused (`denied`): anything
+  that would land in a protected folder (`drop get`'s list plus the paths the machine's
+  `agent.toml` adds, in [docs/SETUP.md](docs/SETUP.md), Part H) or in a folder tools load on
+  their own, and an item that is itself named like a file tools load on their own
+  (`CLAUDE.md`, `.claude`, `.mcp.json`, `.vscode`, `.envrc`). Send the folder that holds it
+  instead, or fetch it on that machine with `drop get --allow-tool-files`.
 - **Every file is checked** against its checksum before it is put in place. On Windows each file
   gets the Mark of the Web; on Linux a file's executable bit is kept. Nothing is opened or run
   when it arrives. A text sent to a folder is written as a `.txt` file.

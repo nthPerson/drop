@@ -45,6 +45,7 @@ def allowed(target, rels, denied=(), **kw):
     (".vscode/tasks.json", True), (".envrc", True), (".git/config", True),
     ("proj/CLAUDE.md", False), ("proj/.claude/settings.json", False), ("proj/.MCP.json", False),
     ("repo/.git/hooks/pre-commit", False), ("claude-notes.md", False), (".github/x", False),
+    (".hg/hgrc", True), (".HG/hgrc", True), ("repo/.hg/hgrc", False), (".hgignore", False),
 ])
 def test_tool_names_are_refused_only_at_the_top(tmp_path, rel, denied):
     if denied:
@@ -55,7 +56,8 @@ def test_tool_names_are_refused_only_at_the_top(tmp_path, rel, denied):
 
 
 @pytest.mark.parametrize("allow", [False, True])
-@pytest.mark.parametrize("sub", [".claude", "proj/.vscode", "repo/.git/hooks"])
+@pytest.mark.parametrize("sub", [".claude", "proj/.vscode", "repo/.git/hooks", "repo/.hg",
+                                 "repo/.Hg/store"])
 def test_a_tool_folder_as_destination_is_refused(tmp_path, sub, allow):
     e = refused(tmp_path.joinpath(*sub.split("/")), ["a.txt"], allow_tool_files=allow)
     assert (e.code, e.detail) == ("denied", "tool_folder")
@@ -666,4 +668,4 @@ def test_appdata_in_a_linux_home_is_an_ordinary_name(tmp_path):
                                      (".hgignore", False), (".hgtags", False), (".git", False)])
 def test_is_hg_name(name, hg):
     assert deny.is_hg_name(name) is hg
-    assert deny.is_tool_name(name) is (name == ".git")  # `drop get`'s list is unchanged
+    assert deny.is_tool_name(name) is (hg or name == ".git")  # a tool name, as `.git` is

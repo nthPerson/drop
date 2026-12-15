@@ -56,12 +56,13 @@ _OTHER_FOLDER = "Choose another folder for --out."
 # `denied` refusal reason (the refusal's detail) -> (message, hint)
 _DENIED = {
     "tool_name": (("This item's own name is one tools load or run on their own when they open a "
-                   "folder (CLAUDE.md, .claude, .mcp.json, .vscode, .envrc, .git), so Drop does "
-                   "not put it straight into this folder"),
+                   "folder (CLAUDE.md, .claude, .mcp.json, .vscode, .envrc, .git, .hg), so Drop "
+                   "does not put it straight into this folder"),
                   ("If it is your own project's file, write it anyway: "
                    "drop get <id> --out DIR --allow-tool-files.")),
     "tool_folder": (("This folder is, or is inside, one that tools load on their own (.claude, "
-                     ".vscode, .git and the like), and Drop never writes there"), _OTHER_FOLDER),
+                     ".vscode, .git, .hg and the like), and Drop never writes there"),
+                    _OTHER_FOLDER),
     "protected": (("This would write into a protected place (~/.ssh, startup folders, shell "
                    "start-up files, Drop's own settings and the like), and Drop never does"),
                   _OTHER_FOLDER),
@@ -82,8 +83,8 @@ def register(subparsers: Any) -> None:
                    help="an existing folder (default: the current directory)")
     p.add_argument("--allow-tool-files", action="store_true",
                    help=("write an item named like a file tools load on their own (CLAUDE.md, "
-                         ".claude, .mcp.json, .vscode, .envrc, .git) straight into --out, or one "
-                         "that makes --out a git repository (HEAD with objects and refs, or "
+                         ".claude, .mcp.json, .vscode, .envrc, .git, .hg) straight into --out, or "
+                         "one that makes --out a git repository (HEAD with objects and refs, or "
                          "HEAD with commondir), for moving "
                          "your own project; it never allows writing into such a folder or a "
                          "protected one (~/.ssh, startup folders, shell start-up files), nor a "
