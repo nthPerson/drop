@@ -17,7 +17,6 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body, Depends, Request
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import StreamingResponse
-from starlette.types import Receive, Scope, Send
 
 from drop.common.destinations import MACHINE_NAME, is_root_alias
 from drop.common.ids import is_id
@@ -27,9 +26,9 @@ from drop.server import db, deliveries, items
 from drop.server.access import Identity
 from drop.server.device_auth import require_device
 from drop.server.errors import ApiError, not_found
-from drop.server.events import EventLog, sse_frames
+from drop.server.events import EventLog
 from drop.server.presence import Presence, Ticket
-from drop.server.routes_items import _open_log
+from drop.server.routes_items import _EventStream, _open_log
 
 log = logging.getLogger(__name__)
 
@@ -48,8 +47,11 @@ RUNS_AS = frozenset({"systemd", "startup", "foreground"})
 _STATE_KEYS = frozenset({"version", "platform", "runs_as", "home", "roots", "aliases"})
 _ROOT_KEYS = frozenset({"alias", "path", "configured"})
 
-MAX_RESULT_PATH = 4096
+MAX_RESULT_PATH = 4096  # the path, each name placed, each side of a rename (characters)
 MAX_RESULT_ENTRIES = 10_000
+# The result as stored (`json.dumps`, so with \uXXXX escapes). An honest one for the largest
+# item, 10,000 entries all renamed at 150 characters a path, is about 4.7 MB.
+MAX_RESULT_BYTES = 8 * 1024 * 1024
 _RESULT_KEYS = frozenset({"path", "placed", "renames"})
 _RENAME_KEYS = frozenset({"from", "to"})
 
@@ -231,24 +233,26 @@ def _mode_of(conn: sqlite3.Connection, delivery_id: str, device_id: str) -> str:
     return row["mode"]
 
 
-def _is_text_list(value: Any) -> bool:
-    return (isinstance(value, list) and len(value) <= MAX_RESULT_ENTRIES
-            and all(isinstance(v, str) for v in value))
+def _is_result_text(value: Any) -> bool:
+    return _is_clean_text(value, MAX_RESULT_PATH)
 
 
 def _valid_result(mode: str, result: Any) -> bool:
-    """`None` for a notice; for a folder `{path, placed, renames}` and nothing else (C1)."""
+    """`None` for a notice; for a folder `{path, placed, renames}` and nothing else (C1), every
+    string clean and bounded, the whole at most `MAX_RESULT_BYTES` as stored."""
     if mode == "notify":
         return result is None
     if not isinstance(result, dict) or set(result) != _RESULT_KEYS:
         return False
     path, placed, renames = result["path"], result["placed"], result["renames"]
     return (
-        isinstance(path, str) and len(path) <= MAX_RESULT_PATH
-        and _is_text_list(placed)
+        _is_result_text(path)
+        and isinstance(placed, list) and len(placed) <= MAX_RESULT_ENTRIES
+        and all(_is_result_text(p) for p in placed)
         and isinstance(renames, list) and len(renames) <= MAX_RESULT_ENTRIES
         and all(isinstance(r, dict) and set(r) == _RENAME_KEYS
-                and isinstance(r["from"], str) and isinstance(r["to"], str) for r in renames)
+                and _is_result_text(r["from"]) and _is_result_text(r["to"]) for r in renames)
+        and len(json.dumps(result)) <= MAX_RESULT_BYTES  # as deliveries.complete stores it
     )
 
 
@@ -262,7 +266,8 @@ def complete(
     if "result" not in body or not _valid_result(mode, body["result"]):
         raise ApiError(422, "bad_result",
                        "A delivered notice has no result; a delivered folder item has a path,"
-                       " the names placed and the renames, and nothing else.")
+                       " the names placed and the renames, and nothing else, each name at most"
+                       f" {MAX_RESULT_PATH} characters without control characters.")
     return deliveries.complete(conn, _events(request, conn), delivery_id, me, _claim_of(body),
                                body["result"], now_utc())
 
@@ -286,52 +291,30 @@ def fail(
 # --- the agent's event stream ----------------------------------------------------------------
 
 
-class _AgentStream(StreamingResponse):
+class _AgentStream(_EventStream):
     """The agent's SSE stream: only the `delivery.*` events of its own deliveries, from now on.
-    While it is open the machine is online; it ends after `events.MAX_STREAM_S`, when the
-    client goes away, or at once when the machine is revoked (`Presence.kick`). It owns its
-    log's connection and closes it when it ends."""
+    While it is open the machine is online (promoted from watched once the machine is known to
+    be live); it ends after `events.MAX_STREAM_S`, when the client goes away, or at once when the
+    machine is revoked."""
 
     def __init__(self, log: EventLog, since: int, presence: Presence, device_id: str) -> None:
         def accept(event: dict[str, Any]) -> bool:
             return event["type"].startswith("delivery.") and event["device_id"] == device_id
 
-        super().__init__(
-            sse_frames(log, since, accept=accept, stop=self._kicked),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
-        self._log = log
-        self._presence = presence
-        self._device_id = device_id
-        self._ticket: Ticket | None = None
+        super().__init__(log, since, presence=presence, device_id=device_id, accept=accept)
+        self._joined = False
 
-    def _kicked(self) -> bool:
-        closed = self._ticket.closed if self._ticket is not None else None
-        return closed is not None and closed.is_set()
+    def _admit(self, presence: Presence, ticket: Ticket) -> bool:
+        # Online only now, and only if the machine was not revoked in the meantime.
+        self._joined = presence.promote(ticket)
+        return self._joined
 
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        presence, broker = self._presence, self._log.broker
-        ticket = self._ticket = presence.join(self._device_id)
-
-        async def wake_when_kicked() -> None:
-            # The frames wait on the broker; a notify makes them look at `_kicked` again.
-            assert ticket.closed is not None  # joined on this loop
-            await ticket.closed.wait()
-            if broker is not None:
-                broker.notify()
-
-        watcher = asyncio.ensure_future(wake_when_kicked())
-        try:
-            await super().__call__(scope, receive, send)
-        finally:
-            watcher.cancel()
-            try:
-                await self.body_iterator.aclose()  # type: ignore[attr-defined]
-            finally:
-                presence.leave(ticket)
-                asyncio.get_running_loop().call_later(presence.grace_s + 0.1, presence.due)
-                await run_in_threadpool(self._log.conn.close)
+    def _release(self, presence: Presence, ticket: Ticket) -> None:
+        if not self._joined:
+            presence.unwatch(ticket)
+            return
+        presence.leave(ticket)
+        asyncio.get_running_loop().call_later(presence.grace_s + 0.1, presence.due)
 
 
 @router.get("/agent/events")

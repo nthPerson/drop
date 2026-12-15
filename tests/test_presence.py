@@ -86,3 +86,36 @@ def test_on_change_runs_after_the_lock_is_released():
     p.leave(p.join("M"))
     assert p.due() == ["M"]
     assert seen == [("M", True, True), ("M", False, False)]
+
+
+def test_a_watched_stream_is_kicked_but_never_online():
+    changes = []
+    p = Presence(clock=lambda: 0.0, grace_s=0)
+    p.on_change = lambda d, on: changes.append((d, on))
+
+    async def main():
+        watched, other = p.watch("M"), p.watch("N")
+        assert watched.device_id == "M" and not p.online("M")
+        await asyncio.to_thread(p.kick, "M")
+        await asyncio.wait_for(watched.closed.wait(), 2)
+        assert not other.closed.is_set()
+        p.unwatch(watched); p.unwatch(watched); p.unwatch(other)
+
+    asyncio.run(main())
+    assert changes == [] and p.due() == [] and not p.online("M")
+
+
+def test_a_watched_stream_is_promoted_unless_kicked_first():
+    changes = []
+    p = Presence(clock=lambda: 0.0, grace_s=0)
+    p.on_change = lambda d, on: changes.append((d, on))
+    early = p.watch("M")
+    p.kick("M")  # no loop: nothing to wake, but the ticket remembers it at once
+    assert early.kicked and p.promote(early) is False and not p.online("M")
+    late = p.watch("M")
+    assert not late.kicked and p.promote(late) is True and p.online("M")
+    assert changes == [("M", True)]
+    p.kick("M")
+    assert late.kicked
+    p.leave(late)
+    assert p.due() == ["M"] and changes[-1] == ("M", False)

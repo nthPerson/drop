@@ -1,7 +1,9 @@
 """Feed routes: `/api/v1/items` and the live event stream `/api/v1/events`."""
 
+import asyncio
 import re
 import sqlite3
+from collections.abc import Callable
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, Query, Request, Response
@@ -15,6 +17,7 @@ from drop.server import db, items
 from drop.server.access import Identity, require_owner
 from drop.server.errors import ApiError
 from drop.server.events import EventLog, sse_frames
+from drop.server.presence import Presence, Ticket
 
 # Included into app_web's `api` router; carries `require_owner` itself so it is never open.
 router = APIRouter(dependencies=[Depends(require_owner)])
@@ -125,24 +128,79 @@ class _EventStream(StreamingResponse):
     It ends normally after `events.MAX_STREAM_S`, so the browser reconnects with `Last-Event-ID`
     and is authorised again. Starlette cancels it earlier if the client disconnects. Either way
     the `finally` here closes the frame generator and the connection.
+
+    A stream opened for a device (`device_id`) also ends at once when that device is revoked.
+    It watches the device in `presence` (which never makes it online) before it checks, on its
+    own connection, that the device is still live: a revocation that committed after the
+    request was authorised is seen by the check or kicks the ticket, so the stream sends nothing
+    further either way.
     """
 
-    def __init__(self, log: EventLog, since: int) -> None:
+    def __init__(
+        self,
+        log: EventLog,
+        since: int,
+        *,
+        presence: Presence | None = None,
+        device_id: str | None = None,
+        accept: Callable[[dict[str, Any]], bool] | None = None,
+    ) -> None:
         super().__init__(
-            sse_frames(log, since),
+            sse_frames(log, since, accept=accept, stop=self._stopped),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
         self._log = log
+        self._presence = presence
+        self._device_id = device_id
+        self._ticket: Ticket | None = None
+        self._refused = False
+
+    def _stopped(self) -> bool:
+        return self._refused or (self._ticket is not None and self._ticket.kicked)
+
+    def _revoked(self) -> bool:
+        row = self._log.conn.execute(
+            "SELECT revoked_at FROM devices WHERE id = ?", (self._device_id,)
+        ).fetchone()
+        return row is None or row["revoked_at"] is not None
+
+    def _admit(self, presence: Presence, ticket: Ticket) -> bool:
+        """The stream may run (its device was live after the ticket was registered)."""
+        return not ticket.kicked
+
+    def _release(self, presence: Presence, ticket: Ticket) -> None:
+        presence.unwatch(ticket)
+
+    async def _wake_when_kicked(self, closed: asyncio.Event) -> None:
+        # The frames wait on the broker; a notify makes them look at `_stopped` again.
+        await closed.wait()
+        if self._log.broker is not None:
+            self._log.broker.notify()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        presence, device_id = self._presence, self._device_id
+        ticket = watcher = None
+        if presence is not None and device_id is not None:
+            ticket = self._ticket = presence.watch(device_id)
+            if ticket.closed is not None:
+                watcher = asyncio.ensure_future(self._wake_when_kicked(ticket.closed))
         try:
+            if presence is not None and ticket is not None:
+                self._refused = (await run_in_threadpool(self._revoked)
+                                 or not self._admit(presence, ticket))
             await super().__call__(scope, receive, send)
         finally:
+            if watcher is not None:
+                watcher.cancel()
             try:
                 await self.body_iterator.aclose()  # type: ignore[attr-defined]
             finally:
-                await run_in_threadpool(self._log.conn.close)
+                try:
+                    if presence is not None and ticket is not None:
+                        self._release(presence, ticket)
+                finally:
+                    await run_in_threadpool(self._log.conn.close)
 
 
 def _open_log(request: Request) -> tuple[EventLog, int]:
@@ -156,10 +214,14 @@ def _open_log(request: Request) -> tuple[EventLog, int]:
 
 
 @router.get("/events")
-async def stream_events(request: Request, since: str | None = None) -> StreamingResponse:
+async def stream_events(
+    request: Request, identity: Owner, since: str | None = None
+) -> StreamingResponse:
     start = _start_after(request.headers.get("last-event-id"), since)
     # Its own connection, not `get_conn`'s: this one lives as long as the stream and only ever
     # runs short reads in a worker thread.
     log, last = await run_in_threadpool(_open_log, request)
     # A sequence past the end comes from another database (a restore): follow from now on.
-    return _EventStream(log, last if start is None else min(start, last))
+    # Revoking the device it was opened for ends it (on W, only a stream naming a machine).
+    return _EventStream(log, last if start is None else min(start, last),
+                        presence=request.app.state.presence, device_id=identity.device_id)

@@ -114,9 +114,10 @@ def revoke(
     *,
     actor: str | None,
 ) -> None:
-    """Remove a machine: its token stops working, its open deliveries are cancelled (`revoked`)
-    and its agent's streams are closed. Its row stays, so its items keep their sender's name.
-    404 for no live device; 409 `not_a_machine` for a browser or a phone."""
+    """Remove a machine: its token stops working, its open deliveries are cancelled (`revoked`),
+    `device.updated` is appended and every stream opened for it is closed. Its row stays, so
+    its items keep their sender's name. 404 for no live device; 409 `not_a_machine` for a
+    browser or a phone."""
     with events.tx():
         row = None
         if is_id(device_id):
@@ -135,6 +136,8 @@ def revoke(
             "UPDATE devices SET revoked_at = ?, token_hash = NULL WHERE id = ?",
             (to_iso(now), device_id),
         )
+        # so every open tab refetches the device list, open deliveries or not
+        events.append("device.updated", device_id=device_id, actor=actor or "")
     presence.kick(device_id)
     log.info("machine revoked: id=%s", device_id)
 

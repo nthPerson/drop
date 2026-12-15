@@ -2,6 +2,9 @@
 is open, and for `PRESENCE_GRACE_S` after the last one closes, so the stream's regular rollover
 (every `events.MAX_STREAM_S`) never shows it going offline and back.
 
+A machine's other streams (`/events` opened with its token, or naming it on W) are watched, not
+joined: revoking the machine ends them too, but they never make it online.
+
 The registry lives in the process (one per process, shared by both listeners) and knows nothing
 of the database: `on_change` hears each transition, and the app records it with
 `record_presence` on a single writer thread, which keeps the writes in order. Logs carry ids only.
@@ -27,12 +30,14 @@ PRESENCE_GRACE_S = 15.0
 
 @dataclass(eq=False)
 class Ticket:
-    """One open stream of a device. `closed` is set when the stream must end (the machine was
-    revoked); it is None for a ticket taken outside an event loop, which nothing can close."""
+    """One open stream of a device. When the machine is revoked, `kicked` becomes true at once
+    (under the registry's lock) and `closed` is set on the ticket's loop; `closed` is None for a
+    ticket taken outside an event loop, which nothing can wake."""
 
     device_id: str
     closed: asyncio.Event | None
     _loop: asyncio.AbstractEventLoop | None = field(default=None, repr=False)
+    kicked: bool = False
 
 
 class Presence:
@@ -48,20 +53,20 @@ class Presence:
         self.on_change: Callable[[str, bool], None] | None = None
         self._lock = threading.Lock()
         self._streams: dict[str, set[Ticket]] = {}
+        self._watched: dict[str, set[Ticket]] = {}  # streams kicked too, never online
         self._left_at: dict[str, float] = {}  # no stream open, grace not yet over
 
-    def join(self, device_id: str) -> Ticket:
+    @staticmethod
+    def _ticket(device_id: str) -> Ticket:
         try:
             loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
         except RuntimeError:
             loop = None
-        ticket = Ticket(device_id, asyncio.Event() if loop is not None else None, loop)
-        with self._lock:
-            came_online = device_id not in self._streams and device_id not in self._left_at
-            self._left_at.pop(device_id, None)
-            self._streams.setdefault(device_id, set()).add(ticket)
-        if came_online:
-            self._changed(device_id, True)
+        return Ticket(device_id, asyncio.Event() if loop is not None else None, loop)
+
+    def join(self, device_id: str) -> Ticket:
+        ticket = self.watch(device_id)
+        self.promote(ticket)
         return ticket
 
     def leave(self, ticket: Ticket) -> None:
@@ -73,6 +78,41 @@ class Presence:
             if not streams:
                 del self._streams[ticket.device_id]
                 self._left_at[ticket.device_id] = self.clock()
+
+    def watch(self, device_id: str) -> Ticket:
+        """A stream that `kick` must end but that says nothing about presence."""
+        ticket = self._ticket(device_id)
+        with self._lock:
+            self._watched.setdefault(device_id, set()).add(ticket)
+        return ticket
+
+    def promote(self, ticket: Ticket) -> bool:
+        """A watched ticket becomes a joined one (the device online, as `join`), unless it has
+        been kicked already: then False, and nothing changes. A stream that watches first,
+        checks that its device is not revoked, then promotes cannot miss a revocation."""
+        device_id = ticket.device_id
+        with self._lock:
+            if ticket.kicked:
+                return False
+            watched = self._watched.get(device_id)
+            if watched is not None:
+                watched.discard(ticket)
+                if not watched:
+                    del self._watched[device_id]
+            came_online = device_id not in self._streams and device_id not in self._left_at
+            self._left_at.pop(device_id, None)
+            self._streams.setdefault(device_id, set()).add(ticket)
+        if came_online:
+            self._changed(device_id, True)
+        return True
+
+    def unwatch(self, ticket: Ticket) -> None:
+        with self._lock:
+            watched = self._watched.get(ticket.device_id)
+            if watched is not None:
+                watched.discard(ticket)
+                if not watched:
+                    del self._watched[ticket.device_id]
 
     def due(self) -> list[str]:
         """The devices whose grace is over: forgotten, and reported offline."""
@@ -90,9 +130,11 @@ class Presence:
             return device_id in self._streams or device_id in self._left_at
 
     def kick(self, device_id: str) -> None:
-        """End every open stream of the device."""
+        """End every open stream of the device, joined or watched."""
         with self._lock:
-            tickets = list(self._streams.get(device_id, ()))
+            tickets = [*self._streams.get(device_id, ()), *self._watched.get(device_id, ())]
+            for ticket in tickets:
+                ticket.kicked = True
         for ticket in tickets:
             if ticket.closed is None or ticket._loop is None:
                 continue

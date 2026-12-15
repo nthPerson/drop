@@ -279,6 +279,75 @@ def test_complete_accepts_the_largest_result(mclient, dclient, machine):
     assert r.status_code == 200 and r.json()["result"] == result
 
 
+def _complete_raw(mclient, did, claim, result):
+    # json.dumps escapes a lone surrogate, which httpx's own encoder cannot send
+    return mclient.post(f"/api/v1/deliveries/{did}/complete",
+                        content=json.dumps({"claim": claim, "result": result}),
+                        headers={"Content-Type": "application/json"})
+
+
+def _with(field, value):
+    """A valid folder result with `value` in `field`."""
+    result = {"path": "/home/o/Drop/t", "placed": ["t", "u"],
+              "renames": [{"from": "t/a", "to": "t/b"}]}
+    if field == "path":
+        result["path"] = value
+    elif field == "placed":
+        result["placed"] = ["t", value]
+    else:
+        result["renames"] = [{"from": "t/a", "to": "t/b"}, {"from": "x", "to": "y", field: value}]
+    return result
+
+
+@pytest.mark.parametrize("field", ["path", "placed", "from", "to"])
+@pytest.mark.parametrize("value", ["\ud800", "a\nb", "a\x7fb", "\u202eexe.txt", "p" * 4097])
+def test_every_result_string_is_clean_and_bounded(mclient, dclient, machine, field, value):
+    did, claim = _claimed(mclient, dclient, machine)
+    r = _complete_raw(mclient, did, claim, _with(field, value))
+    assert (r.status_code, r.json()["error"]["code"]) == (422, "bad_result")
+    assert _status(dclient, did) == "claimed"
+    r = _complete_raw(mclient, did, claim, _with(field, "p" * 4096))  # the longest is fine
+    assert r.status_code == 200, r.text
+
+
+def _result_of_size(n):
+    """A folder result whose stored form (`json.dumps`) is exactly `n` characters."""
+    result = {"path": "/p", "placed": [], "renames": []}
+    full = (n - len(json.dumps(result))) // 4100  # an entry costs 4,096, two quotes and ", "
+    while True:
+        result["placed"] = ["p" * 4096] * full + [""]
+        pad = n - len(json.dumps(result))
+        if 0 <= pad <= 4096:
+            break
+        full -= 1
+    result["placed"][-1] = "q" * pad
+    assert len(json.dumps(result)) == n and len(result["placed"][-1]) <= 4096
+    return result
+
+
+def test_the_stored_result_is_capped(mclient, dclient, machine):
+    from drop.server.routes_agent import MAX_RESULT_BYTES
+
+    assert MAX_RESULT_BYTES == 8 * 1024 * 1024
+    did, claim = _claimed(mclient, dclient, machine)
+    r = _complete_raw(mclient, did, claim, _result_of_size(MAX_RESULT_BYTES + 1))
+    assert (r.status_code, r.json()["error"]["code"]) == (422, "bad_result")
+    assert _status(dclient, did) == "claimed"
+    r = _complete_raw(mclient, did, claim, _result_of_size(MAX_RESULT_BYTES))
+    assert r.status_code == 200 and r.json()["status"] == "delivered"
+
+
+def test_the_cap_counts_escaped_characters(mclient, dclient, machine):
+    from drop.server.routes_agent import MAX_RESULT_BYTES
+
+    # Stored with JSON's \uXXXX escapes: 1,400 names of 1,000 "é" are 8.4 MB stored
+    did, claim = _claimed(mclient, dclient, machine)
+    result = {"path": "/p", "placed": ["\u00e9" * 1000] * 1400, "renames": []}
+    assert len(json.dumps(result, ensure_ascii=False)) < MAX_RESULT_BYTES < len(json.dumps(result))
+    r = _complete_raw(mclient, did, claim, result)
+    assert (r.status_code, r.json()["error"]["code"]) == (422, "bad_result")
+
+
 def test_the_result_is_checked_before_the_claim(mclient, dclient, machine):
     did, _ = _claimed(mclient, dclient, machine)
     r = mclient.post(f"/api/v1/deliveries/{did}/complete", json={"claim": "not-a-claim", "result": []})
