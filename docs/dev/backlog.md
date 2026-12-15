@@ -53,7 +53,15 @@ Windows desktop. Each milestone adds its own here as it lands.
       accept the queuing (the default), a `.wslconfig` idle setting, or a hidden long-running
       `wsl.exe` started at sign-in. Each costs memory on that PC.
 - [ ] Re-upload `skills/drop` to claude.ai, so Claude Code on every machine learns `--to`,
-      the `denied` refusal and the `--replace` rule (`docs/SETUP.md`, step G5).
+      the `denied` refusal and the `--replace` rule, and Claude on the web learns when to use
+      the connector's tools (`docs/SETUP.md`, steps G5 and I10).
+- [ ] Set up the Claude connector: `docs/SETUP.md`, Part I (a hostname on the tunnel, an Access
+      bypass for it, a cache rule, the `DROP_MCP_ORIGIN` repository variable, a token from
+      Settings, the connector in claude.ai, tool permissions, the checks with a hostile item).
+      M3 (0.4.0) was deployed on 2026-12-15 and all five machines were upgraded to the 0.4.0
+      client the same day; until Part I is done, listener M runs inside the container,
+      unreachable from outside, and each deploy shows a warning that its hostname is not
+      checked.
 
 ## Decisions made during M1 that the owner may want to revisit
 
