@@ -437,7 +437,18 @@ It follows `Connector.tsx`, including its asking, focus and in-flight rules. Thr
 - **A4. For M5.** A machine that runs an agent and whose browser has notifications on gets two
   notifications for one notify delivery (the agent's and the push). M5's item 5 turns browser
   push off by default there; M4 leaves it.
-- Decisions 1 to 10 below are accepted as written.
+- **A5. A share waits for the owner's tap (replaces Decision 8).** Found while building Task 3:
+  the worker cannot tell an Android share from a form another site submits to `/share-target`,
+  so nothing from the outbox is sent by itself. The feed shows a "Shared to Drop" card per
+  entry with "Add to feed" and "Discard". The worker also drops a share POST whose referrer is
+  set and from another origin.
+- **A6. A removed device loses its push subscriptions, and phones and browsers can be removed.**
+  Found while building Task 1: `devices.revoke` took machines only, so a lost phone could never
+  be removed and would keep receiving notices. Task 2: `revoke` also accepts `phone` and
+  `browser` rows (never the connector's or the Shortcut's); it deletes their subscriptions in
+  the same transaction. Task 4: each row under "Phones and tablets" gets the same Remove action,
+  with the same confirmation, that a machine has.
+- Decisions 1 to 7, 9 and 10 below are accepted as written; A5 replaces Decision 8.
 
 ---
 
