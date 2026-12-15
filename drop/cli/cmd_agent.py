@@ -105,15 +105,29 @@ def _place(ctx: Context, home: Path) -> dict[str, Any]:
     return {"home": home, "environ": ctx.environ, "platform": sys.platform}
 
 
-def _to_store(raw: str, place: dict[str, Any]) -> str:
-    """`raw` as written when it names an absolute path once `~` and variables are expanded;
-    a relative one is stored absolute, since the agent does not run in this folder."""
+def _expanded(raw: str, place: dict[str, Any]) -> str:
+    """`raw` with `~` and variables expanded; a variable that is not set is refused."""
     if not raw or has_unsafe_chars(raw):
         raise CliError("bad_path", "That path is empty or holds a control or bidi character.",
                        exit_code=EXIT_USAGE)
-    if Path(agent_policy.expand_text(raw, **place)).is_absolute():
-        return raw
-    return str(agent_policy.expand(raw, **place))
+    try:
+        return agent_policy.expand_text(raw, **place)
+    except agent_policy.UnusablePath as unusable:
+        raise CliError("variable_not_set", f"{raw} uses the variable {unusable.variable}, which "
+                       "is not set.", exit_code=EXIT_USAGE,
+                       hint="Set it, or give the path without it.") from None
+
+
+def _root_to_store(raw: str, place: dict[str, Any]) -> str:
+    """`raw` as written when it names an absolute path once expanded; a relative one is stored
+    absolute, since the agent does not run in this folder."""
+    text = _expanded(raw, place)
+    return raw if Path(text).is_absolute() else os.path.abspath(text)
+
+
+def _deny_to_store(raw: str, place: dict[str, Any]) -> str:
+    """A denied path is stored expanded and absolute: what it protects cannot change later."""
+    return os.path.abspath(_expanded(raw, place))
 
 
 # --- init ------------------------------------------------------------------------------------
@@ -149,8 +163,14 @@ def roots_list(args: argparse.Namespace, ctx: Context) -> Result:
     entries = []
     for alias, configured in cfg.roots.items():
         root = policy.roots.get(alias)
-        path = root.path if root is not None else agent_policy.locate(configured, **place)[1]
-        entries.append({"alias": alias, "configured": configured, "path": str(path),
+        if root is not None:
+            path = str(root.path)
+        else:
+            try:
+                path = str(agent_policy.locate(configured, **place)[1])
+            except agent_policy.UnusablePath:
+                path = configured  # `problems` says why
+        entries.append({"alias": alias, "configured": configured, "path": path,
                         "usable": root is not None})
     width = max((len(e["alias"]) for e in entries), default=0)
     lines = [f"{e['alias']:<{width}}  {e['path']}" + ("" if e["usable"] else "  (not usable)")
@@ -166,7 +186,7 @@ def roots_add(args: argparse.Namespace, ctx: Context) -> Result:
                        exit_code=EXIT_USAGE)
     cfg, policy = _load(ctx)
     place = _place(ctx, policy.home)
-    configured = _to_store(args.path, place)
+    configured = _root_to_store(args.path, place)
     lexical, real = agent_policy.locate(configured, **place)
     if not os.path.isdir(real):
         raise CliError("not_a_directory", f"{args.path} is not an existing folder.",
@@ -200,7 +220,7 @@ def roots_remove(args: argparse.Namespace, ctx: Context) -> Result:
 
 def deny_add(args: argparse.Namespace, ctx: Context) -> Result:
     cfg, policy = _load(ctx)
-    path = _to_store(args.path, _place(ctx, policy.home))
+    path = _deny_to_store(args.path, _place(ctx, policy.home))
     paths = cfg.deny if path in cfg.deny else [*cfg.deny, path]
     _save(ctx, agent_policy.AgentConfig(cfg.roots, paths, cfg.aliases))
     return Result({"deny": paths}, [f"Deliveries never go into {path}. {_RESTART}"])
@@ -208,11 +228,17 @@ def deny_add(args: argparse.Namespace, ctx: Context) -> Result:
 
 def deny_remove(args: argparse.Namespace, ctx: Context) -> Result:
     cfg, policy = _load(ctx)
-    path = _to_store(args.path, _place(ctx, policy.home))
-    if path not in cfg.deny:
+    place = _place(ctx, policy.home)
+    path = _deny_to_store(args.path, place)
+
+    def same(entry: str) -> bool:  # an entry written by hand may still read `~/x`
+        # `_load` has already refused the file if any entry cannot be expanded.
+        return entry == path or str(agent_policy.expand(entry, **place)) == path
+
+    paths = [p for p in cfg.deny if not same(p)]
+    if len(paths) == len(cfg.deny):
         raise CliError("not_found", f"{path} is not among the paths added with drop agent deny "
                        "add.", exit_code=EXIT_NOT_FOUND)
-    paths = [p for p in cfg.deny if p != path]
     _save(ctx, agent_policy.AgentConfig(cfg.roots, paths, cfg.aliases))
     return Result({"deny": paths}, [f"Removed {path} from the denied paths. {_RESTART}"])
 

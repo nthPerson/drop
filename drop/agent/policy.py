@@ -12,7 +12,7 @@ import tempfile
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path, PurePath, PurePosixPath
+from pathlib import Path, PurePath
 
 from drop.common import deny
 from drop.common.destinations import MACHINE_NAME, is_root_alias
@@ -40,7 +40,11 @@ CONNECTOR_BLOCKED_SUFFIXES = frozenset({
     ".lnk", ".url", ".desktop", ".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".psd1",
     ".ps1xml", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".msi", ".msp", ".scr",
     ".pif", ".cpl", ".reg", ".jar", ".sh", ".bash", ".zsh", ".fish", ".py", ".pyw", ".rb", ".pl",
-    ".appimage", ".run", ".command", ".scpt", ".dll", ".so"})
+    ".appimage", ".run", ".command", ".scpt", ".dll", ".so",
+    # Windows types that run code or point at something that does when opened.
+    ".msc", ".application", ".appref-ms", ".ws", ".wsc", ".sct", ".chm", ".settingcontent-ms",
+    ".library-ms", ".search-ms", ".searchconnector-ms", ".inf", ".xll", ".msix", ".appx",
+    ".appinstaller", ".jnlp", ".diagcab"})
 # Windows (MZ), ELF, a script's `#!`, Mach-O (both byte orders, 32 and 64 bit) and fat binaries.
 CONNECTOR_BLOCKED_HEADS = (b"MZ", b"\x7fELF", b"#!", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf",
                            b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
@@ -202,15 +206,33 @@ def _toml_array(values: list[str]) -> str:
 # --- the policy --------------------------------------------------------------------------------
 
 
+class UnusablePath(ValueError):
+    """`configured` names no absolute path: it uses the unset `variable`, or (None) it is
+    relative once expanded. A path is never taken from a variable's literal name or from the
+    current folder: a denied path must not quietly protect nothing."""
+
+    def __init__(self, configured: str, variable: str | None = None):
+        super().__init__(configured)
+        self.configured = configured
+        self.variable = variable
+
+    def why(self) -> str:
+        if self.variable is not None:
+            return f"the variable {self.variable} is not set"
+        return "it is not an absolute path"
+
+
 def expand(configured: str, *, home: Path, environ: Mapping[str, str], platform: str) -> Path:
-    """`expand_text`, made absolute against the current folder."""
-    return Path(os.path.abspath(expand_text(configured, home=home, environ=environ,
-                                            platform=platform)))
+    """`expand_text`, normalised; `UnusablePath` unless it is absolute."""
+    text = expand_text(configured, home=home, environ=environ, platform=platform)
+    if not Path(text).is_absolute():
+        raise UnusablePath(configured)
+    return Path(os.path.abspath(text))
 
 
 def expand_text(configured: str, *, home: Path, environ: Mapping[str, str], platform: str) -> str:
     """`configured` with a leading `~` and `$VAR`, `${VAR}` (and `%VAR%` on Windows) expanded
-    from `home` and `environ`; an unknown variable is left as written."""
+    from `home` and `environ`; `UnusablePath` names a variable that is not set."""
     text = configured
     if text == "~" or text.startswith(("~/", "~\\") if platform == "win32" else ("~/",)):
         text = str(home) + text[1:]
@@ -222,14 +244,17 @@ def expand_text(configured: str, *, home: Path, environ: Mapping[str, str], plat
             return m.group(0)
         name = next(g for g in m.groups() if g is not None)
         found = names.get(name.upper() if windows else name)
-        return m.group(0) if found is None else found
+        if not found:
+            raise UnusablePath(configured, name)
+        return found
 
     return _VARIABLE.sub(value, text)
 
 
 def locate(configured: str, *, home: Path, environ: Mapping[str, str],
            platform: str) -> tuple[Path, Path]:
-    """(`expand`'s absolute path, where it really is with links resolved)."""
+    """(`expand`'s absolute path, where it really is with links resolved); `UnusablePath` as
+    `expand`."""
     lexical = expand(configured, home=home, environ=environ, platform=platform)
     try:
         return lexical, lexical.resolve(strict=False)
@@ -266,21 +291,34 @@ def load_policy(config_dir: Path, *, environ: Mapping[str, str], platform: str =
                 home: Path | None = None) -> Policy:
     """The policy in `<config_dir>/agent.toml`; `PolicyError` when it is missing or damaged.
 
-    `home` defaults to `default_home(environ, platform)`. A root that is missing, not a folder,
-    or at or inside a denied path or a tool's folder is left out and named in `problems`.
+    `home` defaults to `default_home(environ, platform)`. A `[deny]` entry that names no
+    absolute path makes the whole file `bad_agent_config`. A root that names none, is missing,
+    is not a folder, or is at or inside a denied path or a tool's folder is left out and named in
+    `problems`.
     """
     home = Path(os.path.abspath(default_home(environ, platform) if home is None else home))
     config_dir = Path(os.path.abspath(config_dir))
     cfg = read_config(config_dir)
     place = {"home": home, "environ": environ, "platform": platform}
-    machine = [expand(p, **place) for p in cfg.deny]
+    machine = []
+    for entry in cfg.deny:
+        try:
+            machine.append(expand(entry, **place))
+        except UnusablePath as unusable:
+            raise PolicyError("bad_agent_config",
+                              f"the deny.paths entry {entry!r} cannot be used: {unusable.why()}") \
+                from None
     builtin = deny.builtin_paths(platform=platform, home=home, environ=environ,
                                  config_dir=config_dir)
     denied = tuple(with_real_paths([*builtin, *machine]))
     roots: dict[str, Root] = {}
     problems: list[str] = []
     for alias, configured in cfg.roots.items():
-        lexical, real = locate(configured, **place)
+        try:
+            lexical, real = locate(configured, **place)
+        except UnusablePath as unusable:
+            problems.append(f"Root {alias} ({configured}) is not used: {unusable.why()}.")
+            continue
         problem = root_problem(alias, configured, lexical, real, denied)
         if problem is None:
             roots[alias] = Root(alias, configured, real)
@@ -305,8 +343,16 @@ def connector_vet(target: Path, rels: list[str]) -> None:
         segments = rel.split("/")
         if any(_is_git(s) for s in segments):
             raise WriteRefused("denied", "tool_name")
-        if PurePosixPath(segments[-1]).suffix.casefold() in CONNECTOR_BLOCKED_SUFFIXES:
+        if windows_extension(segments[-1]) in CONNECTOR_BLOCKED_SUFFIXES:
             raise WriteRefused("blocked_type", rel)
+
+
+def windows_extension(name: str) -> str:
+    """The extension Windows opens `name` by, casefolded: from the last dot, even a leading one
+    (`.bat` is a batch file), after the trailing dots and spaces Windows drops (`x.exe.`)."""
+    name = name.rstrip(". ")
+    dot = name.rfind(".")
+    return name[dot:].casefold() if dot >= 0 else ""
 
 
 def _is_git(segment: str) -> bool:

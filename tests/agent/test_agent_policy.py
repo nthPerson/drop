@@ -7,6 +7,7 @@ from agent_policy_helpers import policy_with_root
 
 from drop.agent.policy import (
     AGENT_FILE,
+    CONNECTOR_BLOCKED_SUFFIXES,
     AgentConfig,
     PolicyError,
     check_target,
@@ -18,6 +19,7 @@ from drop.agent.policy import (
 )
 from drop.common import deny
 from drop.common.fsops import with_real_paths
+from drop.common.names import plan_paths
 from drop.common.safewrite import WriteRefused
 
 
@@ -105,6 +107,35 @@ def test_connector_vet(tmp_path, rel, code):
         connector_vet(tmp_path, [rel])
     # `denied` carries a fixed reason word, never a path (Task 4b); `blocked_type` the rel.
     assert (e.value.code, e.value.detail) == (code, "tool_name" if code == "denied" else rel)
+
+
+@pytest.mark.parametrize("suffix", sorted(CONNECTOR_BLOCKED_SUFFIXES))
+def test_every_blocked_suffix_is_refused(tmp_path, suffix):
+    for rel in (f"a{suffix}", f"dir/b{suffix.upper()}", suffix):  # `.bat` alone is a .bat too
+        with pytest.raises(WriteRefused) as e:
+            connector_vet(tmp_path, [rel])
+        assert (e.value.code, e.value.detail) == ("blocked_type", rel)
+
+
+@pytest.mark.parametrize("rel", [".bat", ".hta", ".url", "a.EXE", "x.exe.", "x.exe ",
+                                 "d/x.exe. . ", "x.msc", "x.appref-ms", "x.settingcontent-ms",
+                                 "x.jnlp", "x.diagcab"])
+def test_connector_takes_the_extension_as_windows_does(tmp_path, rel):
+    with pytest.raises(WriteRefused) as e:
+        connector_vet(tmp_path, [rel])
+    assert (e.value.code, e.value.detail) == ("blocked_type", rel)
+
+
+@pytest.mark.parametrize("rel", ["notes.txt", "archive.tar.gz", "README", "dir/no-dot",
+                                 "photo.jpeg", "x.exe.txt"])
+def test_connector_passes_inert_names(tmp_path, rel):
+    assert connector_vet(tmp_path, [rel]) is None
+
+
+def test_the_writer_plans_names_without_trailing_dots_or_spaces():
+    # `write_item` vets the planned names: `safe_segment` already drops what Windows drops.
+    planned, _ = plan_paths(["x.exe.", "y.exe ", "d/z.bat. "])
+    assert planned == ["x.exe", "y.exe", "d/z.bat"]
 
 
 @pytest.mark.parametrize("head,blocked", [(b"MZ\x90\x00", True), (b"\x7fELF\x02", True),
@@ -224,6 +255,27 @@ def test_variables_and_tilde_are_expanded_from_the_given_environ(tmp_path, agent
     assert policy.roots["home"].path == agent_home.resolve()
 
 
+@pytest.mark.parametrize("entry", ["$DROP_TEST_UNSET/secret", "${DROP_TEST_UNSET}",
+                                   "relative/secret", "~someone/secret"])
+def test_a_deny_entry_that_is_not_an_absolute_path_fails_closed(tmp_path, agent_home, entry):
+    save_config(tmp_path / "cfg", {"inbox": "~"}, ["~/fine", entry], [])
+    with pytest.raises(PolicyError) as e:
+        load_policy(tmp_path / "cfg", environ={}, home=agent_home)
+    assert e.value.code == "bad_agent_config" and entry in e.value.detail
+
+
+def test_a_root_that_is_not_an_absolute_path_is_a_problem(tmp_path, agent_home, monkeypatch):
+    (agent_home / "$DROP_TEST_UNSET").mkdir()  # a literal folder of that name exists
+    (agent_home / "rel").mkdir()
+    monkeypatch.chdir(agent_home)
+    save_config(tmp_path / "cfg", {"inbox": "~", "box": "~/$DROP_TEST_UNSET", "rel": "rel"},
+                [], [])
+    policy = load_policy(tmp_path / "cfg", environ={}, home=agent_home)
+    assert list(policy.roots) == ["inbox"]
+    assert "box" in policy.problems[0] and "DROP_TEST_UNSET" in policy.problems[0]
+    assert "rel" in policy.problems[1] and "absolute" in policy.problems[1]
+
+
 def test_missing_and_file_roots_are_problems(tmp_path, agent_home):
     (agent_home / "file").write_text("x", encoding="utf-8")
     save_config(tmp_path / "cfg", {"inbox": "~/gone", "downloads": "~/file"}, [], [])
@@ -325,11 +377,27 @@ def test_roots_add_refuses_a_path_inside_a_machine_denied_one(agent_cli, agent_h
     assert r.code == 5 and r.out["error"]["code"] == "denied"
 
 
-def test_deny_add_and_remove(agent_cli):
+def test_deny_add_stores_the_absolute_path_and_remove_matches_any_spelling(agent_cli,
+                                                                           agent_environ,
+                                                                           agent_home):
     agent_cli("agent", "init", "--json")
-    assert agent_cli("agent", "deny", "add", "~/LARK", "--json").out["deny"] == ["~/LARK"]
-    assert agent_cli("agent", "deny", "add", "~/LARK", "--json").out["deny"] == ["~/LARK"]
+    lark = str(agent_home / "LARK")
+    assert agent_cli("agent", "deny", "add", "~/LARK", "--json").out["deny"] == [lark]
+    assert agent_cli("agent", "deny", "add", lark, "--json").out["deny"] == [lark]
     assert agent_cli("agent", "deny", "remove", "~/LARK", "--json").out["deny"] == []
+    # An entry written by hand as `~/LARK` is removed by its absolute spelling too.
+    save_config(_config(agent_environ), {"inbox": "~/Drop"}, ["~/LARK", "~/keep"], [])
+    assert agent_cli("agent", "deny", "remove", lark, "--json").out["deny"] == ["~/keep"]
+
+
+@pytest.mark.parametrize("argv", [("deny", "add", "$DROP_TEST_UNSET/secret"),
+                                  ("roots", "add", "box", "~/$DROP_TEST_UNSET")])
+def test_an_unset_variable_is_refused_by_the_commands(agent_cli, agent_home, argv):
+    agent_cli("agent", "init", "--json")
+    (agent_home / "$DROP_TEST_UNSET").mkdir()  # the literal folder must not be taken instead
+    r = agent_cli("agent", *argv, "--json")
+    assert (r.code, r.out["error"]["code"]) == (1, "variable_not_set")
+    assert "DROP_TEST_UNSET" in r.out["error"]["message"] and "not set" in r.out["error"]["message"]
 
 
 def test_alias_add_and_remove(agent_cli, agent_environ):
