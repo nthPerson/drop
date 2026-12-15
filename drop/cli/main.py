@@ -17,13 +17,13 @@ from typing import Any, NoReturn, TextIO
 
 import httpx
 
-from drop.cli import cmd_basic, cmd_get, cmd_send
+from drop.cli import cmd_agent, cmd_basic, cmd_get, cmd_send
 from drop.cli.errors import EXIT_INTERRUPTED, EXIT_UNREACHABLE, EXIT_USAGE, CliError
 from drop.cli.output import Context, Result, terminal_safe
 from drop.common.paths import BIDI_CHARS
 from drop.common.version import VERSION
 
-COMMANDS = (cmd_basic, cmd_send, cmd_get)
+COMMANDS = (cmd_basic, cmd_send, cmd_get, cmd_agent)
 INTERNAL_HINT = "drop failed unexpectedly. Run drop doctor; if it passes, this is a bug in drop."
 # What json.dumps leaves raw but a terminal may act on: C1 controls (U+009B is an 8-bit CSI),
 # bidi overrides and the two Unicode line breaks. They occur only inside JSON strings.

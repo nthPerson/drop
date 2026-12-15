@@ -1,0 +1,320 @@
+"""The agent's policy (spec §6): the folders this machine accepts deliveries into, the paths it
+never writes into, and the stricter rules for deliveries the Claude connector asked for.
+
+The folders live in `<config_dir>/agent.toml`, which the owner edits with `drop agent
+roots|deny|alias` (or by hand). The deny list is `drop.common.deny`'s, shared with `drop get`;
+the file can add paths to it, never take one away.
+"""
+import os
+import re
+import sys
+import tempfile
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path, PurePath, PurePosixPath
+
+from drop.common import deny
+from drop.common.destinations import MACHINE_NAME, is_root_alias
+from drop.common.fsops import with_real_paths
+from drop.common.names import name_keys
+from drop.common.paths import has_unsafe_chars
+from drop.common.safewrite import Vet, WriteRefused
+
+AGENT_FILE = "agent.toml"
+INBOX = "inbox"
+_HEADER = ("# Drop agent: the folders this machine accepts. Drop can read this file, never change "
+           "it.\n"
+           "# Edit with `drop agent roots|deny|alias`, then restart the agent.\n")
+
+# Why a folder cannot be a root, in words, by `deny.check`'s reason.
+ROOT_REFUSALS = {
+    "protected": "is, or is inside, a folder Drop never writes into (such as ~/.ssh, start-up "
+                 "folders or Drop's own configuration)",
+    "tool_folder": "is inside a folder that tools load on their own (such as .claude, .git or "
+                   ".vscode)",
+}
+
+# Shortcuts, executables, scripts and libraries: a connector-requested delivery never brings one.
+CONNECTOR_BLOCKED_SUFFIXES = frozenset({
+    ".lnk", ".url", ".desktop", ".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".psd1",
+    ".ps1xml", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".msi", ".msp", ".scr",
+    ".pif", ".cpl", ".reg", ".jar", ".sh", ".bash", ".zsh", ".fish", ".py", ".pyw", ".rb", ".pl",
+    ".appimage", ".run", ".command", ".scpt", ".dll", ".so"})
+# Windows (MZ), ELF, a script's `#!`, Mach-O (both byte orders, 32 and 64 bit) and fat binaries.
+CONNECTOR_BLOCKED_HEADS = (b"MZ", b"\x7fELF", b"#!", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf",
+                           b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
+_GIT_KEYS = name_keys(".git")
+_VARIABLE = re.compile(r"\$\{(\w+)\}|\$(\w+)|%(\w+)%")
+
+
+class PolicyError(Exception):
+    """`agent_not_configured` (no `agent.toml`) or `bad_agent_config` (`detail` says why)."""
+
+    def __init__(self, code: str, detail: str = ""):
+        super().__init__(f"{code}: {detail}" if detail else code)
+        self.code = code
+        self.detail = detail
+
+
+@dataclass(frozen=True)
+class Root:
+    alias: str
+    configured: str  # as written in agent.toml
+    path: Path  # absolute and resolved
+
+
+@dataclass(frozen=True)
+class Policy:
+    roots: dict[str, Root]  # the usable roots, in the file's order
+    deny: tuple[PurePath, ...]  # the shared built-in list, then the file's, each also resolved
+    aliases: tuple[str, ...]
+    problems: tuple[str, ...]  # one sentence per root left out, and for a missing inbox
+    home: Path  # absolute: the home folder the deny list was built for
+
+
+@dataclass(frozen=True)
+class AgentConfig:
+    """`agent.toml` as written: `~` and variables not expanded."""
+
+    roots: dict[str, str]
+    deny: list[str]
+    aliases: list[str]
+
+
+def default_config(platform: str, environ: Mapping[str, str]) -> AgentConfig:
+    inbox = "~/Downloads/Drop" if platform == "win32" else "~/Drop"
+    return AgentConfig(roots={INBOX: inbox, "downloads": "~/Downloads"}, deny=[], aliases=[])
+
+
+def default_home(environ: Mapping[str, str], platform: str = sys.platform) -> Path:
+    """USERPROFILE on Windows, HOME elsewhere, else `Path.home()`; absolute."""
+    value = environ.get("USERPROFILE" if platform == "win32" else "HOME")
+    return Path(os.path.abspath(value if value else Path.home()))
+
+
+# --- reading and writing the file ------------------------------------------------------------
+
+
+def read_config(config_dir: Path) -> AgentConfig:
+    """The file's contents, checked for shape; `PolicyError` when it is missing or damaged."""
+    try:
+        raw = (config_dir / AGENT_FILE).read_bytes()
+    except FileNotFoundError:
+        raise PolicyError("agent_not_configured") from None
+    except OSError as error:
+        raise PolicyError("bad_agent_config", f"it cannot be read ({type(error).__name__})") \
+            from None
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        raise PolicyError("bad_agent_config", "it is not UTF-8") from None
+    except tomllib.TOMLDecodeError as error:
+        raise PolicyError("bad_agent_config", str(error)) from None
+    _only(data, {"roots", "deny", "machine"}, "")
+    roots = _table(data, "roots")
+    for alias, value in roots.items():
+        if not is_root_alias(alias):
+            raise PolicyError("bad_agent_config", f"{alias!r} is not a root alias")
+        _path_value(value, f"roots.{alias}")
+    deny_table, machine = _table(data, "deny"), _table(data, "machine")
+    _only(deny_table, {"paths"}, "deny.")
+    _only(machine, {"aliases"}, "machine.")
+    paths = _list(deny_table, "paths", "deny.paths")
+    for value in paths:
+        _path_value(value, "deny.paths")
+    aliases = _list(machine, "aliases", "machine.aliases")
+    if not all(isinstance(a, str) and MACHINE_NAME.fullmatch(a) for a in aliases):
+        raise PolicyError("bad_agent_config", "machine.aliases holds something not a machine name")
+    return AgentConfig(roots=dict(roots), deny=list(paths), aliases=list(aliases))
+
+
+def _only(table: dict, keys: set[str], prefix: str) -> None:
+    for key in table:
+        if key not in keys:
+            raise PolicyError("bad_agent_config", f"it has an unknown key {prefix}{key}")
+
+
+def _table(data: dict, key: str) -> dict:
+    value = data.get(key, {})
+    if not isinstance(value, dict):
+        raise PolicyError("bad_agent_config", f"{key} is not a table")
+    return value
+
+
+def _list(table: dict, key: str, name: str) -> list:
+    value = table.get(key, [])
+    if not isinstance(value, list):
+        raise PolicyError("bad_agent_config", f"{name} is not a list")
+    return value
+
+
+def _path_value(value: object, name: str) -> None:
+    if not isinstance(value, str) or not value or has_unsafe_chars(value):
+        raise PolicyError("bad_agent_config", f"{name} is not a usable path")
+
+
+def save_config(config_dir: Path, roots: dict[str, str], deny: list[str],
+                aliases: list[str]) -> None:
+    """Writes `agent.toml` in its one shape, atomically (mode 0600 on POSIX, from `mkstemp`)."""
+    for alias in roots:
+        if not is_root_alias(alias):
+            raise ValueError("not a root alias")
+    text = "\n".join([
+        _HEADER,
+        "[roots]",
+        *(f"{alias} = {_toml_string(path)}" for alias, path in roots.items()),
+        "",
+        "[deny]",
+        f"paths = {_toml_array(deny)}",
+        "",
+        "[machine]",
+        f"aliases = {_toml_array(aliases)}",
+    ]) + "\n"
+    config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = config_dir / AGENT_FILE
+    fd, tmp = tempfile.mkstemp(dir=config_dir, prefix=f".{AGENT_FILE}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _toml_string(value: str) -> str:
+    """A TOML basic string: `\\` and `"` escaped, and any control character as `\\uXXXX`."""
+    def char(c: str) -> str:
+        if c in '\\"':
+            return "\\" + c
+        return f"\\u{ord(c):04x}" if c < " " or c == "\x7f" else c
+
+    return '"' + "".join(char(c) for c in value) + '"'
+
+
+def _toml_array(values: list[str]) -> str:
+    return "[" + ", ".join(_toml_string(v) for v in values) + "]"
+
+
+# --- the policy --------------------------------------------------------------------------------
+
+
+def expand(configured: str, *, home: Path, environ: Mapping[str, str], platform: str) -> Path:
+    """`expand_text`, made absolute against the current folder."""
+    return Path(os.path.abspath(expand_text(configured, home=home, environ=environ,
+                                            platform=platform)))
+
+
+def expand_text(configured: str, *, home: Path, environ: Mapping[str, str], platform: str) -> str:
+    """`configured` with a leading `~` and `$VAR`, `${VAR}` (and `%VAR%` on Windows) expanded
+    from `home` and `environ`; an unknown variable is left as written."""
+    text = configured
+    if text == "~" or text.startswith(("~/", "~\\") if platform == "win32" else ("~/",)):
+        text = str(home) + text[1:]
+    windows = platform == "win32"
+    names = {k.upper(): v for k, v in environ.items()} if windows else environ
+
+    def value(m: re.Match[str]) -> str:
+        if m.group(3) is not None and not windows:
+            return m.group(0)
+        name = next(g for g in m.groups() if g is not None)
+        found = names.get(name.upper() if windows else name)
+        return m.group(0) if found is None else found
+
+    return _VARIABLE.sub(value, text)
+
+
+def locate(configured: str, *, home: Path, environ: Mapping[str, str],
+           platform: str) -> tuple[Path, Path]:
+    """(`expand`'s absolute path, where it really is with links resolved)."""
+    lexical = expand(configured, home=home, environ=environ, platform=platform)
+    try:
+        return lexical, lexical.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return lexical, lexical
+
+
+def root_refusal(lexical: Path, real: Path, denied: tuple[PurePath, ...]) -> str | None:
+    """`protected` or `tool_folder` when a root at `lexical` (really at `real`) could never take
+    a delivery, else None."""
+    try:
+        deny.check(lexical, [], denied, real_target=real)
+    except WriteRefused as refused:
+        return refused.detail
+    return None
+
+
+def root_problem(alias: str, configured: str, lexical: Path, real: Path,
+                 denied: tuple[PurePath, ...]) -> str | None:
+    """Why the root cannot be used, as a sentence; None when it can."""
+    if not os.path.exists(real):
+        why = f"{real} does not exist"
+    elif not os.path.isdir(real):
+        why = f"{real} is not a folder"
+    else:
+        reason = root_refusal(lexical, real, denied)
+        if reason is None:
+            return None
+        why = f"it {ROOT_REFUSALS[reason]}"
+    return f"Root {alias} ({configured}) is not used: {why}."
+
+
+def load_policy(config_dir: Path, *, environ: Mapping[str, str], platform: str = sys.platform,
+                home: Path | None = None) -> Policy:
+    """The policy in `<config_dir>/agent.toml`; `PolicyError` when it is missing or damaged.
+
+    `home` defaults to `default_home(environ, platform)`. A root that is missing, not a folder,
+    or at or inside a denied path or a tool's folder is left out and named in `problems`.
+    """
+    home = Path(os.path.abspath(default_home(environ, platform) if home is None else home))
+    config_dir = Path(os.path.abspath(config_dir))
+    cfg = read_config(config_dir)
+    place = {"home": home, "environ": environ, "platform": platform}
+    machine = [expand(p, **place) for p in cfg.deny]
+    builtin = deny.builtin_paths(platform=platform, home=home, environ=environ,
+                                 config_dir=config_dir)
+    denied = tuple(with_real_paths([*builtin, *machine]))
+    roots: dict[str, Root] = {}
+    problems: list[str] = []
+    for alias, configured in cfg.roots.items():
+        lexical, real = locate(configured, **place)
+        problem = root_problem(alias, configured, lexical, real, denied)
+        if problem is None:
+            roots[alias] = Root(alias, configured, real)
+        else:
+            problems.append(problem)
+    if INBOX not in cfg.roots:
+        problems.append("There is no inbox root: deliveries that name none have nowhere to go.")
+    return Policy(roots=roots, deny=denied, aliases=tuple(cfg.aliases),
+                  problems=tuple(problems), home=home)
+
+
+def check_target(policy: Policy) -> Vet:
+    return lambda target, rels: deny.check(target, rels, policy.deny, allow_tool_files=False)
+
+
+# --- deliveries the Claude connector asked for ---------------------------------------------------
+
+
+def connector_vet(target: Path, rels: list[str]) -> None:
+    """A `vet` for connector-requested deliveries: no `.git` anywhere, no shortcut or script."""
+    for rel in rels:
+        segments = rel.split("/")
+        if any(_is_git(s) for s in segments):
+            raise WriteRefused("denied", "tool_name")
+        if PurePosixPath(segments[-1]).suffix.casefold() in CONNECTOR_BLOCKED_SUFFIXES:
+            raise WriteRefused("blocked_type", rel)
+
+
+def _is_git(segment: str) -> bool:
+    keys = name_keys(segment)
+    return keys[0] == _GIT_KEYS[0] or keys[1] == _GIT_KEYS[1]
+
+
+def connector_vet_head(rel: str, head: bytes) -> None:
+    """A `vet_head` for connector-requested deliveries: no executable, whatever its name."""
+    if head.startswith(CONNECTOR_BLOCKED_HEADS):
+        raise WriteRefused("blocked_type", rel)
