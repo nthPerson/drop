@@ -1,21 +1,29 @@
-/* Drop — phone first, one column; a left rail from 900 px. Classes only: the CSP forbids inline styles. */
+/* Drop — the Harbor Blue theme (UI spec §5.1). Phone layout under 900 px, sidebar from 900 px.
+   Classes only: the CSP forbids inline styles. Colours come from the role properties below and
+   nowhere else. */
 
 :root {
   color-scheme: light dark;
-  --bg: #f4f5f7;
-  --surface: #ffffff;
-  --surface-2: #eef0f3;
-  --text: #16181d;
-  --muted: #5d6470;
-  --border: #dfe2e7;
-  --accent: #2563d9;
-  --accent-text: #ffffff;
-  --accent-soft: #e3ecfc;
-  --amber: #9a5200;
-  --amber-soft: #fff0d6;
-  --danger: #c0362c;
-  --pin: #c98a00;
+  --canvas: #F3F6FA;
+  --surface: #FFFFFF;
+  --primary: #426990;
+  --primary-hover: #345574;
+  --on-primary: #FFFFFF;
+  --sent: #DCEBFA;
+  --received: #FFFFFF;
+  --selected: #E5EFF9;
+  --border: #D6DFE9;
+  --text: #202B38;
+  --muted: #505968;
+  --online: #42865B;
+  --offline: #828A96;
+  --connecting: #A47A29;
+  --transferring: #4779AA;
+  --completed: #36805B;
+  --failed: #B45353;
   --radius: 14px;
+  --control-radius: 9px;
+  --control-height: 36px;
   --gap: 12px;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -23,19 +31,30 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #121418;
-    --surface: #1b1e24;
-    --surface-2: #252932;
-    --text: #e8eaee;
-    --muted: #9aa1ad;
-    --border: #2c3139;
-    --accent: #6c9eff;
-    --accent-text: #0d1526;
-    --accent-soft: #1e2b45;
-    --amber: #ffbf5e;
-    --amber-soft: #3a2b12;
-    --danger: #ff7b72;
-    --pin: #f2c14e;
+    --canvas: #18212B;
+    --surface: #202C38;
+    --primary: #B8D8F5;
+    --primary-hover: #D0E6FA;
+    --on-primary: #18212B;
+    --sent: #283F58;
+    --received: #303D4A;
+    --selected: #263B50;
+    --border: #394957;
+    --text: #EAF1F8;
+    --muted: #B3C2D1;
+    --online: #89C99C;
+    --offline: #929BA8;
+    --connecting: #E0BD77;
+    --transferring: #91BDE8;
+    --completed: #83CBA6;
+    --failed: #E99A9A;
+  }
+}
+
+/* The phone layout's controls are at least 44 px tall. */
+@media (max-width: 899.98px) {
+  :root {
+    --control-height: 44px;
   }
 }
 
@@ -53,24 +72,31 @@ body,
 }
 
 body {
-  background: var(--bg);
+  background: var(--canvas);
   color: var(--text);
   font: 16px/1.45 var(--font);
   -webkit-text-size-adjust: 100%;
 }
 
 button,
-input {
+input,
+textarea {
   font: inherit;
   color: inherit;
 }
 
 a {
-  color: var(--accent);
+  color: var(--primary);
 }
 
+h1,
+h2 {
+  margin: 0;
+}
+
+/* Focus: a 2 px primary outline with a 2 px gap. Scrolling containers keep room for it. */
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
 
@@ -78,32 +104,53 @@ a {
   color: var(--muted);
 }
 
-/* ---- Buttons ---- */
+.icon {
+  display: block;
+  flex: none;
+}
 
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---- Actions ---- */
+
+/* Main action: one per region (Send in the composer). */
 .primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--control-height);
+  padding: 0 18px;
   border: 0;
   border-radius: 10px;
-  padding: 10px 18px;
-  background: var(--accent);
-  color: var(--accent-text);
+  background: var(--primary);
+  color: var(--on-primary);
   font-weight: 600;
   cursor: pointer;
 }
 
-.primary-btn:disabled {
-  opacity: 0.5;
-  cursor: default;
+.primary-btn:hover:enabled {
+  background: var(--primary-hover);
 }
 
+/* Secondary action: no fill and no outline; the label and icon carry the primary colour. */
 .text-btn {
   display: inline-flex;
   align-items: center;
-  min-height: 32px;
-  padding: 4px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--accent);
+  gap: 6px;
+  min-height: var(--control-height);
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--primary);
   font-size: 14px;
   font-weight: 600;
   text-decoration: none;
@@ -111,38 +158,67 @@ a {
   cursor: pointer;
 }
 
-.text-btn:hover {
-  background: var(--accent-soft);
-}
-
+/* Delete: the words stay in the text colour (status colours never colour words). */
 .text-btn.danger {
-  color: var(--danger);
-}
-
-.text-btn:disabled,
-.icon-btn:disabled {
-  opacity: 0.5;
-  cursor: default;
+  color: var(--text);
 }
 
 .icon-btn {
-  min-width: 32px;
-  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--control-height);
+  min-height: var(--control-height);
+  padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--control-radius);
   background: transparent;
-  color: var(--muted);
+  color: var(--primary);
   font-size: 18px;
   line-height: 1;
   cursor: pointer;
 }
 
-.icon-btn:hover {
-  background: var(--surface-2);
+.text-btn:hover:enabled,
+a.text-btn:hover,
+.icon-btn:hover:enabled {
+  background: var(--selected);
 }
 
-.icon-btn.pinned {
-  color: var(--pin);
+/* Disabled: border-coloured fill, muted label, no response to the pointer. */
+.primary-btn:disabled,
+.text-btn:disabled,
+.icon-btn:disabled {
+  background: var(--border);
+  color: var(--muted);
+  cursor: default;
+}
+
+/* A text field or select is outlined in the muted colour, never the border colour. */
+.field {
+  min-width: 0;
+  min-height: var(--control-height);
+  padding: 6px 12px;
+  border: 1px solid var(--muted);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.field[aria-invalid="true"],
+.sheet input[aria-invalid="true"] {
+  border-color: var(--failed);
+}
+
+/* An error: words in the text colour, a failed-coloured marker beside them. */
+.field-error,
+.card-error,
+.composer-error {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 3px solid var(--failed);
+  color: var(--text);
+  font-size: 14px;
 }
 
 /* ---- App frame ---- */
@@ -162,8 +238,10 @@ a {
   gap: 8px 16px;
   padding: 10px 16px;
   padding-top: max(10px, env(safe-area-inset-top));
-  background: var(--amber-soft);
-  color: var(--amber);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: inset 4px 0 0 var(--connecting);
+  color: var(--text);
   font-weight: 600;
 }
 
@@ -175,26 +253,57 @@ a {
   grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-areas:
     "top"
-    "feed"
+    "main"
     "composer";
+}
+
+/* From 900 px: a fixed 264 px sidebar beside the main column. */
+.shell-wide {
+  grid-template-columns: 264px minmax(0, 1fr);
+  grid-template-areas:
+    "side top"
+    "side main"
+    "side composer";
 }
 
 .topbar {
   grid-area: top;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 16px;
-  padding-top: max(12px, env(safe-area-inset-top));
+  min-height: 56px;
+  padding: 8px 16px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
+}
+
+.phonebar {
+  padding: 6px 8px 6px 16px;
+  padding-top: max(6px, env(safe-area-inset-top));
+}
+
+.phonebar-title {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+.phonebar-title .icon-btn {
+  margin-left: -10px;
 }
 
 .brand {
   font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.01em;
+}
+
+.view-title {
+  font-size: 18px;
+  font-weight: 700;
 }
 
 .this-device {
@@ -211,10 +320,6 @@ a {
   font-weight: 600;
 }
 
-.rail {
-  display: none;
-}
-
 .composer-slot {
   grid-area: composer;
   padding-bottom: env(safe-area-inset-bottom);
@@ -222,10 +327,267 @@ a {
   background: var(--surface);
 }
 
+.view {
+  grid-area: main;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* ---- Sidebar ---- */
+
+.sidebar {
+  grid-area: side;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-height: 0;
+  padding: 16px 14px;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.sidebar-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 10px;
+}
+
+.sidebar-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: auto;
+}
+
+.sidebar-storage {
+  padding: 0 10px;
+}
+
+/* A row that opens a view; the current one has the selected fill and a primary marker. */
+.nav-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--control-height);
+  padding: 0 10px;
+  border-radius: var(--control-radius);
+  color: var(--text);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.nav-row .icon {
+  color: var(--primary);
+}
+
+.nav-row:hover {
+  background: var(--selected);
+}
+
+.nav-row[aria-current="page"] {
+  background: var(--selected);
+  box-shadow: inset 3px 0 0 var(--primary);
+  font-weight: 600;
+}
+
+.section-label {
+  margin: 0 0 6px;
+  padding: 0 10px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.sidebar-storage .section-label {
+  padding: 0;
+}
+
+.device-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.device-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--control-height);
+  padding: 0 10px;
+}
+
+.device-row .icon {
+  color: var(--primary);
+}
+
+.device-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.device-note {
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.devices-loading {
+  margin: 0;
+  padding: 0 10px;
+}
+
+/* The meter's track is the canvas colour, its fill the primary. */
+.storage-meter {
+  display: block;
+  width: 100%;
+  height: 8px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--canvas);
+}
+
+.storage-meter::-webkit-meter-bar {
+  border: 0;
+  border-radius: 4px;
+  background: var(--canvas);
+}
+
+.storage-meter::-webkit-meter-optimum-value {
+  border-radius: 4px;
+  background: var(--primary);
+}
+
+.storage-meter::-moz-meter-bar {
+  border-radius: 4px;
+  background: var(--primary);
+}
+
+.storage-text {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+/* ---- Sheets: a bottom sheet over a dimmed screen ---- */
+
+.sheet-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgb(0 0 0 / 0.45);
+}
+
+.bottom-sheet {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  max-height: 85dvh;
+  padding: 8px 16px max(20px, env(safe-area-inset-bottom));
+  overflow-y: auto;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: var(--surface);
+  animation: sheet-in 160ms ease-out;
+}
+
+.bottom-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-left: 10px;
+}
+
+.bottom-sheet-title {
+  font-size: 18px;
+}
+
+@keyframes sheet-in {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+}
+
+/* ---- Settings ---- */
+
+.settings-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 16px 12px 24px;
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.settings-heading {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-form label {
+  font-weight: 600;
+}
+
+.settings-note {
+  margin: 0;
+  font-size: 14px;
+}
+
+.settings-note:empty {
+  display: none;
+}
+
+.field-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.field-row .field {
+  flex: 1 1 220px;
+}
+
 /* ---- Feed ---- */
 
 .feed {
-  grid-area: feed;
+  grid-area: main;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -235,7 +597,7 @@ a {
   display: flex;
   flex-direction: column;
   gap: var(--gap);
-  max-width: 760px;
+  max-width: 780px;
   margin: 0 auto;
   padding: 12px 12px 16px;
 }
@@ -277,7 +639,7 @@ a {
   padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: var(--surface);
+  background: var(--received);
 }
 
 .card-body {
@@ -327,7 +689,7 @@ a {
   max-width: 100%;
   max-height: 320px;
   border-radius: 10px;
-  background: var(--surface-2);
+  background: var(--canvas);
   object-fit: contain;
 }
 
@@ -406,42 +768,24 @@ a {
 }
 
 .badge {
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--surface-2);
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
   white-space: nowrap;
 }
 
+/* The last three days: the words turn text-coloured and semibold. */
 .badge-urgent {
-  background: var(--amber-soft);
-  color: var(--amber);
+  color: var(--text);
   font-weight: 600;
 }
 
-.card-error {
-  margin: 0;
-  color: var(--danger);
-  font-size: 14px;
-}
-
 /* ---- Composer ---- */
-
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
 
 .composer {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-width: 760px;
+  max-width: 780px;
   margin: 0 auto;
   padding: 8px 12px 12px;
 }
@@ -457,19 +801,13 @@ a {
 .pending-card {
   gap: 8px;
   padding: 10px 12px;
-  background: var(--surface-2);
+  background: var(--sent);
 }
 
 .pending-progress {
   width: 100%;
   height: 6px;
-  accent-color: var(--accent);
-}
-
-.composer-error {
-  margin: 0;
-  color: var(--danger);
-  font-size: 14px;
+  accent-color: var(--transferring);
 }
 
 .composer-notice {
@@ -512,9 +850,6 @@ a {
 }
 
 .composer-plus {
-  min-width: 40px;
-  min-height: 40px;
-  border: 1px solid var(--border);
   font-size: 22px;
 }
 
@@ -534,34 +869,42 @@ a {
 }
 
 .menu button {
-  padding: 10px 12px;
+  min-height: var(--control-height);
+  padding: 0 12px;
   border: 0;
   border-radius: 8px;
   background: transparent;
+  color: var(--text);
   text-align: left;
   cursor: pointer;
 }
 
 .menu button:hover,
 .menu button:focus-visible {
-  background: var(--accent-soft);
+  background: var(--selected);
 }
 
 .composer-text {
   flex: 1;
   min-width: 0;
-  min-height: 40px;
+  min-height: var(--control-height);
   max-height: 30vh;
-  padding: 8px 12px;
-  border: 1px solid var(--border);
+  padding: 6px 12px;
+  border: 1px solid var(--muted);
   border-radius: 10px;
-  background: var(--bg);
+  background: var(--surface);
   color: var(--text);
   font: inherit;
   resize: none;
   field-sizing: content;
 }
 
+.composer-text::placeholder,
+.field::placeholder {
+  color: var(--muted);
+}
+
+/* Drop target: selected fill and a dashed primary outline. */
 .drop-overlay {
   position: fixed;
   inset: 0;
@@ -569,9 +912,9 @@ a {
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 3px dashed var(--accent);
-  background: rgb(37 99 217 / 0.12);
-  color: var(--accent);
+  border: 3px dashed var(--primary);
+  background: color-mix(in srgb, var(--selected) 85%, transparent);
+  color: var(--primary);
   font-size: 22px;
   font-weight: 700;
   pointer-events: none;
@@ -619,99 +962,79 @@ a {
 
 .sheet input {
   width: 100%;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
+  min-height: var(--control-height);
+  padding: 6px 12px;
+  border: 1px solid var(--muted);
   border-radius: 10px;
-  background: var(--bg);
+  background: var(--surface);
   font-size: 17px;
-}
-
-.sheet input[aria-invalid="true"] {
-  border-color: var(--danger);
-}
-
-.field-error {
-  margin: 0;
-  color: var(--danger);
-  font-size: 14px;
 }
 
 .sheet .primary-btn {
   margin-top: 6px;
 }
 
-/* ---- Wide screens: left rail with devices and storage ---- */
+/* ---- Wide screens ---- */
 
 @media (min-width: 900px) {
-  .shell {
-    grid-template-columns: 260px minmax(0, 1fr);
-    grid-template-areas:
-      "rail top"
-      "rail feed"
-      "rail composer";
-  }
-
-  .rail {
-    grid-area: rail;
-    display: flex;
-    flex-direction: column;
-    gap: 28px;
-    padding: 20px 16px;
-    overflow-y: auto;
-    border-right: 1px solid var(--border);
-    background: var(--surface);
-  }
-
-  .rail-title {
-    margin: 0 0 10px;
-    color: var(--muted);
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-  }
-
-  .device-list {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .device {
-    display: flex;
-    flex-direction: column;
-    padding: 6px 10px;
-    border-radius: 8px;
-  }
-
-  .device.current {
-    background: var(--accent-soft);
-  }
-
-  .device-name {
-    font-weight: 600;
-    overflow-wrap: anywhere;
-  }
-
-  .device-kind {
-    color: var(--muted);
-    font-size: 13px;
-  }
-
-  .storage-meter {
-    width: 100%;
-    height: 8px;
-  }
-
-  .storage-text {
-    margin: 6px 0 0;
-    font-size: 14px;
-  }
-
   .feed-inner {
     padding: 16px 24px 20px;
+  }
+
+  .settings-inner {
+    padding: 24px 24px 32px;
+  }
+}
+
+/* ---- Motion and contrast ---- */
+
+/* No animation for those who ask for none; indicators are static. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Forced colours: let the system colours through, and give controls back the edges their
+   fills drew. */
+@media (forced-colors: active) {
+  .primary-btn,
+  .text-btn,
+  .icon-btn,
+  .field,
+  .composer-text,
+  .sheet input {
+    border: 1px solid ButtonText;
+  }
+
+  .primary-btn:disabled,
+  .text-btn:disabled,
+  .icon-btn:disabled {
+    border-color: GrayText;
+    color: GrayText;
+  }
+
+  .nav-row[aria-current="page"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .bottom-sheet {
+    border: 1px solid CanvasText;
+  }
+
+  .field-error,
+  .card-error,
+  .composer-error,
+  .banner {
+    border-left: 3px solid CanvasText;
+  }
+
+  :focus-visible {
+    outline-color: Highlight;
   }
 }

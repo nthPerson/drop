@@ -1,0 +1,139 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import type { Device, Me } from "../api/types";
+import { App } from "../App";
+
+// The shell is under test, not the feed: no event stream, no item pages.
+vi.mock("../feed/Feed", () => ({ Feed: () => <main className="feed">feed</main> }));
+vi.mock("../feed/Composer", () => ({ Composer: () => <div>composer</div> }));
+
+const THIS: Device = { id: "01JF0000000000000000000ME0", name: "mf-pc", kind: "browser" };
+const OTHER: Device = { id: "01JF0000000000000000000OTH", name: "iPhone", kind: "phone" };
+const ME: Me = {
+  email: "owner@example.com",
+  device: THIS,
+  server: {
+    chunk_bytes: 8388608,
+    max_item_bytes: 104857600,
+    quota_bytes: 21_474_836_480,
+    used_bytes: 2_254_857_830,
+    expiry_days: 30,
+    max_manifest_entries: 10000,
+    max_path_depth: 32,
+    max_segment_bytes: 255,
+  },
+};
+
+const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+
+function serve() {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url === "/api/v1/me") return json(ME);
+      if (url === "/api/v1/devices") return json({ devices: [THIS, OTHER] });
+      return new Response(null, { status: 404 });
+    }),
+  );
+}
+
+function narrow() {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: false,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }));
+}
+
+beforeEach(() => {
+  history.replaceState(null, "", "/");
+  serve();
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe("wide", () => {
+  test("the sidebar links Feed and Settings and lists the devices and storage", async () => {
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    expect(within(sidebar).getByRole("link", { name: "Feed" })).toHaveAttribute("href", "#/");
+    expect(within(sidebar).getByRole("link", { name: "Settings" })).toHaveAttribute("href", "#/settings");
+    expect(within(sidebar).getByText(/this device:/)).toHaveTextContent("this device: mf-pc");
+
+    const devices = await within(sidebar).findByRole("list", { name: "Devices" });
+    const rows = within(devices).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual(["mf-pcthis device", "iPhone"]);
+
+    expect(within(sidebar).getByText("2.1 GB of 20 GB used")).toBeVisible();
+    expect(within(sidebar).getByRole("meter")).toHaveAttribute("value", "2254857830");
+  });
+
+  test("the feed row is marked current; nothing from later milestones shows", async () => {
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary");
+    expect(within(sidebar).getByRole("link", { name: "Feed" })).toHaveAttribute("aria-current", "page");
+    expect(screen.queryByText("Pinned")).toBeNull();
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.queryByText(/Machines/i)).toBeNull();
+    expect(screen.queryByText(/To:/)).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "Feed" })).toBeVisible();
+    expect(screen.getByText("composer")).toBeVisible();
+  });
+
+  test("#/settings shows Settings without the composer", async () => {
+    history.replaceState(null, "", "/#/settings");
+    render(<App />);
+    expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+    expect(screen.queryByText("composer")).toBeNull();
+  });
+});
+
+describe("narrow", () => {
+  beforeEach(narrow);
+
+  test("no sidebar; a top bar with the device name", async () => {
+    render(<App />);
+    expect(await screen.findByText(/this device:/)).toHaveTextContent("this device: mf-pc");
+    expect(screen.queryByRole("complementary")).toBeNull();
+    expect(screen.getByText("composer")).toBeVisible();
+  });
+
+  test("Menu opens a sheet with Settings, devices and storage; Escape and the backdrop close it", async () => {
+    render(<App />);
+    const menu = await screen.findByRole("button", { name: "Menu" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(menu);
+    const sheet = screen.getByRole("dialog", { name: "Menu" });
+    expect(within(sheet).getByRole("link", { name: "Settings" })).toHaveAttribute("href", "#/settings");
+    expect(await within(sheet).findByText("iPhone")).toBeVisible();
+    expect(within(sheet).getByText("this device")).toBeVisible();
+    expect(within(sheet).getByText("2.1 GB of 20 GB used")).toBeVisible();
+    expect(within(sheet).queryByText("Pinned")).toBeNull();
+    expect(location.hash).toBe("#/");
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(location.hash).toBe("#/");
+
+    fireEvent.click(menu);
+    expect(screen.getByRole("dialog")).toBeVisible();
+    fireEvent.click(screen.getByTestId("sheet-backdrop"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(menu);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(location.hash).toBe("#/");
+  });
+
+  test("Settings has a back arrow and the view's name instead of the device name", async () => {
+    history.replaceState(null, "", "/#/settings");
+    render(<App />);
+    expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+    expect(screen.queryByText(/this device:/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(location.hash).toBe("#/");
+    expect(await screen.findByText(/this device:/)).toBeVisible();
+  });
+});

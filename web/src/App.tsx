@@ -1,10 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, onSignedOut, waitForSignIn } from "./api/client";
 import type { Device, Item, Me } from "./api/types";
 import { DeviceGate, type RegisteredMe } from "./device/DeviceGate";
 import { Composer } from "./feed/Composer";
 import { Feed } from "./feed/Feed";
-import { formatBytes } from "./lib/format";
+import { useRoute } from "./lib/route";
+import { useWide } from "./lib/useWide";
+import { Settings } from "./settings/Settings";
+import { MenuSheet } from "./shell/MenuSheet";
+import { PhoneBar } from "./shell/PhoneBar";
+import { Sidebar, VIEW_TITLES, type ShellView } from "./shell/Sidebar";
 
 export function App() {
   const [signedOut, setSignedOut] = useState(false);
@@ -25,7 +30,7 @@ export function App() {
   return (
     <div className="app">
       {signedOut && <SignedOutBanner />}
-      <DeviceGate>{(me) => <Shell me={me} signedOut={signedOut} />}</DeviceGate>
+      <DeviceGate>{(me, setDevice) => <Shell me={me} signedOut={signedOut} setDevice={setDevice} />}</DeviceGate>
     </div>
   );
 }
@@ -42,9 +47,15 @@ function SignedOutBanner() {
   );
 }
 
-function Shell({ me, signedOut }: { me: RegisteredMe; signedOut: boolean }) {
+function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: boolean; setDevice: (d: Device) => void }) {
+  const wide = useWide();
+  const { route, base, back } = useRoute();
   const [activity, setActivity] = useState(0);
   const [sent, setSent] = useState<Item | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLButtonElement>(null);
+  const { devices, server } = useDevicesAndStorage(me, activity);
+
   const onActivity = useCallback(() => setActivity((n) => n + 1), []);
   const onSent = useCallback(
     (item: Item) => {
@@ -53,26 +64,61 @@ function Shell({ me, signedOut }: { me: RegisteredMe; signedOut: boolean }) {
     },
     [onActivity],
   );
+  const onRenamed = useCallback(
+    (device: Device) => {
+      setDevice(device);
+      onActivity(); // the device list shows the new name too
+    },
+    [setDevice, onActivity],
+  );
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
+
+  // An item address shows the list it was opened from (the preview over it comes with the item card).
+  const view: ShellView = route.view === "item" ? base.view : route.view;
+  const current = { ...me, server };
+  // The sheet belongs to the phone layout; widening the window takes it (and the inert shell) away.
+  const sheetOpen = menuOpen && !wide;
 
   return (
-    <div className="shell">
-      <header className="topbar">
-        <span className="brand">Drop</span>
-        <span className="this-device">
-          this device: <strong>{me.device.name}</strong>
-        </span>
-      </header>
-      <Rail me={me} refreshKey={activity} />
-      <Feed onActivity={onActivity} sent={sent} />
-      <footer className="composer-slot">
-        <Composer limits={me.server} signedOut={signedOut} onSent={onSent} />
-      </footer>
-    </div>
+    <>
+      <div className={wide ? "shell shell-wide" : "shell"} inert={sheetOpen || undefined}>
+        {wide ? (
+          <>
+            <Sidebar me={me} view={view} devices={devices} server={server} />
+            <header className="topbar titlebar">
+              <h1 className="view-title">{VIEW_TITLES[view]}</h1>
+            </header>
+          </>
+        ) : (
+          <PhoneBar me={me} view={view} onBack={back} onMenu={() => setMenuOpen(true)} menuRef={menuRef} />
+        )}
+        {view === "feed" ? (
+          <>
+            <Feed onActivity={onActivity} sent={sent} />
+            <footer className="composer-slot">
+              <Composer limits={me.server} signedOut={signedOut} onSent={onSent} />
+            </footer>
+          </>
+        ) : (
+          <Settings me={current} onRenamed={onRenamed} />
+        )}
+      </div>
+      {sheetOpen && (
+        <MenuSheet
+          me={me}
+          view={view}
+          devices={devices}
+          server={server}
+          onClose={closeMenu}
+          returnFocus={menuRef}
+        />
+      )}
+    </>
   );
 }
 
-/** Devices and storage; shown as a left rail on wide screens only. */
-function Rail({ me, refreshKey }: { me: RegisteredMe; refreshKey: number }) {
+/** The device list and the storage figures, fetched again after any activity in the feed. */
+function useDevicesAndStorage(me: RegisteredMe, refreshKey: number) {
   const [devices, setDevices] = useState<Device[] | null>(null);
   const [server, setServer] = useState(me.server);
 
@@ -92,30 +138,5 @@ function Rail({ me, refreshKey }: { me: RegisteredMe; refreshKey: number }) {
     };
   }, [refreshKey]);
 
-  return (
-    <aside className="rail" aria-label="Devices and storage">
-      <section>
-        <h2 className="rail-title">Devices</h2>
-        {devices === null ? (
-          <p className="muted">Loading…</p>
-        ) : (
-          <ul className="device-list">
-            {devices.map((d) => (
-              <li key={d.id} className={d.id === me.device.id ? "device current" : "device"}>
-                <span className="device-name">{d.name}</span>
-                <span className="device-kind">{d.id === me.device.id ? "this device" : d.kind}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-      <section>
-        <h2 className="rail-title">Storage</h2>
-        <meter className="storage-meter" min={0} max={server.quota_bytes} value={server.used_bytes} />
-        <p className="muted storage-text">
-          {formatBytes(server.used_bytes)} of {formatBytes(server.quota_bytes)} used
-        </p>
-      </section>
-    </aside>
-  );
+  return { devices, server };
 }
