@@ -148,7 +148,7 @@ Over Tailscale SSH, as the user that runs Docker. `sudo` is needed only in step 
    | `DROP_OWNER_EMAILS` | `you@example.com`, comma-separated if several; must match the Access policy |
    | `TUNNEL_TOKEN` | the token from B1 |
    | `DROP_TAILNET_USERS` | your Tailscale login, such as `owner@example.com` (step G1) |
-   | `DROP_TAILNET_URL` | listener T's tailnet address, such as `https://host.example.ts.net:8443` (step G1) |
+   | `DROP_TAILNET_URL` | listener T's tailnet address, such as `https://host.example.ts.net:8443` (step G1); commented out in the example, so remove the `#` |
 
    Do not set `DROP_ENV` or `DROP_AUTH_MODE` there. `compose.yml` fixes them to `prod` and
    `access` (`DROP_ENV` accepts only `dev`, `test` or `prod`). In that mode the server refuses to
@@ -407,11 +407,12 @@ without `DROP_TAILNET_USERS`, and the automatic deploy of a commit that changes 
 stops with exit 3, changing nothing, until the new `compose.yml` is on the host.
 
 1. Append the two lines to `.env` on the host. This adds to the file without opening or printing
-   what is already in it:
+   what is already in it (the leading `\n` keeps the first line off the end of a last line that
+   has no line break; an empty line in `.env` does no harm):
 
    ```bash
    cd /srv/drop-stack
-   printf 'DROP_TAILNET_USERS=%s\nDROP_TAILNET_URL=%s\n' 'owner@example.com' 'https://host.example.ts.net:8443' >> .env
+   printf '\nDROP_TAILNET_USERS=%s\nDROP_TAILNET_URL=%s\n' 'owner@example.com' 'https://host.example.ts.net:8443' >> .env
    ```
 
 2. Copy the new `compose.yml` from your development machine (step C3):
@@ -432,6 +433,10 @@ curl -s http://127.0.0.1:8761/client/
 
 The first shows `127.0.0.1:8761` and no other address; the second prints
 `{"version":"0.2.0","wheel":"nth_drop-0.2.0-py3-none-any.whl"}` (with the current version).
+
+A port published on `127.0.0.1` is reachable from the host alone only with Docker Engine 28.0
+or later; earlier versions let other machines on the same LAN reach it too. Check with
+`docker version --format '{{.Server.Version}}'`, and upgrade Docker first if it is older.
 
 ### G3. Publish T on the tailnet (once)
 
@@ -487,24 +492,35 @@ Expect the same `{"version":...,"wheel":...}` line as in G2, then `404`.
 
    ```bash
    command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh
+   export PATH="$HOME/.local/bin:$PATH"
    uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.2.0-py3-none-any.whl"
    drop enroll --server https://host.example.ts.net:8443 --name <name> <CODE>
    drop doctor
    ```
 
-   uv installs itself and `drop` into `~/.local/bin`, without `sudo`. A new terminal has it on
-   `PATH`; a command sent over SSH without a terminal (`ssh <machine> '...'`) does not, so call
-   both by their full paths there: `~/.local/bin/uv tool install ...`, then
-   `~/.local/bin/drop enroll ...` and `~/.local/bin/drop doctor`.
+   uv installs itself and `drop` into `~/.local/bin`, without `sudo`. Its installer adds that
+   folder to `PATH` for terminals opened later, but cannot change the one that ran it, and a
+   uv installed some other way may never have added it; the `export` line covers this terminal
+   either way. A command sent over SSH without a terminal (`ssh <machine> '...'`) does not read
+   your shell's start-up files either: start it with the same `export`, or call both by their
+   full paths, `~/.local/bin/uv tool install ...`, then `~/.local/bin/drop enroll ...` and
+   `~/.local/bin/drop doctor`.
 
    **Windows**, in PowerShell:
 
    ```powershell
    if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex" }
+   $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
    uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.2.0-py3-none-any.whl"
    drop enroll --server https://host.example.ts.net:8443 --name <name> <CODE>
    drop doctor
    ```
+
+   uv's installer adds `%USERPROFILE%\.local\bin` to your `PATH` for PowerShell windows opened
+   later, not for this one; the `$env:Path` line covers this window.
+
+   **If `drop` is not found** in a new terminal later (a uv installed some other way may not have
+   put its tool folder on `PATH`), run `uv tool update-shell` and open a new terminal.
 
    **Where the token goes.** On Linux, in `~/.config/drop/token` (or under
    `$XDG_CONFIG_HOME`), a file only your user can read, beside `config.json`. On Windows, in
@@ -529,11 +545,18 @@ name that `/client/` gives now:
 When the server needs a newer client than a machine has, its commands stop with
 `client_too_old` (exit 5) and say so.
 
-**A lost or retired machine.** Enrol a machine (the replacement, or any you have) under the same
-name with a new code:
-`drop enroll --server https://host.example.ts.net:8443 --name <lost name> <CODE>`. The server gives that name a new
-token and the old token stops working at once; the command says it replaced the earlier
-enrolment. Revoking a device in the web app comes with M2.
+**A lost or retired machine.** Enrol a machine (the replacement, or any you have) under the
+lost machine's name with a new code:
+
+```bash
+drop enroll --server https://host.example.ts.net:8443 --name <lost name> <CODE>
+```
+
+The server gives that name a new token and the old token stops working at once; the command
+says it replaced the earlier enrolment. If you used a machine that already had a name of its
+own, it is now enrolled as the lost one: make another code and enrol it again under its own
+name, `drop enroll --name <its own name> <CODE>`. The lost name then stays behind with a token
+nobody holds. Revoking a device in the web app comes with M2.
 
 ### G5. The Claude Code skill (once)
 
