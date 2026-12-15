@@ -26,7 +26,8 @@ export function adoptMachine(current: Device, machine: Device): Device {
  */
 export function leaveMachine(devices: readonly Device[]): Device | null {
   const own = localStorage.getItem(BROWSER_DEVICE_KEY);
-  const browser = devices.find((d) => d.id === own && d.kind !== "machine");
+  // Never a machine, and never the Claude connector: the server ignores a device header naming it.
+  const browser = devices.find((d) => d.id === own && d.kind !== "machine" && d.kind !== "connector");
   if (browser) localStorage.setItem(DEVICE_KEY, browser.id);
   else localStorage.removeItem(DEVICE_KEY);
   localStorage.removeItem(BROWSER_DEVICE_KEY);

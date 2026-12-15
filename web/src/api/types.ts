@@ -63,6 +63,19 @@ export interface EnrollCode {
   install: string | null;
 }
 
+/**
+ * The Claude connector as `GET /api/v1/connector` describes it (C3), never its token. `id` is
+ * `null` until the first token is made; `enabled` is false when it was never set up or was turned
+ * off. Replacing the token clears `last_used_at`.
+ */
+export interface ConnectorStatus {
+  id: string | null;
+  name: string;
+  enabled: boolean;
+  token_created_at: string | null;
+  last_used_at: string | null;
+}
+
 export type ItemKind = "text" | "link" | "file" | "files" | "dir";
 
 export interface Entry {

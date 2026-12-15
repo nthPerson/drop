@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { DEVICE_KEY } from "../api/client";
 import type { RegisteredMe } from "../device/DeviceGate";
 import { BROWSER_DEVICE_KEY } from "../machines/browserOn";
@@ -45,7 +45,9 @@ test("Save renames this device", async () => {
 
   rename("New name");
   await vi.waitFor(() => expect(onRenamed).toHaveBeenCalledWith(renamed));
-  const [url, init] = f.mock.calls[0];
+  const patch = f.mock.calls.find(([url]) => url === "/api/v1/devices/" + ME.device.id);
+  expect(patch).toBeDefined();
+  const [url, init] = patch ?? ["", {}];
   expect(url).toBe(`/api/v1/devices/${ME.device.id}`);
   expect(init.method).toBe("PATCH");
   expect(init.body).toBe('{"name":"New name"}');
@@ -80,10 +82,10 @@ test("Storage shows the meter, the figures and the expiry rule", () => {
   expect(screen.getByText("Items expire after 30 days unless pinned.")).toBeVisible();
 });
 
-test("Add a machine sits between This device and Storage", () => {
+test("Add a machine and the Claude connector sit between This device and Storage", () => {
   render(<Settings me={ME} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} devicesError={false} onRetryDevices={vi.fn()} />);
   const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
-  expect(headings).toEqual(["This device", "Add a machine", "Storage"]);
+  expect(headings).toEqual(["This device", "Add a machine", "Claude connector", "Storage"]);
   expect(screen.getByRole("button", { name: "Create a code" })).toBeVisible();
 });
 
@@ -182,4 +184,23 @@ test("This browser is on lists the machines by name ignoring case", () => {
   render(<Settings me={ME} devices={devices} devicesError={false} onRetryDevices={vi.fn()} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} />);
   const options = [...screen.getByRole("combobox", { name: "This browser is on" }).querySelectorAll("option")];
   expect(options.map((o) => o.textContent)).toEqual(["Not on a machine", "alpha", "Zeta"]);
+});
+
+test("Settings shows the Claude connector section and BrowserOn never lists the connector", async () => {
+  const connector = makeDevice({ id: "01JF0000000000000000CNNCTR", name: "Claude (claude.ai)", kind: "connector", online: null });
+  const f = serve(() =>
+    json(200, { connector: { id: connector.id, name: "Claude (claude.ai)", enabled: false, token_created_at: null, last_used_at: null } }),
+  );
+  render(
+    <Settings me={ME} devices={[...DEVICES, connector]} devicesError={false} onRetryDevices={vi.fn()} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} />,
+  );
+  const section = screen.getByRole("region", { name: "Claude connector" });
+  expect(
+    within(section).getByText("Claude can read the feed, post to it, and deliver to a machine's inbox folder. Nowhere else."),
+  ).toBeVisible();
+  expect(await within(section).findByRole("button", { name: "Create token" })).toBeVisible();
+  expect(f.mock.calls.map(([url]) => url)).toContain("/api/v1/connector");
+  const options = [...screen.getByRole("combobox", { name: "This browser is on" }).querySelectorAll("option")];
+  expect(options.map((o) => o.textContent)).toEqual(["Not on a machine", "lark-dev", "thinkpad"]);
+  expect(options.map((o) => o.value)).not.toContain(connector.id);
 });

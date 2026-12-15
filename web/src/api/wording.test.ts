@@ -35,6 +35,9 @@ const WORDING = [
   /Shows on that device/i, /"To: /, /`To: /, /no longer available/i, /Sent to/i,
   /for this device"/i, />for this device</i, /`for this device/i, /["'`>]Unread\b/, /unread for/i,
   /queued deliveries/i, /has been sent to/i, /Nothing has been sent/i, /may have been sent/i,
+  // Settings → Claude connector: why a request about its token failed, and its status not loading.
+  /Couldn't (create|replace|turn off)/i, /Couldn't load the Claude connector/i, /may have made/i,
+  /may have stopped/i, /may have turned/i, /answered without/i,
 ];
 
 /** The source without its comments: a comment may name a sentence it does not write. */
@@ -49,6 +52,7 @@ test("the scan covers the components the delivery views are made of", () => {
   for (const file of [
     "../feed/PendingCard.tsx", "../settings/Settings.tsx", "../settings/AddMachine.tsx", "../shell/RouteLink.tsx",
     "../feed/Composer.tsx", "../machines/MachinePage.tsx", "../picker/ToPicker.tsx", "../preview/Preview.tsx",
+    "../settings/Connector.tsx",
   ]) {
     expect(paths).toContain(file);
   }
