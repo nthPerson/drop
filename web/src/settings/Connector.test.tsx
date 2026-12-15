@@ -521,3 +521,67 @@ test("M9: a reload still on its way after an error cannot replace a token made s
   fireEvent.click(screen.getByRole("button", { name: "Done" }));
   expect(screen.getByText(`On since ${onSince(ON)}. Last used never.`)).toBeVisible();
 });
+
+// Fix round 2 (N1): a press that lands after a commit but before that commit's passive effects
+// have run. The load's answer commits outside any event, so React runs that commit's effects in a
+// later task; a MutationObserver callback runs in a microtask right after the commit's DOM
+// changes, which is always before that task. Pressing from there forces the order every time.
+test("N1: Replace token pressed before the load's commit has run its effects still focuses Cancel", async () => {
+  serve({ [GET]: () => json(200, { connector: ON }) });
+  let pressed = false;
+  const observer = new MutationObserver(() => {
+    const replace = screen.queryByRole("button", { name: "Replace token" });
+    if (pressed || replace === null) return;
+    pressed = true;
+    replace.focus();
+    fireEvent.click(replace);
+  });
+  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  try {
+    render(<Connector />);
+    await vi.waitFor(() => expect(pressed).toBe(true));
+  } finally {
+    observer.disconnect();
+  }
+  const confirm = await screen.findByRole("group", { name: CONNECTOR_REPLACE_TEXT });
+  expect(within(confirm).getByRole("button", { name: "Cancel" })).toHaveFocus();
+});
+
+test("N1: Try again pressed before the failed load's commit has run its effects still moves focus on", async () => {
+  let gets = 0;
+  serve({ [GET]: () => (gets++ === 0 ? json(500, {}) : json(200, { connector: OFF })) });
+  let pressed = false;
+  const observer = new MutationObserver(() => {
+    const retry = screen.queryByRole("button", { name: "Try again" });
+    if (pressed || retry === null) return;
+    pressed = true;
+    retry.focus();
+    fireEvent.click(retry);
+  });
+  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  try {
+    render(<Connector />);
+    await vi.waitFor(() => expect(pressed).toBe(true));
+  } finally {
+    observer.disconnect();
+  }
+  const create = await screen.findByRole("button", { name: "Create token" });
+  await vi.waitFor(() => expect(create).toHaveFocus());
+});
+
+test("N2: Done pressed while the status after a malformed one is still loading leaves focus on the section's button", async () => {
+  let gets = 0;
+  let answerReload: (r: Response) => void = () => {};
+  serve({
+    [GET]: () => (gets++ === 0 ? json(200, { connector: OFF }) : new Promise<Response>((done) => (answerReload = done))),
+    [MINT]: () => json(201, { token: TOKEN, connector: { enabled: "yes" } }),
+  });
+  render(<Connector />);
+  fireEvent.click(await screen.findByRole("button", { name: "Create token" }));
+  await screen.findByRole("textbox", { name: "Token" });
+  await vi.waitFor(() => expect(gets).toBe(2));
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  await act(async () => answerReload(json(200, { connector: ON })));
+  const replace = await screen.findByRole("button", { name: "Replace token" });
+  await vi.waitFor(() => expect(replace).toHaveFocus());
+});

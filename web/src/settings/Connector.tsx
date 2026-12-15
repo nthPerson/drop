@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { SignedOutError } from "../api/client";
 import { getConnector, mcpUrl, mintConnectorToken, turnOffConnector } from "../api/connector";
 import {
@@ -18,8 +18,9 @@ import { ignoreRepeatedPress } from "../picker/ToPicker";
 type Asking = "replace" | "off" | null;
 /**
  * Where focus goes after the next render, when the control it was on went away. `settled`: the
- * main control of whatever the section now shows, after a reload or Done, and only when focus is
- * still in the section (or was lost with the control that had it).
+ * main control of whatever the section now shows, after a reload or Done, and only when focus was
+ * lost with the control that had it (it is on the page's body): focus the owner put elsewhere,
+ * the token field included, stays where it is.
  */
 type Focus = "create" | "replace" | "off" | "cancel" | "copy" | "settled" | null;
 
@@ -57,7 +58,6 @@ export function Connector() {
   const [error, setError] = useState<string | null>(null);
   const questionId = useId();
 
-  const sectionRef = useRef<HTMLElement>(null);
   const createRef = useRef<HTMLButtonElement>(null);
   const replaceRef = useRef<HTMLButtonElement>(null);
   const offRef = useRef<HTMLButtonElement>(null);
@@ -100,14 +100,16 @@ export function Connector() {
 
   // The control that had focus went away: give it to the one that took its place. A new token
   // never takes focus itself (a screen reader would read it out unasked): Copy beside it does.
-  useEffect(() => {
+  // A layout effect, so it runs inside the commit that mounted the target: a passive one can be
+  // left pending until the next press, whose render then runs it with the target not yet mounted,
+  // and the press's own focus is lost.
+  useLayoutEffect(() => {
     const which = refocus.current;
     refocus.current = null;
     if (which === null) return;
     if (which === "settled") {
       const active = document.activeElement;
-      const here = active === null || active === document.body || sectionRef.current?.contains(active);
-      if (!here) return;
+      if (active !== null && active !== document.body) return;
     }
     const settled =
       token !== null
@@ -150,7 +152,8 @@ export function Connector() {
           setStatus(minted.connector);
           setLoadFailed(false);
         } else {
-          void load();
+          // Settled when it answers: Done pressed meanwhile has focused a control of the old status.
+          void load({ settle: true });
         }
         ask(null, "copy");
       }
@@ -177,7 +180,7 @@ export function Connector() {
   const on = status?.enabled === true;
 
   return (
-    <section className="settings-section" aria-labelledby="settings-connector" ref={sectionRef}>
+    <section className="settings-section" aria-labelledby="settings-connector">
       <h2 id="settings-connector" className="settings-heading">
         Claude connector
       </h2>
@@ -241,7 +244,7 @@ export function Connector() {
           <p className="muted settings-note">Loading…</p>
         )
       ) : on ? (
-        <>
+        <Fragment key="on">
           <p className="settings-note">{onText(status)}</p>
           {asking === null ? (
             <div className="field-row">
@@ -307,9 +310,9 @@ export function Connector() {
               </span>
             </div>
           )}
-        </>
+        </Fragment>
       ) : (
-        <>
+        <Fragment key="off">
           <p className="settings-note">Not set up.</p>
           <div>
             <button
@@ -323,7 +326,7 @@ export function Connector() {
               {busy === "create" ? BUSY_WORDS.create : "Create token"}
             </button>
           </div>
-        </>
+        </Fragment>
       )}
       {error && (
         <p className="field-error" role="alert">
