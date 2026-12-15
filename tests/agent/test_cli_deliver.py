@@ -198,17 +198,18 @@ def test_receipt_text_is_c9(delivery, online, text):
 
 @pytest.mark.parametrize("status,online,word", [
     ("pending", True, "pending"), ("pending", None, "pending"), ("pending", False, "queued"),
-    ("claimed", True, "claimed"), ("claimed", None, "claimed"), ("claimed", False, "queued"),
+    ("claimed", True, "claimed"), ("claimed", None, "claimed"), ("claimed", False, "claimed"),
     ("delivered", False, "delivered"), ("failed", False, "failed"),
     ("cancelled", False, "cancelled"), ("expired", False, "expired"),
 ])
-def test_the_json_word_is_queued_only_while_open_and_offline(status, online, word):
+def test_the_json_word_is_queued_only_while_pending_and_offline(status, online, word):
     d = _d(status=status, result=_res(["a"]) if status == "delivered" else None)
     assert summary(d, online)["status"] == word
-    # The human sentence says "Queued" exactly when the word does, except for a claimed
-    # delivery, which C9 (and the web app) word as in progress whatever the presence.
-    queued_line = receipt_text(d, online).startswith("Queued for ")
-    assert queued_line == (word == "queued" and status == "pending")
+    # One decision for both: the human sentence says "Queued" exactly when the word does, and a
+    # claimed delivery reads "Sending to …" whatever the presence (C9, as the web app).
+    assert receipt_text(d, online).startswith("Queued for ") == (word == "queued")
+    if status == "claimed":
+        assert receipt_text(d, online) == "Sending to thinkpad:inbox…"
 
 
 # --- waiting -------------------------------------------------------------------------------------
@@ -467,12 +468,16 @@ def _claim_on_first_sleep(fake_wait, mclient):
     fake_wait.on_sleep = claim
 
 
-def test_claimed_while_offline_is_queued_and_exit_0(enrolled_cli, mclient, fake_wait, tmp_path):
+def test_claimed_while_offline_is_claimed_and_exit_0(enrolled_cli, mclient, fake_wait, tmp_path):
     _claim_on_first_sleep(fake_wait, mclient)
     (tmp_path / "a.txt").write_text("a")
     r = enrolled_cli("send", str(tmp_path / "a.txt"), "--to", "lark-dev", "--timeout", "2", "--json")
-    assert r.code == 0 and r.out["ok"] is True
-    assert r.out["deliveries"][0]["status"] == "queued"
+    assert r.code == 0 and r.out["ok"] is True  # open, the machine offline: not a time-out
+    assert r.out["deliveries"][0]["status"] == "claimed"
+    fake_wait.sleeps.clear()
+    (tmp_path / "b.txt").write_text("b")
+    human = enrolled_cli("send", str(tmp_path / "b.txt"), "--to", "lark-dev", "--timeout", "2")
+    assert human.code == 0 and human.out.splitlines()[-1] == "Sending to lark-dev:inbox…"
 
 
 def test_claimed_while_online_times_out_as_claimed(enrolled_cli, mclient, hold_presence,
@@ -485,7 +490,7 @@ def test_claimed_while_online_times_out_as_claimed(enrolled_cli, mclient, hold_p
 
 
 @pytest.mark.parametrize("claimed,online,word", [
-    (False, False, "queued"), (False, True, "pending"), (True, False, "queued"),
+    (False, False, "queued"), (False, True, "pending"), (True, False, "claimed"),
     (True, True, "claimed")])
 def test_status_reports_the_word_by_presence(enrolled_cli, mclient, app, lark_dev_id, claimed,
                                              online, word):
@@ -497,10 +502,13 @@ def test_status_reports_the_word_by_presence(enrolled_cli, mclient, app, lark_de
     ticket = app.state.presence.join(lark_dev_id) if online else None
     try:
         r = enrolled_cli("status", "latest", "--json")
+        human = enrolled_cli("status", "latest").out
     finally:
         if ticket is not None:
             app.state.presence.leave(ticket)
     assert r.code == 0 and r.out["deliveries"][0]["status"] == word
+    assert human == ("Queued for lark-dev:inbox — lark-dev is offline\n" if word == "queued"
+                     else "Sending to lark-dev:inbox…\n")
 
 
 @pytest.mark.parametrize("argv", [

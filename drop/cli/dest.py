@@ -298,8 +298,8 @@ def wait_for(api: ApiClient, delivery_ids: list[str], *, timeout_s: float,
 
 
 def outcome(deliveries: list[dict], online: dict[str, bool | None]) -> CliError | None:
-    """After waiting: None when every delivery arrived, or when those still open wait for a
-    machine that is offline (queued); `delivery_failed` (exit 5) when one failed, was cancelled
+    """After waiting: None when every delivery arrived, or when those still open (pending or
+    claimed) wait for a machine that is offline; `delivery_failed` (exit 5) when one failed, was cancelled
     or expired; `timed_out` (exit 6) when one is open while its machine is online."""
     for d in deliveries:
         if d["status"] in FAILED:
@@ -309,7 +309,7 @@ def outcome(deliveries: list[dict], online: dict[str, bool | None]) -> CliError 
                             hint=f"The reason's code is {code}; drop status {d['id']} --json "
                                  "shows the receipt.")
     for d in deliveries:
-        if d["status"] not in FINAL and not is_queued(d, _online(d, online)):
+        if d["status"] not in FINAL and _online(d, online) is not False:
             return CliError("timed_out",
                             f"{destination_text(d)} has not confirmed the delivery yet.",
                             exit_code=EXIT_TIMEOUT, hint=status_hint([d["id"]]))
@@ -317,9 +317,11 @@ def outcome(deliveries: list[dict], online: dict[str, bool | None]) -> CliError 
 
 
 def is_queued(d: dict, target_online: bool | None) -> bool:
-    """The outcome rule's "queued": still open (`pending` or `claimed`) while its machine is
-    offline. It decides both the `--json` word and exit 0 after a wait."""
-    return d["status"] in ("pending", "claimed") and target_online is False
+    """C9's queued state: `pending` while its machine is offline. It decides both the `--json`
+    word and the "Queued for …" sentence, so the two never disagree. (A claimed delivery is in
+    progress whatever the presence; after a wait, any open delivery to an offline machine is
+    still exit 0.)"""
+    return d["status"] == "pending" and target_online is False
 
 
 def _online(d: dict, online: dict[str, bool | None]) -> bool | None:
@@ -382,9 +384,7 @@ def receipt_text(d: dict, target_online: bool | None) -> str:
     """C9's sentence for the delivery; `target_online` None (unknown) counts as online."""
     where, machine = destination_text(d), d["target"]["name"]
     status = d["status"]
-    # C9 words a claimed delivery as in progress whatever the presence; only a pending one reads
-    # "Queued" (as `is_queued`, which also counts a claimed one for the JSON word and exit code).
-    if status == "pending" and is_queued(d, target_online):
+    if is_queued(d, target_online):
         return f"Queued for {where} — {machine} is offline"
     if status in ("pending", "claimed"):
         return f"Sending to {where}…"
@@ -408,8 +408,8 @@ def receipt_text(d: dict, target_online: bool | None) -> str:
 
 
 def summary(d: dict, target_online: bool | None) -> dict[str, Any]:
-    """The delivery as the CLI prints it: the server's status, except `queued` while it is open
-    and its machine offline (`is_queued`); no item text."""
+    """The delivery as the CLI prints it: the server's status, except `queued` for C9's queued
+    state (`is_queued`); no item text."""
     result = d.get("result") or {}
     return {"id": d["id"], "target": d["target"], "destination": destination_text(d),
             "status": "queued" if is_queued(d, target_online) else d["status"],
