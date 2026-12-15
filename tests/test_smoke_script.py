@@ -26,7 +26,7 @@ def _stub(behaviour, location="https://team.cloudflareaccess.com/cdn-cgi/access/
                 self.end_headers()
                 return
             body = b"{}"
-            self.send_response(200)
+            self.send_response(401 if behaviour == "origin-refuses" else 200)
             self.send_header("Content-Type", "application/json")
             if behaviour == "origin-cacheable":
                 self.send_header("Cache-Control", "public, max-age=60")
@@ -146,3 +146,99 @@ def test_port_and_case_variants_of_the_right_team_pass(location, team):
     r = _run("access", location=location, team=team)
     assert r.returncode == 0, r.stdout
     assert r.stdout.count("PASS") == 4
+
+
+# --- Why Access turned the cookie away -------------------------------------------------------
+
+AUD = "ab" * 32
+LOGIN = f"https://team.cloudflareaccess.com/cdn-cgi/access/login/drop.example?kid={AUD}&meta=x"
+
+
+def _token(**claims):
+    """An unsigned token in the Access shape: the script reads claims, it does not verify."""
+    import base64
+    import json
+    import time
+
+    payload = {"aud": [AUD], "exp": int(time.time()) + 3600, "type": "app",
+               "email": "Owner@Example.com", "iss": "https://team.cloudflareaccess.com"}
+    payload.update(claims)
+
+    def part(obj):
+        raw = json.dumps(obj, separators=(",", ":")).encode()
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+    return f"{part({'alg': 'RS256', 'kid': 'k1'})}.{part(payload)}.c2lnbmF0dXJl"
+
+
+def _refused(cookie):
+    r = _run("access", cookie, location=LOGIN)
+    assert r.returncode != 0
+    assert "FAIL GET /api/v1/me (authenticated): expected 200, got 302" in r.stdout
+    hints = [line for line in r.stdout.splitlines() if line.startswith("HINT ")]
+    assert len(hints) == 1, r.stdout
+    value = cookie.partition("=")[2]
+    if value:
+        assert value not in r.stdout + r.stderr
+    assert "Owner@Example.com" not in r.stdout + r.stderr
+    return hints[0]
+
+
+def test_refused_cookie_with_an_empty_value_says_so():
+    assert "empty" in _refused("CF_Authorization=")
+
+
+def test_refused_cookie_with_another_name_says_so():
+    assert "must be named CF_Authorization" in _refused(f"CF_AppSession={_token()}")
+
+
+@pytest.mark.parametrize("value", ["abc", "a.b", "a.b.c.d", "eyJhbGciOi…", "a b.c.d"])
+def test_refused_cookie_that_is_not_a_whole_token_says_so(value):
+    assert "not a whole token" in _refused(f"CF_Authorization={value}")
+
+
+def test_refused_cookie_that_does_not_decode_says_so():
+    assert "could not be read" in _refused("CF_Authorization=aaaa.bbbb.cccc")
+
+
+def test_refused_cookie_from_the_team_site_says_which_cookie_to_copy():
+    hint = _refused(f"CF_Authorization={_token(type='org', aud=['cd' * 32])}")
+    assert "cloudflareaccess.com" in hint and "the site of the app itself" in hint
+
+
+def test_refused_cookie_that_expired_says_so():
+    import time
+
+    hint = _refused(f"CF_Authorization={_token(exp=int(time.time()) - 7200)}")
+    assert "expired 2 hours ago" in hint
+
+
+def test_refused_cookie_of_another_application_says_so():
+    assert "another Access application" in _refused(f"CF_Authorization={_token(aud=['cd' * 32])}")
+
+
+def test_refused_cookie_that_looks_right_says_what_is_left():
+    hint = _refused(f"CF_Authorization={_token()}")
+    assert "looks right" in hint and "sign in again" in hint
+
+
+@pytest.mark.parametrize("length", range(4))
+def test_refused_cookie_decodes_whatever_the_padding(length):
+    # The payload's base64 length depends on the claims: every remainder must still decode.
+    hint = _refused(f"CF_Authorization={_token(type='org', pad='x' * length)}")
+    assert "the site of the app itself" in hint
+
+
+def test_no_hint_when_the_cookie_check_passes():
+    r = _run("origin-open", f"CF_Authorization={_token()}")
+    assert "PASS GET /api/v1/me" in r.stdout
+    assert "HINT" not in r.stdout
+
+
+def test_token_refused_by_the_app_points_at_its_log():
+    token = _token()
+    r = _run("origin-refuses", f"CF_Authorization={token}")
+    assert "FAIL GET /api/v1/me (authenticated): expected 200, got 401" in r.stdout
+    hints = [line for line in r.stdout.splitlines() if line.startswith("HINT ")]
+    assert len(hints) == 1 and "access denied" in hints[0]
+    assert token not in r.stdout + r.stderr
