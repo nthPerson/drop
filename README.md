@@ -16,8 +16,8 @@ lets Claude on the web, desktop and phone use the feed too.
 
 | | |
 | --- | --- |
-| **Works today (M0, M1, M2, M3)** | the server; the web app, in any desktop or phone browser; the `drop` command line on Linux and Windows; a Claude Code skill; an agent on each Linux and Windows machine that writes what you send to it into its folders, with a receipt; a Claude connector for claude.ai, desktop and phone |
-| **Not built yet** | phone share sheet and notifications, Windows tray and pop-up notifications, search |
+| **Works today (M0, M1, M2, M3, M4)** | the server; the web app, in any desktop or phone browser; the `drop` command line on Linux and Windows; a Claude Code skill; an agent on each Linux and Windows machine that writes what you send to it into its folders, with a receipt; a Claude connector for claude.ai, desktop and phone; Drop installed as an app on Android and iPhone, with notifications, sharing from other Android apps, and an iPhone Shortcut |
+| **Not built yet** | Windows tray and pop-up notifications, search |
 
 ## Contents
 
@@ -97,13 +97,39 @@ Everything expires **30 days** after it was sent, and each card says when. **Pin
 keep it until you unpin it; the **Pinned** view lists everything pinned. Expired and deleted
 items are removed from the server, not just hidden.
 
+### On a phone or tablet
+
+Set-up is in [`docs/SETUP.md`](docs/SETUP.md), Part J.
+
+- **Install it.** On Android, Chrome's menu, **Install app**. On an iPhone, Safari's **Share**,
+  **Add to Home Screen**, then open Drop from the Home Screen and sign in there. It then opens in
+  a window of its own.
+- **Notifications.** **Settings**, **This device**, **Notifications** turns them on for that
+  phone (on an iPhone, only from the Home Screen app). **Send a test notification** checks it. A
+  phone shows in the **To:** picker under **Phones and tablets**; choosing it sends a
+  notification, and the item stays in the feed. The receipt reads "Sent to <name> as a
+  notification." A phone with notifications off says "Notifications are off on this device" in the
+  picker. **Settings**, **Phones, tablets and browsers** removes a lost or replaced phone, and its
+  notifications with it.
+- **Share from other Android apps.** Choose **Drop** in the share sheet. Drop opens with a card,
+  **Shared to Drop**; **Add to feed** puts it in the feed, **Discard** throws it away. Nothing is
+  sent before you tap.
+- **Share from the iPhone.** A Shortcut, **Send to Drop**, adds what you share to the feed (a
+  photo or file, a web page as a link, text), up to 99 MB each. It needs a Cloudflare service
+  token and a Drop token, both from **Settings**, **Share from other apps**; the steps are in
+  SETUP J4 and J5. It only adds to the feed.
+- **Save to Photos.** On a phone, **Save** on a card hands the file to the share sheet, where an
+  iPhone offers **Save Image**.
+
 ### Settings
 
 | Section | What it does |
 | --- | --- |
-| **This device** | renames this browser; other devices show the name next to what you send. A machine keeps the name it was enrolled with. Its field **This browser is on** names the machine this browser runs on, if any: items sent to that machine are then marked "for this device" here ([In the web app](#in-the-web-app)) |
+| **This device** | renames this browser, and turns on its notifications and offers to install Drop as an app; other devices show the name next to what you send. A machine keeps the name it was enrolled with. Its field **This browser is on** names the machine this browser runs on, if any: items sent to that machine are then marked "for this device" here ([In the web app](#in-the-web-app)) |
 | **Add a machine** | makes a one-time code for enrolling the command line on a computer (see [Command line](#command-line)) |
+| **Phones, tablets and browsers** | lists them, each with **Remove** (a lost or replaced phone stops being notified) |
 | **Claude connector** | creates the token for Claude's connector, replaces it, or turns the connector off (see [Claude on the web and phone](#claude-on-the-web-and-phone-the-connector)) |
+| **Share from other apps** | the iPhone Shortcut's Cloudflare values and Drop token (see [On a phone or tablet](#on-a-phone-or-tablet)); on Android it says none is needed |
 | **Storage** | how much of the storage quota is in use |
 
 Names are unique without regard to case, across browsers, phones and machines.
@@ -131,7 +157,7 @@ of its own.
    (`~/.local/bin`) on `PATH`:
 
    ```bash
-   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.4.0-py3-none-any.whl"
+   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.5.0-py3-none-any.whl"
    ```
 
    ```bash
@@ -618,7 +644,7 @@ checks, then builds the image and deploys.
 | **M1** (done) | a command line tool and a Claude Code skill: "send this to the feed" from a terminal |
 | **M2** (done) | agents on each machine: push straight into a folder on a named computer |
 | **M3** (done) | a Claude connector, so claude.ai, desktop and mobile can use the feed |
-| M4 | phone app: the share sheet and notifications |
+| **M4** (done) | phone app: install, notifications, sharing from other apps |
 | M5 | Windows desktop: tray icon, toasts, "Send to", a paste hotkey |
 | M6 | search and filters |
 

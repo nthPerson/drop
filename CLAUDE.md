@@ -6,10 +6,11 @@ folders between the owner's own devices. Single user. `README.md` explains use a
 
 ## Where things stand
 
-- **Built (M0 to M3):** the server and the web app; listener T, enrolment, the `drop` CLI
+- **Built (M0 to M4):** the server and the web app; listener T, enrolment, the `drop` CLI
   and the Claude Code skill; per-machine agents and deliveries into their folders; the Claude
-  connector (listener M). All four are deployed and live.
-- **Not built:** phone app (M4), Windows desktop (M5), search (M6).
+  connector (listener M); the phone app (installable, Web Push, Android share target, iPhone
+  Shortcut). M0 to M3 are deployed and live; M4 is built.
+- **Not built:** Windows desktop (M5), search (M6).
 - The spec is the authority: `docs/superpowers/specs/2026-12-14-drop-design.md`. The milestone
   plan is `docs/superpowers/plans/2026-12-14-drop-development-plan.md`. The interface is
   decided in `docs/superpowers/specs/2026-12-14-drop-ui-design.md` (layout, cards, the "To:"
@@ -75,12 +76,13 @@ drop/server/     app_web.py (routes, router), app_tailnet.py (listener T), acces
                  enrollment.py, admin.py, client_dist.py, uploads.py, blobs.py, items.py,
                  routes_items.py, downloads.py, events.py, sweeper.py, db.py, guards.py,
                  config.py, main.py, migrations/, app_mcp.py, mcp_protocol.py, mcp_tools.py,
-                 mcp_registry.py, mcp_read.py, mcp_write.py, connector.py
+                 mcp_registry.py, mcp_read.py, mcp_write.py, connector.py, push.py, webpush.py,
+                 shortcut.py
 drop/cli/        the drop command line (main.py, cmd_*.py, api.py, config.py, errors.py)
 drop/agent/      the per-machine agent (policy.py, runner.py, deliver.py, journal.py, service.py)
 skills/drop/     the Claude Code skill (SKILL.md)
 web/src/         api/ (client, uploader, events), shell/, feed/, preview/, settings/, device/,
-                 ui/, lib/
+                 ui/, lib/, sw/ (service worker), share/, push/
 web/e2e/         Playwright tests against a real server
 deploy/          Dockerfile, compose.yml, deploy.sh, ci-deploy.sh, restore.sh, smoke.sh
 tests/           server tests; tests of the deploy scripts with stubbed docker and curl
