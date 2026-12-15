@@ -224,6 +224,8 @@ def test_deliver_refuses_text_and_links(mcp, dclient, machine, conn):
     ({"proj/src/.claude/settings.json": b"{}"}, "refused"),
     ({"CLAUDE.md": b"# notes"}, "refused"),
     ({"p/x/HEAD": b"ref", "p/x/objects/pack-0001": b"o", "p/x/refs/main": b"r"}, "refused"),
+    ({"HEAD": b"ref", "commondir": b"o"}, "refused"),
+    ({"HEAD": b"ref", "objects": b"o", "refs": b"r", "a.txt": b"a"}, "refused"),
     ({"report.pdf": b"MZ\x90\x00not a pdf"}, "blocked_type"),
     ({"doc/notes.txt": b"#!/bin/sh\nrm -rf ~"}, "blocked_type"),
     ({"doc/fine.txt": b"fine", "doc/app.bin": b"\x7fELF\x02\x01"}, "blocked_type"),
@@ -319,16 +321,24 @@ HOSTILE_SHAPES = [
     ({"p/a.txt": b"\x7fELF\x02", "p/b.txt": b"b"}, []),
     ({"p/a.txt": b"a", "p/b.txt": b"b"}, ["p/empty"]),
     ({"notes.txt": b"hello"}, []),
+    # Loose names that lay out the inbox itself as a git repository (`deny.check`'s top level).
+    ({"HEAD": b"r", "commondir": b"o"}, []),
+    ({"HEAD": b"r", "objects": b"o", "refs": b"r"}, []),
+    ({"HEAD.": b"r", "commondir ": b"o"}, []),
+    ({"HEAD": b"r", "commondir": b"o", "run.sh": b"echo"}, []),
+    ({"HEAD": b"r", "objects": b"o", "notes.txt": b"n"}, []),
 ]
 
 
 @pytest.mark.parametrize(("files", "empty_dirs"), HOSTILE_SHAPES)
 def test_precheck_agrees_with_the_agent_on_hostile_shapes(tmp_path, blobs, files, empty_dirs):
-    """The precheck's answer is the one the agent's connector vets give on the names it plans,
-    so the two cannot drift apart silently."""
+    """The precheck's answer is the one the agent gives on the names it plans, so the two cannot
+    drift apart silently: the deny list's check into an empty inbox (which `write_item` runs
+    first: the top level's git layout), then the connector vets."""
     from types import SimpleNamespace
 
     from drop.agent.policy import connector_vet, connector_vet_head
+    from drop.common import deny
     from drop.common.names import plan_paths
     from drop.common.paths import validate_manifest
     from drop.common.safewrite import HEAD_BYTES, WriteRefused
@@ -348,6 +358,7 @@ def test_precheck_agrees_with_the_agent_on_hostile_shapes(tmp_path, blobs, files
 
     planned, _ = plan_paths(paths, dir_count=len(empty_dirs))
     try:
+        deny.check(tmp_path, planned, [], root=tmp_path)
         connector_vet(tmp_path, planned)
         for rel, data in zip(planned, files.values(), strict=False):
             connector_vet_head(rel, data[:HEAD_BYTES])
@@ -384,6 +395,25 @@ def test_an_owners_open_delivery_is_not_the_connectors(mcp, client, dclient, mac
     assert r.status_code == 201, r.text
     meta = mcp.tool_meta("drop_deliver", id=item["id"], machine="lark-dev")
     assert meta["already"] is False and meta["delivery"]["id"] != r.json()["delivery"]["id"]
+
+
+def test_deliver_to_a_machine_without_an_inbox_says_so(mcp, dclient, machine, upload_bytes,
+                                                       conn):
+    """An agent leaves out a root whose folder is unusable: with no inbox among the roots it
+    reported, Claude is told the machine has no inbox, not that it named an unknown folder."""
+    state = {"version": "0.4.0", "platform": "linux", "runs_as": "systemd", "home": "/home/o",
+             "roots": [{"alias": "music", "path": "/home/o/Music", "configured": "~/Music"}],
+             "aliases": []}
+    conn.execute("UPDATE devices SET agent_state = ? WHERE id = ?",
+                 (json.dumps(state), machine.device["id"]))
+    item = post_files(dclient, upload_bytes, {"notes.txt": b"hello"})
+    error = mcp.tool_error("drop_deliver", id=item["id"], machine="lark-dev")
+    assert set(error) == {"code", "message"}
+    assert error["code"] == "no_inbox"
+    assert "no inbox" in error["message"]
+    assert "drop agent roots add inbox" in error["message"]
+    assert "music" not in error["message"]
+    assert count(conn, "deliveries") == 0
 
 
 def test_deliver_to_unknown_or_revoked_machine(mcp, client, dclient, machine, upload_bytes,

@@ -23,7 +23,7 @@ import sqlite3
 from collections.abc import Callable
 from typing import Any
 
-from drop.common import connector_rules
+from drop.common import connector_rules, deny
 from drop.common.destinations import MACHINE_NAME, is_queued
 from drop.common.entries import BadEntries, item_entries
 from drop.common.names import plan_paths
@@ -31,6 +31,7 @@ from drop.common.paths import MAX_MANIFEST_ENTRIES, PathError
 from drop.common.safewrite import HEAD_BYTES, ManifestFile
 from drop.server import connector, deliveries, device_names, devices, items
 from drop.server.access import Identity
+from drop.server.errors import ApiError
 from drop.server.mcp_tools import (
     ID_PATTERN,
     POST_MAX_CHARS,
@@ -137,15 +138,20 @@ def precheck(ctx: ToolContext, item: dict[str, Any]) -> ToolError | None:
     refusal Claude would otherwise learn of only when the machine refuses it. The agent vets the
     names it will write, so this does too: the item's files and empty folders as the agent reads
     them (`entries.item_entries`), named as it plans them (`names.plan_paths`: trailing dots and
-    spaces dropped, reserved characters replaced, clashes numbered). `refusal` over all of them,
-    then the first bytes of each file. Messages hold counts, never a name. What only the machine
-    can judge (its inbox, the names there, `deny.check`'s rules) stays the agent's: this is a
-    courtesy, not the enforcement."""
+    spaces dropped, reserved characters replaced, clashes numbered). First the git layout that
+    `deny.check` refuses at the item's top level before any vet (`deny.completes_git_layout`,
+    with nothing yet in the inbox), then `refusal` over all of them, then the first bytes of each
+    file. Messages hold counts, never a name. What only the machine can judge (its inbox, the
+    names there, `deny.check`'s other rules) stays the agent's: this is a courtesy, not the
+    enforcement."""
     try:
         files, dirs = item_entries(item)
         rels, _ = plan_paths([f.path for f in files] + dirs, dir_count=len(dirs))
     except (BadEntries, PathError):  # the server stored it, so this cannot happen; the agent
         return None                  # refuses such an item itself (`bad_item`, `bad_path`)
+    if deny.completes_git_layout(list(dict.fromkeys(rel.split("/")[0] for rel in rels))):
+        return ToolError("refused", "The names at this item's top level would make the inbox"
+                         " folder a git repository." + _OWNER_CAN)
     refused = connector_rules.refusal(rels)
     if refused == ("denied", "git_layout"):
         return ToolError("refused", "A folder inside this item is laid out as a git repository."
@@ -178,11 +184,20 @@ def _deliver(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     refused = precheck(ctx, item)
     if refused is not None:
         raise refused
-    d, created = deliveries.create_delivery_once(
-        ctx.conn, ctx.events, item_id=item["id"],
-        dest=deliveries.Destination(target_id, "folder", INBOX, ""),
-        requested_by=ctx.connector_id, requested_via="connector", now=ctx.now,
-        guard=_guard(ctx))
+    try:
+        d, created = deliveries.create_delivery_once(
+            ctx.conn, ctx.events, item_id=item["id"],
+            dest=deliveries.Destination(target_id, "folder", INBOX, ""),
+            requested_by=ctx.connector_id, requested_via="connector", now=ctx.now,
+            guard=_guard(ctx))
+    except ApiError as e:
+        if e.code != "unknown_root":
+            raise
+        # The only root named is the inbox: its agent reported none it can use.
+        raise ToolError("no_inbox",
+                        "That machine has no inbox folder to deliver to (its agent reports none"
+                        " it can use). The owner can set one on that machine with drop agent"
+                        " roots add inbox PATH.") from None
     online = ctx.presence.online(d["target"]["id"])
     return ToolResult({
         "delivery": {"id": d["id"],

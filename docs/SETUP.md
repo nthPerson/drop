@@ -1011,8 +1011,8 @@ deploy then shows its warning), and check the connector through Claude instead (
 ### I6. The smoke test variable (once, unless I5 is on)
 
 GitHub, **Settings**, **Secrets and variables**, **Actions**, **Variables**: add the repository
-variable `DROP_MCP_ORIGIN` with the value `https://drop-mcp.example.com` (no path, no final
-`/`).
+variable `DROP_MCP_ORIGIN` with the value `https://drop-mcp.example.com`: the origin alone,
+without `/mcp` or any other path (a final `/` is ignored).
 
 The next deploy's smoke test then prints four more `PASS` lines, `mcp-anonymous`,
 `mcp-bad-token`, `mcp-unrouted` and `mcp-healthz` (D2), and no longer the warning. To run it by

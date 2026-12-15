@@ -18,8 +18,10 @@ cookie="${2:-}"
 # shellcheck disable=SC2018,SC2019
 team="$(printf '%s' "${DROP_ACCESS_TEAM_DOMAIN:-}" | tr 'A-Z' 'a-z')"
 mcp_origin="${DROP_MCP_ORIGIN:-}"
+mcp_origin="${mcp_origin%/}"
 if [ -n "$mcp_origin" ] && [[ ! "$mcp_origin" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
-  echo "usage: DROP_MCP_ORIGIN must be https://<host>[:<port>], with no path" >&2
+  echo "usage: DROP_MCP_ORIGIN must be the MCP hostname's origin alone, https://<host>[:<port>]" \
+    "(for example https://drop-mcp.example.com), without /mcp or any other path" >&2
   exit 2
 fi
 failed=0

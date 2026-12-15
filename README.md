@@ -470,8 +470,8 @@ DROP_ACCESS_TEAM_DOMAIN=<team>.cloudflareaccess.com ./deploy/smoke.sh https://dr
 It confirms that every path, the health endpoints included, sits behind the login. With a
 signed-in token as a second argument it also checks that responses are private and never cached;
 `docs/SETUP.md` section D2 shows how to get one with `cloudflared`. With `DROP_MCP_ORIGIN` set
-to the connector's address (`https://drop-mcp.example.com`), it checks the connector's hostname
-as well.
+to the connector's hostname as an origin, `https://drop-mcp.example.com` (without `/mcp`), it
+checks that hostname as well.
 
 ### Snapshots and restore
 

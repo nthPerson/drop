@@ -364,11 +364,12 @@ def test_the_test_certificate_survives_the_clock_stepping_back(tls):
     assert cert.not_valid_after_utc >= now + datetime.timedelta(hours=12)
 
 
-def _run_mcp(tls, answers):
-    """W answers like Access does; M is a TLS stub with `answers`. Returns (result, seen)."""
+def _run_mcp(tls, answers, suffix=""):
+    """W answers like Access does; M is a TLS stub with `answers`. Returns (result, seen).
+    `suffix` is appended to the origin given in DROP_MCP_ORIGIN."""
     m = _stub("none", answers=answers, tls=tls)
     try:
-        r = _run("access", mcp=f"https://127.0.0.1:{m.server_address[1]}", ca=tls[0])
+        r = _run("access", mcp=f"https://127.0.0.1:{m.server_address[1]}{suffix}", ca=tls[0])
         return r, m.seen
     finally:
         m.shutdown()
@@ -457,12 +458,24 @@ def test_mcp_origin_that_does_not_answer_fails(tls):
     assert "no answer (curl exit 7)" in r.stdout
 
 
+def test_mcp_origin_with_a_final_slash_is_used_without_it(tls):
+    """As for the public origin, a final `/` is forgiven: the checks run against the origin."""
+    r, seen = _run_mcp(tls, RIGHT, suffix="/")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _names(r, "PASS") == [
+        "mcp-anonymous", "mcp-bad-token", "mcp-unrouted", "mcp-healthz"], r.stdout
+    assert {(m, p) for m, p, _ in seen} == set(RIGHT)
+
+
 @pytest.mark.parametrize("value", [
-    "http://x", "https://x/path", "https://x y", "https://x/", "https://", "x",
-    "https://user@x", "https://x:port", " https://x",
+    "http://x", "https://x/path", "https://x y", "https://x//", "https://", "x",
+    "https://user@x", "https://x:port", " https://x", "https://x/mcp", "https://x/mcp/",
 ])
 def test_mcp_origin_is_validated(value):
     r = _run("access", mcp=value)
     assert r.returncode == 2, r.stdout
-    assert "DROP_MCP_ORIGIN" in r.stderr
     assert "PASS" not in r.stdout
+    # The message names the variable and what it must be: the origin alone, without /mcp.
+    assert "DROP_MCP_ORIGIN" in r.stderr
+    assert "https://drop-mcp.example.com" in r.stderr
+    assert "without /mcp" in r.stderr
