@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import type { Device, Me } from "../api/types";
+import type { Device } from "../api/types";
 import { App } from "../App";
+import { LIMITS, makeMe } from "../test/factories";
 
 // The shell is under test, not the feed: no event stream, no item pages.
 const feedActivity = vi.hoisted(() => ({ current: null as (() => void) | null }));
@@ -14,21 +15,7 @@ vi.mock("../feed/Composer", () => ({ Composer: () => <div>composer</div> }));
 
 const THIS: Device = { id: "01JF0000000000000000000ME0", name: "mf-pc", kind: "browser" };
 const OTHER: Device = { id: "01JF0000000000000000000OTH", name: "iPhone", kind: "phone" };
-const ME: Me = {
-  email: "owner@example.com",
-  device: THIS,
-  server: {
-    chunk_bytes: 8388608,
-    max_item_bytes: 104857600,
-    quota_bytes: 21_474_836_480,
-    used_bytes: 2_254_857_830,
-    expiry_days: 30,
-    max_manifest_entries: 10000,
-    max_path_depth: 32,
-    max_segment_bytes: 255,
-  },
-  counts: { pinned: 2 },
-};
+const ME = makeMe({ device: THIS, server: { ...LIMITS, used_bytes: 2_254_857_830 }, counts: { pinned: 2, unread: 0 } });
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
 
@@ -115,7 +102,7 @@ describe("wide", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
-        if (url === "/api/v1/me") return json({ ...ME, counts: { pinned } });
+        if (url === "/api/v1/me") return json({ ...ME, counts: { ...ME.counts, pinned } });
         if (url === "/api/v1/devices") return json({ devices: [THIS, OTHER] });
         return new Response(null, { status: 404 });
       }),

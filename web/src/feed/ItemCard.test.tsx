@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { controls } from "../test/controls";
 import type { Device, Item, ItemKind } from "../api/types";
+import { makeItem } from "../test/factories";
 import { Toast } from "../ui/Toast";
 import { ItemCard } from "./ItemCard";
 
@@ -8,25 +9,7 @@ const DAY_MS = 86_400_000;
 const me = "01JF0000000000000000000ME0";
 const dev = (id: string): Device => ({ id, name: id === me ? "mf-pc" : "iPhone – Safari", kind: "phone" });
 
-function baseItem(over: Partial<Item>): Item {
-  return {
-    id: "01JFAKEITEM0000000000000000",
-    kind: "text",
-    title: "",
-    text: null,
-    sender: dev("01JFAKEDEVICE00000000000000"),
-    target_device: null,
-    origin: "web",
-    total_bytes: 0,
-    file_count: 0,
-    created_at: "2026-12-14T10:42:00Z",
-    expires_at: "2027-01-13T10:42:00Z",
-    pinned: false,
-    entries: [],
-    deliveries: [],
-    ...over,
-  };
-}
+const baseItem = (over: Partial<Item>): Item => makeItem({ sender: dev("01JFAKEDEVICE00000000000000"), ...over });
 const textItem = (text: string): Item => baseItem({ kind: "text", text });
 const linkItem = (url: string): Item => baseItem({ kind: "link", text: url });
 const text = (over: Partial<Item> = {}): Item => baseItem({ kind: "text", text: "hello", ...over });

@@ -1,21 +1,11 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { RegisteredMe } from "../device/DeviceGate";
+import { LIMITS, makeMe } from "../test/factories";
 import { Settings } from "./Settings";
 
 const ME: RegisteredMe = {
-  email: "owner@example.com",
+  ...makeMe({ server: { ...LIMITS, used_bytes: 2_254_857_830 }, counts: { pinned: 2, unread: 0 } }),
   device: { id: "01JF0000000000000000000ME0", name: "mf-pc", kind: "browser" },
-  server: {
-    chunk_bytes: 8388608,
-    max_item_bytes: 104857600,
-    quota_bytes: 21_474_836_480,
-    used_bytes: 2_254_857_830,
-    expiry_days: 30,
-    max_manifest_entries: 10000,
-    max_path_depth: 32,
-    max_segment_bytes: 255,
-  },
-  counts: { pinned: 2 },
 };
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });

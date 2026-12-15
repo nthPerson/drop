@@ -1,29 +1,20 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { controls } from "../test/controls";
 import type { Entry, Item } from "../api/types";
+import { makeItem } from "../test/factories";
 import { Preview } from "./Preview";
 
 const ID = "01JFAKEITEM0000000000000000";
 const me = "01JF0000000000000000000ME0";
 
 function item(over: Partial<Item>): Item {
-  return {
+  return makeItem({
     id: ID,
     kind: "file",
-    title: "",
-    text: null,
     sender: { id: me, name: "mf-pc", kind: "browser" },
-    target_device: null,
-    origin: "web",
-    total_bytes: 0,
-    file_count: 0,
-    created_at: "2026-12-14T10:42:00Z",
     expires_at: new Date(Date.now() + 30 * 86_400_000 + 3_600_000).toISOString(),
-    pinned: false,
-    entries: [],
-    deliveries: [],
     ...over,
-  };
+  });
 }
 const file = (name: string, mime: string, size = 2048): Item =>
   item({ kind: "file", total_bytes: size, file_count: 1, entries: [{ idx: 0, path: name, type: "file", size, mime, has_thumb: false }] });

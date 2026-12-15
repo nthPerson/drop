@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, onSignedOut, waitForSignIn } from "./api/client";
-import type { Device, Item, Me } from "./api/types";
+import { onSignedOut, waitForSignIn } from "./api/client";
+import type { Device, Item } from "./api/types";
 import { DeviceGate, type RegisteredMe } from "./device/DeviceGate";
 import { Composer } from "./feed/Composer";
 import { Feed } from "./feed/Feed";
 import { useRoute } from "./lib/route";
 import { useWide } from "./lib/useWide";
+import { useDevices, useFigures } from "./machines/useDevices";
 import { Preview } from "./preview/Preview";
 import { Settings } from "./settings/Settings";
 import { MenuSheet } from "./shell/MenuSheet";
@@ -59,7 +60,9 @@ function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: bool
   const [sent, setSent] = useState<Item | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
-  const { devices, server, pinned } = useDevicesAndFigures(me, activity);
+  // Both refetch after any activity in the feed: every live event, a pin or unpin elsewhere included.
+  const { devices } = useDevices(activity);
+  const { server, pinned } = useFigures(me, activity);
 
   const onActivity = useCallback(() => setActivity((n) => n + 1), []);
   const onSent = useCallback(
@@ -86,7 +89,8 @@ function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: bool
 
   // An item address keeps the list it was opened from mounted (and scrolled) under the preview.
   const previewId = route.view === "item" ? route.id : null;
-  const view: ShellView = route.view === "item" ? base.view : route.view;
+  // A machine's address shows the feed until the machine page exists (Task 11b).
+  const view: ShellView = route.view === "item" ? base.view : route.view === "machine" ? "feed" : route.view;
   const current = { ...me, server };
   // The sheet belongs to the phone layout; widening the window closes it (and frees the inert
   // shell) for good, so narrowing again does not bring it back unasked.
@@ -149,33 +153,4 @@ function Shell({ me, signedOut, setDevice }: { me: RegisteredMe; signedOut: bool
       )}
     </>
   );
-}
-
-/**
- * The device list and `/me`'s figures (storage, the pinned count), fetched again after any
- * activity in the feed: every live event, a pin or unpin elsewhere included.
- */
-function useDevicesAndFigures(me: RegisteredMe, refreshKey: number) {
-  const [devices, setDevices] = useState<Device[] | null>(null);
-  const [server, setServer] = useState(me.server);
-  const [pinned, setPinned] = useState(me.counts.pinned);
-
-  useEffect(() => {
-    let live = true;
-    void Promise.all([api<{ devices: Device[] }>("/devices"), api<Me>("/me")])
-      .then(([list, fresh]) => {
-        if (!live) return;
-        setDevices(list.devices);
-        setServer(fresh.server);
-        setPinned(fresh.counts.pinned);
-      })
-      .catch(() => {
-        // Keep the last figures; the feed and the banner report connection problems.
-      });
-    return () => {
-      live = false;
-    };
-  }, [refreshKey]);
-
-  return { devices, server, pinned };
 }

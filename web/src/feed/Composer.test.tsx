@@ -1,35 +1,9 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import type { Item, ServerLimits } from "../api/types";
+import type { Item } from "../api/types";
+import { LIMITS, makeItem } from "../test/factories";
 import { Composer } from "./Composer";
 
-const limits: ServerLimits = {
-  chunk_bytes: 8388608,
-  max_item_bytes: 104857600,
-  quota_bytes: 21474836480,
-  used_bytes: 0,
-  expiry_days: 30,
-  max_manifest_entries: 10000,
-  max_path_depth: 32,
-  max_segment_bytes: 255,
-};
-
-const item = (over: Partial<Item> = {}): Item => ({
-  id: "01JFAKE",
-  kind: "text",
-  title: "",
-  text: "hi",
-  sender: null,
-  target_device: null,
-  origin: "web",
-  total_bytes: 0,
-  file_count: 0,
-  created_at: "2026-12-14T10:42:00Z",
-  expires_at: "2027-01-13T10:42:00Z",
-  pinned: false,
-  entries: [],
-  deliveries: [],
-  ...over,
-});
+const item = (over: Partial<Item> = {}): Item => makeItem({ id: "01JFAKE", text: "hi", ...over });
 
 type Handler = (path: string, init: RequestInit) => Promise<Response>;
 
@@ -50,7 +24,7 @@ function bigFile(name: string, size: number): File {
 test("Enter sends the text, Shift+Enter does not", async () => {
   const f = serve(async () => json(201, item()));
   const onSent = vi.fn();
-  render(<Composer limits={limits} signedOut={false} onSent={onSent} />);
+  render(<Composer limits={LIMITS} signedOut={false} onSent={onSent} />);
   const box = screen.getByPlaceholderText("Type, paste or drop anything…");
   fireEvent.change(box, { target: { value: "hi" } });
   fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
@@ -65,7 +39,7 @@ test("Enter sends the text, Shift+Enter does not", async () => {
 
 test("the Enter that commits an input-method composition does not send", () => {
   const f = serve(async () => json(201, item()));
-  render(<Composer limits={limits} signedOut={false} onSent={() => {}} />);
+  render(<Composer limits={LIMITS} signedOut={false} onSent={() => {}} />);
   const box = screen.getByPlaceholderText("Type, paste or drop anything…");
   fireEvent.change(box, { target: { value: "にほん" } });
   fireEvent.keyDown(box, { key: "Enter", isComposing: true });
@@ -76,7 +50,7 @@ test("the Enter that commits an input-method composition does not send", () => {
 
 test("a selection over the item limit is refused before uploading", () => {
   const f = serve(async () => json(500, {}));
-  render(<Composer limits={limits} signedOut={false} onSent={() => {}} />);
+  render(<Composer limits={LIMITS} signedOut={false} onSent={() => {}} />);
   fireEvent.change(screen.getByTestId("file-input"), {
     target: { files: [bigFile("a.bin", 60 * 1024 * 1024), bigFile("b.bin", 50 * 1024 * 1024)] },
   });
@@ -94,7 +68,7 @@ test("picked files are sent as one item and the pending card goes away", async (
     return json(201, sent);
   });
   const onSent = vi.fn();
-  render(<Composer limits={limits} signedOut={false} onSent={onSent} />);
+  render(<Composer limits={LIMITS} signedOut={false} onSent={onSent} />);
   fireEvent.change(screen.getByTestId("file-input"), {
     target: { files: [new File(["a"], "a.txt", { type: "text/plain" }), new File(["b"], "b.txt")] },
   });
@@ -127,7 +101,7 @@ test("a selection spanning two folders is sent as two items, each with its own c
     return json(201, item({ id: `I${posted.length}`, kind: "dir" }));
   });
   const onSent = vi.fn();
-  render(<Composer limits={limits} signedOut={false} onSent={onSent} />);
+  render(<Composer limits={LIMITS} signedOut={false} onSent={onSent} />);
   fireEvent.change(screen.getByTestId("folder-input"), {
     target: { files: [inFolder("p/a.txt", new File(["a"], "a.txt")), inFolder("q/b.txt", new File(["b"], "b.txt"))] },
   });
@@ -146,7 +120,7 @@ test("a selection spanning two folders is sent as two items, each with its own c
 
 test("the item limit applies to each item of a split selection", () => {
   serve(hangUntilAborted);
-  render(<Composer limits={limits} signedOut={false} onSent={() => {}} />);
+  render(<Composer limits={LIMITS} signedOut={false} onSent={() => {}} />);
   fireEvent.change(screen.getByTestId("folder-input"), {
     target: {
       files: [
@@ -167,7 +141,7 @@ test("the server's refusal is shown on the pending card", async () => {
     if (path === "/blobs/check") return json(200, { present: JSON.parse(init.body as string).sha256 });
     return json(428, { error: { code: "device_required", message: "Name this device first." } });
   });
-  render(<Composer limits={limits} signedOut={false} onSent={() => {}} />);
+  render(<Composer limits={LIMITS} signedOut={false} onSent={() => {}} />);
   fireEvent.change(screen.getByTestId("file-input"), { target: { files: [new File(["a"], "a.txt")] } });
   expect(await screen.findByRole("alert")).toHaveTextContent("Name this device first.");
 });
@@ -178,7 +152,7 @@ test("a paused upload says so, and Cancel removes it without an error", async ()
     (_path, init) =>
       new Promise((_, fail) => init.signal?.addEventListener("abort", () => fail(init.signal?.reason))),
   );
-  render(<Composer limits={limits} signedOut onSent={() => {}} />);
+  render(<Composer limits={LIMITS} signedOut onSent={() => {}} />);
   fireEvent.change(screen.getByTestId("file-input"), { target: { files: [new File(["a"], "a.txt")] } });
   const card = screen.getByTestId("pending-card");
   expect(card).toHaveTextContent("a.txt");
@@ -203,7 +177,7 @@ test("a folder's skipped files are named on its card and after it is sent", asyn
     return json(201, item({ kind: "dir" }));
   });
   const onSent = vi.fn();
-  render(<Composer limits={limits} signedOut={false} onSent={onSent} />);
+  render(<Composer limits={LIMITS} signedOut={false} onSent={onSent} />);
   fireEvent.change(screen.getByTestId("folder-input"), {
     target: {
       files: [
@@ -229,7 +203,7 @@ test("a folder's skipped files are named on its card and after it is sent", asyn
 
 test("only the first five skipped names are listed", () => {
   serve(hangUntilAborted);
-  render(<Composer limits={limits} signedOut={false} onSent={() => {}} />);
+  render(<Composer limits={LIMITS} signedOut={false} onSent={() => {}} />);
   const junk = Array.from({ length: 7 }, (_, i) => inFolder(`p/d${i}/.DS_Store`, new File(["d"], ".DS_Store")));
   fireEvent.change(screen.getByTestId("folder-input"), {
     target: { files: [inFolder("p/a.txt", new File(["a"], "a.txt")), ...junk] },
@@ -243,7 +217,7 @@ test("only the first five skipped names are listed", () => {
 
 test("a path the server would refuse stops that item before any byte is sent", () => {
   const f = serve(hangUntilAborted);
-  render(<Composer limits={limits} signedOut={false} onSent={() => {}} />);
+  render(<Composer limits={LIMITS} signedOut={false} onSent={() => {}} />);
   fireEvent.change(screen.getByTestId("folder-input"), {
     target: {
       files: [
@@ -261,7 +235,7 @@ test("a path the server would refuse stops that item before any byte is sent", (
 
 test("a folder holding only skipped things is not sent, and says so", () => {
   const f = serve(hangUntilAborted);
-  render(<Composer limits={limits} signedOut={false} onSent={() => {}} />);
+  render(<Composer limits={LIMITS} signedOut={false} onSent={() => {}} />);
   fireEvent.change(screen.getByTestId("folder-input"), {
     target: { files: [inFolder("p/node_modules/x.js", new File(["x"], "x.js"))] },
   });

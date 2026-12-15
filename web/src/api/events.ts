@@ -1,8 +1,28 @@
 import { api, API_PREFIX } from "./client";
 import type { FeedEvent } from "./types";
 
-/** Event types the server emits in M0; frames are named, so each needs its own listener. */
-const EVENT_TYPES = ["item.created", "item.updated", "item.deleted", "item.expired"];
+/**
+ * Every event type the server emits (contract C6). Frames are named, and a named frame without a
+ * listener never reaches `onmessage`, so a type missing here is silently dropped. `delivery.requeued`
+ * is a change to that delivery like the others; its `attempt` may have gone up.
+ */
+const EVENT_TYPES = [
+  "item.created",
+  "item.updated",
+  "item.deleted",
+  "item.expired",
+  "item.seen",
+  "delivery.created",
+  "delivery.claimed",
+  "delivery.delivered",
+  "delivery.failed",
+  "delivery.cancelled",
+  "delivery.expired",
+  "delivery.requeued",
+  "device.online",
+  "device.offline",
+  "device.updated",
+];
 const RETRY_MIN_MS = 2000;
 const RETRY_MAX_MS = 30000;
 

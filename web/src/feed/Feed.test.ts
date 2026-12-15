@@ -1,6 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
 import { createElement } from "react";
 import type { FeedEvent, Item, ItemPage } from "../api/types";
+import { makeItem } from "../test/factories";
 import { applyFetched, Feed, type FeedState, mergePage, refreshMerge, removeItem, upsert } from "./Feed";
 
 /** The event stream, driven by hand: `open()` is a (re)connect, `emit()` an event. */
@@ -16,25 +17,7 @@ vi.mock("../api/events", () => ({
   },
 }));
 
-function item(id: string, over: Partial<Item> = {}): Item {
-  return {
-    id,
-    kind: "text",
-    title: "",
-    text: `item ${id}`,
-    sender: null,
-    target_device: null,
-    origin: "web",
-    total_bytes: 0,
-    file_count: 0,
-    created_at: "2026-12-14T10:42:00Z",
-    expires_at: "2027-01-13T10:42:00Z",
-    pinned: false,
-    entries: [],
-    deliveries: [],
-    ...over,
-  };
-}
+const item = (id: string, over: Partial<Item> = {}): Item => makeItem({ id, text: `item ${id}`, ...over });
 /** A server page: newest first. */
 const page = (ids: string[], next_before: string | null): ItemPage => ({ items: ids.map((id) => item(id)), next_before });
 const state = (ids: string[], nextBefore: string | null, loaded = true): FeedState => ({
