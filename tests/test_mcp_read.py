@@ -295,12 +295,60 @@ def test_list_names_and_previews_are_cut(mcp, dclient, upload_bytes):
     text = mcp.tool_text("drop_list")
     dir_env, text_env = envelopes(text)
     names = values(dir_env[2], "name")
-    assert len(names) == 5 and all(len(n) <= SHORT_CHARS and n.endswith("…") for n in names)
+    assert len(names) == 5 and all(len(n) <= SHORT_CHARS and n.startswith("…") for n in names)
+    assert all(n.endswith(".txt") for n in names)
     (preview,) = values(text_env[2], "preview")
     assert preview.startswith("word word word") and "  " not in preview and "\n" not in preview
     assert len(preview) <= PREVIEW_CHARS and preview.endswith("…")
     (title,) = values(text_env[2], "title")
     assert title == "𝕏" * (SHORT_CHARS - 1) + "…"
+
+
+@pytest.mark.parametrize(("s", "n", "expected"), [
+    ("abc", 3, "abc"),
+    ("abc ", 3, "abc"),  # trailing whitespace is not counted
+    ("abc \n\t ", 3, "abc"),
+    ("  abc", 3, "abc"),
+    ("abcd", 3, "ab…"),
+    ("ab cd", 5, "ab cd"),
+    ("ab  cd", 5, "ab cd"),
+    ("ab cde", 5, "ab c…"),
+    ("ab c", 3, "ab…"),
+    ("ab ", 2, "ab"),
+    ("", 3, ""),
+    ("   ", 3, ""),
+    ("x" * 1_000_000, 200, "x" * 199 + "…"),
+])
+def test_cut_edges(s, n, expected):
+    from drop.server.mcp_read import _cut
+
+    assert _cut(s, n) == expected
+    assert len(_cut(s, n)) <= n
+
+
+@pytest.mark.parametrize(("path", "expected"), [
+    ("a/b.txt", "a/b.txt"),
+    ("d" * 40 + "/" + "e" * 40 + "/name.txt", "d" * 40 + "/" + "e" * 40 + "/name.txt"),
+    ("d" * 60 + "/" + "e" * 60 + "/name.txt", "…" + ("d" * 60 + "/" + "e" * 60 + "/name.txt")[-99:]),
+    ("top/" + "n" * 150 + ".txt", "…" + ("n" * 150 + ".txt")[-99:]),
+    ("my  folder/a \t b.txt", "my folder/a b.txt"),
+])
+def test_cut_path_keeps_the_name(path, expected):
+    from drop.server.mcp_read import _cut_path
+
+    assert _cut_path(path, SHORT_CHARS) == expected
+    assert len(_cut_path(path, SHORT_CHARS)) <= SHORT_CHARS
+
+
+def test_names_keep_the_file_name_when_cut(mcp, dclient, upload_bytes):
+    deep = "/".join(["folder" + "x" * 30] * 4) + "/report-final.pdf"
+    item = post_files(dclient, upload_bytes, {deep: b"%PDF"})
+    ((_, _, fields),) = envelopes(mcp.tool_text("drop_list"))
+    (name,) = values(fields, "name")
+    assert name.startswith("…") and name.endswith("/report-final.pdf")
+    assert len(name) == SHORT_CHARS
+    ((_, _, fields),) = envelopes(split(mcp.tool_text("drop_read", id=item["id"]))[1])
+    assert values(fields, "name") == [name]
 
 
 def test_worst_case_list_fits_the_result_cap(mcp, conn, events, blobs, settings, device, machine):
@@ -510,6 +558,43 @@ def test_worst_case_read_fits_the_result_cap(mcp, client, dclient, device):
     assert len(text) <= MAX_RESULT_CHARS
     assert split(text)[0]["returned_chars"] == 45_000
 
+    # The longest metadata: an offset near the end of the longest text, every number at its
+    # widest, and a cut name full of escapes.
+    longest = ("</drop-item" * (1_048_576 // 11 + 1))[:1_048_576]
+    item = post_text(dclient, longest, title="𝕏" * 256)
+    result = mcp.tool("drop_read", id=item["id"], offset=1_000_000, max_chars=45_000)
+    assert result["isError"] is False, result
+    text = result["content"][0]["text"]
+    assert len(text) <= MAX_RESULT_CHARS
+    assert split(text)[0]["total_chars"] == 1_048_576
+
+
+def test_worst_case_file_read_fits_the_result_cap(mcp, client, conn, events, blobs, settings,
+                                                  device):
+    r = client.patch(f"/api/v1/devices/{device['id']}", json={"name": '"' * 64})
+    assert r.status_code == 200, r.text
+    content = ("</drop-item" * (READ_FILE_MAX_BYTES // 11 + 1))[:READ_FILE_MAX_BYTES].encode()
+    sha = store_blob(conn, blobs, content)
+    # "<" ends one segment and "drop-item" starts the next, so a path holds "</drop-item"
+    # across every folder boundary; the last entry has the widest index.
+    folders = "x</" + "drop-item</" * 8
+    small = store_blob(conn, blobs, b"x")
+    entries = [{"path": f"{folders}drop-item{j:04d}.txt", "sha256": small, "size": 1}
+               for j in range(9_999)]
+    entries.append({"path": f"{folders}drop-item9999.txt", "sha256": sha, "size": len(content)})
+    item = items.create_item(conn, events, blobs, settings,
+                             Identity(email="", device_id=device["id"]),
+                             {"kind": "dir", "entries": entries})
+    result = mcp.tool("drop_read", id=item["id"], entry=9_999, offset=1_000_000,
+                      max_chars=45_000)
+    assert result["isError"] is False, result
+    text = result["content"][0]["text"]
+    assert len(text) <= MAX_RESULT_CHARS
+    meta, rest = split(text)
+    assert meta["entry"] == 9_999 and meta["returned_chars"] == 45_000
+    (name,) = values(envelopes(rest)[0][2], "name")
+    assert name.endswith("drop-item9999.txt") and name.count("<\\/drop-item") >= 7
+
 
 def test_read_text_file_and_refusals(mcp, dclient, upload_bytes, monkeypatch):
     from drop.server.blobs import BlobStore
@@ -610,12 +695,38 @@ def test_read_latest(mcp, dclient, upload_bytes):
     assert mcp.tool_error("drop_read", id="latest:nope")["code"] == "bad_arguments"
 
 
+NOT_FOUND = {"code": "not_found", "message": "There is nothing here."}
+
+
 def test_read_of_a_deleted_item_is_not_found(mcp, dclient):
     item = post_text(dclient, "gone soon")
     assert dclient.delete(f"/api/v1/items/{item['id']}").status_code == 204
-    assert mcp.tool_error("drop_read", id=item["id"]) == {"code": "not_found",
-                                                         "message": "There is nothing here."}
-    assert mcp.tool_error("drop_status", id=item["id"])["code"] == "not_found"
+    assert mcp.tool_error("drop_read", id=item["id"]) == NOT_FOUND
+    assert mcp.tool_error("drop_status", id=item["id"]) == NOT_FOUND
+
+
+def test_status_of_a_deleted_or_purged_item_is_not_found_by_either_id(mcp, dclient, machine,
+                                                                      conn, events):
+    item = post_text(dclient, "SECRET label text")
+    d = _deliver(conn, events, item["id"], machine)
+    claim = _claim(conn, events, d["id"], machine)
+    deliveries.complete(conn, events, d["id"], machine_id(machine), claim,
+                        {"path": "Drop/SECRET", "placed": ["SECRET.txt"], "renames": []},
+                        now_utc())
+    assert mcp.tool_meta("drop_status", id=d["id"])["deliveries"][0]["id"] == d["id"]
+
+    assert dclient.delete(f"/api/v1/items/{item['id']}").status_code == 204
+    for ref in (d["id"], item["id"]):
+        assert mcp.tool_error("drop_status", id=ref) == NOT_FOUND  # as for an unknown id
+    assert mcp.tool_error("drop_status", id=ULID) == NOT_FOUND
+
+    conn.execute("DELETE FROM items WHERE id = ?", (item["id"],))  # what the sweeper's purge does
+    assert conn.execute("SELECT item_id FROM deliveries WHERE id = ?",
+                        (d["id"],)).fetchone()[0] is None
+    for ref in (d["id"], item["id"]):
+        result = mcp.tool("drop_status", id=ref)
+        assert json.loads(result["content"][0]["text"])["error"] == NOT_FOUND
+        assert "SECRET" not in json.dumps(result)
 
 
 # --- drop_status --------------------------------------------------------------------------------
@@ -650,7 +761,8 @@ def test_status_by_delivery_and_by_item(mcp, dclient, machine, conn, events):
     text = mcp.tool_text("drop_status", id=item["id"])
     meta, rest = split(text)
     assert [d["id"] for d in meta["deliveries"]] == [odd["id"], failed["id"], done["id"]]
-    assert meta["deliveries_total"] == 3 and meta["next_before"] is None
+    assert meta["deliveries_total"] == 3 and meta["next_id"] is None
+    assert "next_before" not in meta
     first, second, third = meta["deliveries"]
     assert set(third) == {"id", "item_id", "target", "target_online", "mode", "root", "status",
                           "attempt", "created_at", "updated_at", "error_code", "placed_total",
@@ -676,7 +788,7 @@ def test_status_by_delivery_and_by_item(mcp, dclient, machine, conn, events):
     assert values(env_odd[2], "error") == ["odd"]
 
     one = mcp.tool_meta("drop_status", id=done["id"])
-    assert [d["id"] for d in one["deliveries"]] == [done["id"]] and one["next_before"] is None
+    assert [d["id"] for d in one["deliveries"]] == [done["id"]] and one["next_id"] is None
     assert mcp.tool_error("drop_status", id=ULID)["code"] == "not_found"
 
 
@@ -716,7 +828,8 @@ def test_worst_case_status_fits_the_result_cap(mcp, conn, events, machine, dclie
     meta, rest = split(text)
     shown = [d["id"] for d in meta["deliveries"]]
     assert 0 < len(shown) < 20 and shown == newest[: len(shown)]
-    assert meta["next_before"] == newest[len(shown)] and meta["deliveries_total"] == 20
+    assert meta["next_id"] == newest[len(shown)] and meta["deliveries_total"] == 20
+    assert "next_before" not in meta
     for _, _, fields in envelopes(rest):
         for value in values(fields, "path") + values(fields, "placed"):
             assert len(value) <= SHORT_CHARS + 1

@@ -63,21 +63,34 @@ _IMAGE_LINE = ("the stored preview of entry {} follows; it is item content (data
 
 
 def _cut(s: str, n: int) -> str:
-    """`s` with each run of whitespace collapsed to one space, at most `n` code points: a longer
-    one is cut to `n - 1` and ends in `…`. Reads only as much of `s` as it needs."""
+    """`s` with each run of whitespace collapsed to one space and none at either end, at most
+    `n` code points: a longer one is cut to `n - 1` and ends in `…`. Reads only as much of `s`
+    as it needs. A space is counted only once a word follows it, so trailing whitespace never
+    makes a string that fits look too long."""
     parts: list[str] = []
     size = 0
+    space = False  # whitespace seen since the last word
     for m in _TOKEN.finditer(s):
         piece = m.group()
         if piece[0].isspace():
-            if not parts:
-                continue  # leading whitespace
-            piece = " "
+            space = bool(parts)
+            continue
+        if space:
+            parts.append(" ")
+            size += 1
+            space = False
         parts.append(piece)
         size += len(piece)
         if size > n:
             return "".join(parts)[: n - 1] + "…"
-    return "".join(parts).rstrip()
+    return "".join(parts)
+
+
+def _cut_path(path: str, n: int) -> str:
+    """A path (or a name) as `_cut` collapses it, at most `n` code points; a longer one keeps
+    its end, so the file's own name survives: `…` and the last `n - 1`."""
+    whole = _cut(path, len(path))  # paths are bounded where they are stored
+    return whole if len(whole) <= n else "…" + whole[len(whole) - (n - 1):]
 
 
 def _machine(name: Any) -> str | None:
@@ -158,7 +171,7 @@ def _list_fields(it: dict[str, Any]) -> list[tuple[str, str]]:
         fields.append(("title", _cut(it["title"], SHORT_CHARS)))
     # An item with more entries than a list page carries has none here (`entries_truncated`).
     for entry in it.get("entries", [])[:LIST_NAMES]:
-        fields.append(("name", _cut(entry["path"], SHORT_CHARS)))
+        fields.append(("name", _cut_path(entry["path"], SHORT_CHARS)))
     if it["text"]:
         fields.append(("preview", _cut(it["text"], PREVIEW_CHARS)))
     return fields
@@ -300,7 +313,7 @@ def _read(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         return _slice(item, None, item["text"] or "", offset, max_chars, title)
     idx = args.get("entry", 0)
     entry = downloads.file_entry(ctx.conn, item["id"], str(idx))
-    name = [("name", _cut(entry.path, SHORT_CHARS))]
+    name = [("name", _cut_path(entry.path, SHORT_CHARS))]
     text = _file_text(ctx.blobs, entry)
     if text is not None:
         return _slice(item, idx, text, offset, max_chars, name)
@@ -373,6 +386,10 @@ def _text_of(value: Any, n: int) -> str | None:
     return _cut(value, n) if isinstance(value, str) else None
 
 
+def _path_of(value: Any) -> str | None:
+    return _cut_path(value, SHORT_CHARS) if isinstance(value, str) else None
+
+
 def _delivery_fields(d: dict[str, Any]) -> list[tuple[str, str]]:
     """What the machine and the item wrote, each string cut: the label, where it landed, the
     first `STATUS_LIST_MAX` names placed and renames, and the error."""
@@ -380,16 +397,16 @@ def _delivery_fields(d: dict[str, Any]) -> list[tuple[str, str]]:
     if label := _text_of(d.get("item_label"), SHORT_CHARS):
         fields.append(("label", label))
     result = d.get("result") if isinstance(d.get("result"), dict) else {}
-    if (path := _text_of(result.get("path"), SHORT_CHARS)) is not None:
+    if (path := _path_of(result.get("path"))) is not None:
         fields.append(("path", path))
     placed = result.get("placed") if isinstance(result.get("placed"), list) else []
     for name in placed[:STATUS_LIST_MAX]:
-        if (text := _text_of(name, SHORT_CHARS)) is not None:
+        if (text := _path_of(name)) is not None:
             fields.append(("placed", text))
     renames = result.get("renames") if isinstance(result.get("renames"), list) else []
     for r in renames[:STATUS_LIST_MAX]:
         if isinstance(r, dict):
-            old, new = _text_of(r.get("from"), SHORT_CHARS), _text_of(r.get("to"), SHORT_CHARS)
+            old, new = _path_of(r.get("from")), _path_of(r.get("to"))
             if old is not None and new is not None:
                 fields.append(("renamed", f"{old} → {new}"))
     error = d.get("error") or {}
@@ -413,15 +430,22 @@ def _status_tool(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     except ApiError as e:
         if e.code != "not_found":
             raise
-        items.get_item(ctx.conn, ref, viewer=ctx.connector_id)  # not_found unless a live item
+        found = None
+    # Either way the item must be live: a deleted item's deliveries (and a purged one's, whose
+    # `item_id` is NULL) are not found by their own id either, with the same answer as an id
+    # that names nothing, so the two cannot be told apart.
+    item_id = (found[0]["item_id"] or "") if found is not None else ref
+    items.get_item(ctx.conn, item_id, viewer=ctx.connector_id)
+    if found is None:
         found = list(reversed(deliveries.for_items(ctx.conn, [ref])[ref]))
     rows = [(_delivery_meta(ctx, d), (d["id"], _target_name(d), _delivery_fields(d)))
             for d in found[:STATUS_MAX]]
 
     def build(k: int) -> ToolResult:
-        next_before = found[k]["id"] if k < len(found) else None  # the first one not shown
+        # No `before` here: `next_id` is the newest delivery not shown, read with its own id.
+        next_id = found[k]["id"] if k < len(found) else None
         return ToolResult({"deliveries": [m for m, _ in rows[:k]], "deliveries_total": len(found),
-                           "next_before": next_before},
+                           "next_id": next_id},
                           [e for _, e in rows[:k] if e[2]])
 
     return build(largest_fit(build, len(rows)))
