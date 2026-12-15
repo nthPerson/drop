@@ -1,5 +1,6 @@
 import os
 import shutil
+import ssl
 import subprocess
 import sys
 import threading
@@ -16,9 +17,44 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _stub(behaviour, location="https://team.cloudflareaccess.com/cdn-cgi/access/login/x"):
+MARKER = "body-that-must-not-be-printed"
+
+
+def _stub(behaviour, location="https://team.cloudflareaccess.com/cdn-cgi/access/login/x",
+          answers=None, tls=None):
+    """A local origin. `answers` maps (method, path) to (status, headers) and wins over
+    `behaviour`; every request is recorded as (method, path, headers). `tls` is a (cert, key)
+    pair: the stub then speaks HTTPS."""
+    answers = answers or {}
+    seen = []
+
     class Handler(BaseHTTPRequestHandler):
+        def _answer(self):
+            seen.append((self.command, self.path, dict(self.headers.items())))
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(length)
+            if (self.command, self.path) in answers:
+                status, headers = answers[self.command, self.path]
+                body = f'{{"note": "{MARKER}"}}'.encode()
+                self.send_response(status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return True
+            return False
+
+        def do_POST(self):
+            if not self._answer():
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
         def do_GET(self):
+            if self._answer():
+                return
             if behaviour == "access":
                 self.send_response(302)
                 self.send_header("Location", location)
@@ -41,17 +77,27 @@ def _stub(behaviour, location="https://team.cloudflareaccess.com/cdn-cgi/access/
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    if tls:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(*tls)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+    server.seen = seen
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     return server
 
 
-def _run(behaviour, *extra, location=None, team=None):
+def _run(behaviour, *extra, location=None, team=None, mcp=None, ca=None):
     server = _stub(behaviour, *([location] if location else []))
     try:
         origin = f"http://127.0.0.1:{server.server_address[1]}"
-        env = {k: v for k, v in os.environ.items() if k != "DROP_ACCESS_TEAM_DOMAIN"}
+        env = {k: v for k, v in os.environ.items()
+               if k not in {"DROP_ACCESS_TEAM_DOMAIN", "DROP_MCP_ORIGIN", "CURL_CA_BUNDLE"}}
         if team:
             env["DROP_ACCESS_TEAM_DOMAIN"] = team
+        if mcp is not None:
+            env["DROP_MCP_ORIGIN"] = mcp
+        if ca:
+            env["CURL_CA_BUNDLE"] = str(ca)
         return subprocess.run(
             ["bash", str(SCRIPT), origin, *extra],
             check=False, capture_output=True, text=True, timeout=30, env=env,
@@ -242,3 +288,137 @@ def test_token_refused_by_the_app_points_at_its_log():
     hints = [line for line in r.stdout.splitlines() if line.startswith("HINT ")]
     assert len(hints) == 1 and "access denied" in hints[0]
     assert token not in r.stdout + r.stderr
+
+
+# --- The Claude connector's hostname (DROP_MCP_ORIGIN) ---------------------------------------
+
+BAD_TOKEN = "dropc_" + "A" * 43
+ACCESS_LOGIN = "https://team.cloudflareaccess.com/cdn-cgi/access/login/drop-mcp.example.com"
+BYPASS_HINT = ("HINT the MCP hostname is behind Access; it needs a Bypass app "
+               "(docs/SETUP.md, Part I)")
+RIGHT = {
+    ("POST", "/mcp"): (401, {"WWW-Authenticate": 'Bearer realm="drop"',
+                             "Content-Type": "application/json"}),
+    ("GET", "/"): (404, {"Content-Type": "application/json"}),
+    ("GET", "/api/v1/items"): (404, {"Content-Type": "application/json"}),
+    ("GET", "/healthz"): (200, {"Content-Type": "application/json"}),
+}
+
+
+@pytest.fixture(scope="module")
+def tls(tmp_path_factory):
+    """A self-signed certificate for 127.0.0.1: DROP_MCP_ORIGIN must be https, and curl is told
+    to trust it through CURL_CA_BUNDLE, so the script itself takes no TLS shortcut."""
+    if not shutil.which("openssl"):
+        pytest.skip("needs openssl to make a test certificate")
+    folder = tmp_path_factory.mktemp("tls")
+    cert, key = folder / "cert.pem", folder / "key.pem"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+         "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+         "-keyout", str(key), "-out", str(cert)],
+        check=True, capture_output=True, timeout=60,
+    )
+    return cert, key
+
+
+def _run_mcp(tls, answers):
+    """W answers like Access does; M is a TLS stub with `answers`. Returns (result, seen)."""
+    m = _stub("none", answers=answers, tls=tls)
+    try:
+        r = _run("access", mcp=f"https://127.0.0.1:{m.server_address[1]}", ca=tls[0])
+        return r, m.seen
+    finally:
+        m.shutdown()
+        m.server_close()
+
+
+def _lines(r, word):
+    return [line for line in r.stdout.splitlines() if line.startswith(f"{word} mcp-")]
+
+
+def _names(r, word):
+    """The check names on the PASS or FAIL lines: "PASS mcp-healthz: ..." gives mcp-healthz."""
+    return [line.split()[1].rstrip(":") for line in _lines(r, word)]
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_mcp_checks_skip_without_origin(value):
+    r = _run("access", mcp=value)
+    assert r.returncode == 0, r.stdout
+    assert "SKIP mcp (DROP_MCP_ORIGIN not set)" in r.stdout
+    assert r.stdout.count("PASS") == 4
+    assert "mcp-" not in r.stdout
+
+
+def test_mcp_skip_leaves_a_failure_a_failure():
+    r = _run("origin-open")
+    assert r.returncode != 0
+    assert "SKIP mcp (DROP_MCP_ORIGIN not set)" in r.stdout
+
+
+def test_mcp_checks_pass_on_the_right_answers(tls):
+    r, seen = _run_mcp(tls, RIGHT)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _names(r, "PASS") == [
+        "mcp-anonymous", "mcp-bad-token", "mcp-unrouted", "mcp-healthz"], r.stdout
+    assert _lines(r, "FAIL") == []
+    output = r.stdout + r.stderr
+    assert MARKER not in output
+    assert BAD_TOKEN not in output
+    # What M was asked: the two POSTs differ only in the token, and nothing sent an Origin.
+    posts = [h for method, path, h in seen if (method, path) == ("POST", "/mcp")]
+    assert len(posts) == 2
+    assert "Authorization" not in posts[0]
+    assert posts[1]["Authorization"] == f"Bearer {BAD_TOKEN}"
+    assert all(h["Content-Type"] == "application/json" for h in posts)
+    assert {(m, p) for m, p, _ in seen} == set(RIGHT)
+    assert not any("Origin" in h for _, _, h in seen)
+
+
+@pytest.mark.parametrize(("change", "failing", "hint"), [
+    ({("POST", "/mcp"): (200, {})}, {"mcp-anonymous", "mcp-bad-token"}, False),
+    ({("POST", "/mcp"): (401, {})}, {"mcp-anonymous"}, False),
+    ({("POST", "/mcp"): (401, {"WWW-Authenticate": 'Basic realm="drop"'})},
+     {"mcp-anonymous"}, False),
+    ({("POST", "/mcp"): (302, {"Location": ACCESS_LOGIN})},
+     {"mcp-anonymous", "mcp-bad-token"}, True),
+    ({("GET", "/healthz"): (302, {"Location": ACCESS_LOGIN})}, {"mcp-healthz"}, True),
+    ({("GET", "/"): (200, {})}, {"mcp-unrouted"}, False),
+    ({("GET", "/api/v1/items"): (401, {})}, {"mcp-unrouted"}, False),
+    ({("GET", "/healthz"): (401, {})}, {"mcp-healthz"}, False),
+    ({("GET", "/healthz"): (302, {"Location": "https://elsewhere.example/healthz"})},
+     {"mcp-healthz"}, False),
+])
+def test_mcp_checks_fail_on_each_wrong_answer(tls, change, failing, hint):
+    r, seen = _run_mcp(tls, {**RIGHT, **change})
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert set(_names(r, "FAIL")) == failing, r.stdout
+    assert len(_lines(r, "PASS")) == 4 - len(failing), r.stdout
+    assert r.stdout.count(BYPASS_HINT) == (1 if hint else 0), r.stdout
+    assert MARKER not in r.stdout + r.stderr
+    # A redirect is reported, never followed.
+    assert {(m, p) for m, p, _ in seen} == set(RIGHT)
+
+
+def test_mcp_origin_that_does_not_answer_fails(tls):
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    r = _run("access", mcp=f"https://127.0.0.1:{port}", ca=tls[0])
+    assert r.returncode == 1
+    assert len(_lines(r, "FAIL")) == 4, r.stdout
+    assert "no answer (curl exit 7)" in r.stdout
+
+
+@pytest.mark.parametrize("value", [
+    "http://x", "https://x/path", "https://x y", "https://x/", "https://", "x",
+    "https://user@x", "https://x:port", " https://x",
+])
+def test_mcp_origin_is_validated(value):
+    r = _run("access", mcp=value)
+    assert r.returncode == 2, r.stdout
+    assert "DROP_MCP_ORIGIN" in r.stderr
+    assert "PASS" not in r.stdout

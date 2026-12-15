@@ -29,5 +29,6 @@ WORKDIR /app
 USER 10001:10001
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 DROP_CLIENT_DIR=/app/client
 # 8760: listener W (the web app, through the tunnel). 8761: listener T (the CLI, over the tailnet).
-EXPOSE 8760 8761
+# 8762: listener M (the Claude connector, through the tunnel on its own hostname).
+EXPOSE 8760 8761 8762
 CMD ["python", "-m", "drop.server.main"]
