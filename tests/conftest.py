@@ -135,7 +135,8 @@ def enrolled_cli(cli, conn, mclient, tmp_path):
     from drop.server import enrollment
 
     code = enrollment.mint_code(conn, now_utc()).code
-    r = cli("enroll", code, "--server", "http://127.0.0.1:8761", "--name", "lark-dev", "--json")
+    r = cli("enroll", code, "--server", "http://127.0.0.1:8761", "--name", "lark-dev", "--replace",
+            "--json")
     assert r.code == 0, r
     token = (tmp_path / "cfg" / "token").read_text(encoding="utf-8").splitlines()[0]
     mclient.headers["Authorization"] = f"Bearer {token}"

@@ -30,11 +30,12 @@ def _events(request: Request, conn: sqlite3.Connection) -> EventLog:
 def create_delivery(
     item_id: str, body: JsonObject, request: Request, identity: Owner, conn: Conn
 ) -> dict[str, Any]:
+    # Which listener accepted the request says how the delivery was asked for.
+    requested_via = deliveries.via(getattr(request.app.state, "item_origin", "web"))
     delivery = deliveries.create_delivery(
         conn, _events(request, conn), item_id=item_id,
         dest=deliveries.parse_destination(body), requested_by=identity.device_id,
-        # Which listener accepted the request says how the delivery was asked for.
-        requested_via=getattr(request.app.state, "item_origin", "web"), now=now_utc(),
+        requested_via=requested_via, now=now_utc(),
     )
     return {"delivery": delivery,
             "item": items.get_item(conn, item_id, viewer=identity.device_id)}

@@ -15,7 +15,7 @@ from fastapi import Depends, Request
 from drop.common.timeutil import from_iso, now_utc, to_iso
 from drop.server import db
 from drop.server.access import Identity
-from drop.server.enrollment import TOKEN_SHAPE, device_for_token
+from drop.server.enrollment import TOKEN_SHAPE, device_for_token, token_hash
 from drop.server.errors import ApiError
 
 log = logging.getLogger(__name__)
@@ -56,4 +56,4 @@ def require_device(
             conn.execute(
                 "UPDATE devices SET last_seen_at = ? WHERE id = ?", (to_iso(now), row["id"])
             )
-    return Identity(email="", device_id=row["id"])
+    return Identity(email="", device_id=row["id"], token_hash=token_hash(token))

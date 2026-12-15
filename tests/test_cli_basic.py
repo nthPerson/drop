@@ -455,8 +455,14 @@ def test_ls_filters(enrolled_cli, mclient):
 def test_from_takes_an_id_then_an_exact_name_then_one_case_insensitive_name(
         enrolled_cli, mclient, client):
     assert mclient.post("/api/v1/items", json={"kind": "text", "text": "a"}).status_code == 201
-    browser = client.post("/api/v1/devices", json={"name": "Lark-Dev", "kind": "browser",
-                                                   "platform": "linux"}).json()
+    # The server folds ASCII case only, so names that differ in other letters' case can both
+    # exist; the CLI folds every letter.
+    upper = client.post("/api/v1/devices", json={"name": "Ärger", "kind": "browser",
+                                                 "platform": "linux"}).json()
+    lower = client.post("/api/v1/devices", json={"name": "ärger", "kind": "phone",
+                                                 "platform": "ios"}).json()
+    assert client.post("/api/v1/items", json={"kind": "text", "text": "b"},
+                       headers={"X-Drop-Device": upper["id"]}).status_code == 201
     devices = enrolled_cli("machines", "--json").out["devices"]
     machine_id = next(d["id"] for d in devices if d["name"] == "lark-dev")
 
@@ -465,24 +471,25 @@ def test_from_takes_an_id_then_an_exact_name_then_one_case_insensitive_name(
         assert r.code == 0, r
         return [i["sender"] for i in r.out["items"]]
 
-    assert senders("lark-dev") == ["lark-dev"]  # the exact name, not the browser made later
-    assert senders("Lark-Dev") == []  # the browser, which sent nothing
+    assert senders("Ärger") == ["Ärger"]
+    assert senders("ärger") == []  # the exact name: the phone, which sent nothing
+    assert senders("LARK-DEV") == ["lark-dev"]  # the one name that matches ignoring case
     assert senders(machine_id.lower()) == ["lark-dev"]
-    assert senders(browser["id"]) == []
-    r = enrolled_cli("ls", "--from", "LARK-DEV", "--json")
+    assert senders(lower["id"]) == []
+    r = enrolled_cli("ls", "--from", "ÄRGER", "--json")
     assert (r.code, r.out["error"]["code"]) == (1, "ambiguous_device")
-    assert "lark-dev" in r.out["error"]["message"] and "Lark-Dev" in r.out["error"]["message"]
+    assert "Ärger" in r.out["error"]["message"] and "ärger" in r.out["error"]["message"]
     assert "--from" in r.out["error"]["hint"]
 
 
 def test_an_ambiguous_from_names_its_candidates_safely(enrolled_cli, client):
-    for name in ("ph\x1b[2Jone", "Ph\x1b[2Jone"):
+    for name in ("äh\x1b[2Jone", "Äh\x1b[2Jone"):
         assert client.post("/api/v1/devices", json={"name": name, "kind": "phone",
                                                     "platform": "ios"}).status_code == 201
-    r = enrolled_cli("ls", "--from", "PH\x1b[2JONE", "--json")
+    r = enrolled_cli("ls", "--from", "ÄH\x1b[2JONE", "--json")
     assert (r.code, r.out["error"]["code"]) == (1, "ambiguous_device")
-    assert "ph\\x1b[2Jone" in r.out["error"]["message"] and "\x1b" not in r.out["error"]["message"]
-    assert enrolled_cli("ls", "--from", "Ph\x1b[2Jone", "--json").code == 0  # exact name
+    assert "äh\\x1b[2Jone" in r.out["error"]["message"] and "\x1b" not in r.out["error"]["message"]
+    assert enrolled_cli("ls", "--from", "Äh\x1b[2Jone", "--json").code == 0  # exact name
 
 
 def test_ls_item_fields(enrolled_cli, mclient, upload_bytes):

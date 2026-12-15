@@ -8,7 +8,7 @@ from starlette.testclient import TestClient
 from test_access import _walk
 
 from drop.common.timeutil import from_iso, now_utc, to_iso
-from drop.common.version import parse_version
+from drop.common.version import VERSION, parse_version
 from drop.server import db, enrollment
 from drop.server.app_tailnet import build_tailnet_app
 from drop.server.blobs import BlobStore
@@ -91,7 +91,7 @@ def test_me_names_the_machine_and_the_server(mclient, machine, settings):
     assert set(me) == {"device", "server"}
     assert me["device"] == machine.device
     server = me["server"]
-    assert server["version"] == "0.2.0" and server["min_client_version"] == "0.2.0"
+    assert server["version"] == VERSION and server["min_client_version"] == "0.2.0"
     assert server["chunk_bytes"] == settings.chunk_bytes
     assert server["quota_bytes"] == settings.quota_bytes and server["used_bytes"] == 0
 
@@ -176,7 +176,7 @@ def test_enroll_over_tailnet_then_use_the_token(conn, tclient):
     assert set(body) == {"device", "token", "replaced", "server"}
     assert body["device"]["name"] == "lark-dev" and body["device"]["kind"] == "machine"
     assert body["replaced"] is False
-    assert body["server"] == {"version": "0.2.0", "min_client_version": "0.2.0"}
+    assert body["server"] == {"version": VERSION, "min_client_version": "0.2.0"}
     assert enrollment.TOKEN_SHAPE.fullmatch(body["token"])
     me = tclient.get("/api/v1/me", headers={"Authorization": f"Bearer {body['token']}"})
     assert me.status_code == 200 and me.json()["device"] == body["device"]
@@ -184,7 +184,8 @@ def test_enroll_over_tailnet_then_use_the_token(conn, tclient):
 
 def test_enroll_again_replaces_the_token(conn, tclient, machine):
     code = enrollment.mint_code(conn, now_utc()).code
-    r = tclient.post("/api/v1/enroll", json={"code": code, "name": "lark-dev", "platform": "linux"})
+    r = tclient.post("/api/v1/enroll", json={"code": code, "name": "lark-dev", "platform": "linux",
+                                             "replace": True})
     assert r.status_code == 201 and r.json()["replaced"] is True
     assert r.json()["device"]["id"] == machine.device["id"]
     old = tclient.get("/api/v1/me", headers={"Authorization": f"Bearer {machine.token}"})
@@ -390,3 +391,102 @@ def test_require_device_still_comes_from_app_tailnet():
     from drop.server import app_tailnet, device_auth
 
     assert app_tailnet.require_device is device_auth.require_device
+
+
+def test_enroll_replace_must_be_a_boolean(tclient, conn, machine):
+    code = enrollment.mint_code(conn, now_utc()).code
+    for replace_ in ("yes", 1, None, ["true"]):
+        r = tclient.post("/api/v1/enroll", json={"code": code, "name": "lark-dev",
+                                                 "platform": "linux", "replace": replace_})
+        assert (r.status_code, r.json()["error"]["code"]) == (422, "bad_replace"), replace_
+    r = tclient.post("/api/v1/enroll", json={"code": code, "name": "lark-dev", "platform": "linux"})
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "name_taken")
+    r = tclient.post("/api/v1/enroll", json={"code": code, "name": "lark-dev", "platform": "linux",
+                                             "replace": True})
+    assert r.status_code == 201 and r.json()["replaced"] is True
+    assert r.json()["device"]["id"] == machine.device["id"]
+
+
+def _t(tailnet_app, token=None):
+    headers = {"Drop-Client-Version": VERSION}
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=tailnet_app),
+                             base_url="http://127.0.0.1:8761", headers=headers)
+
+
+@pytest.mark.parametrize("path", ["/api/v1/agent/events", "/api/v1/events"])
+def test_a_replacing_enrolment_ends_the_old_tokens_streams_not_the_new_ones(
+        app, tailnet_app, conn, machine, path, monkeypatch):
+    import asyncio
+
+    from drop.server import events
+
+    monkeypatch.setattr(events, "MAX_STREAM_S", 2.0)
+    me = machine.device["id"]
+    presence = app.state.presence
+    watched = []
+    real_watch = presence.watch
+
+    def watch(device_id):
+        watched.append(device_id)
+        return real_watch(device_id)
+    monkeypatch.setattr(presence, "watch", watch)
+    code = enrollment.mint_code(conn, now_utc()).code
+
+    async def main():
+        async with _t(tailnet_app, machine.token) as old, _t(tailnet_app) as anon:
+            old_stream = asyncio.create_task(old.get(path))
+            async with asyncio.timeout(2):
+                while len(watched) < 1:
+                    await asyncio.sleep(0.01)
+            r = await anon.post("/api/v1/enroll", json={"code": code, "name": "lark-dev",
+                                                        "platform": "linux", "replace": True})
+            assert r.status_code == 201
+            ended = await asyncio.wait_for(old_stream, 1.5)  # kicked, not at its 2 s
+            assert ended.status_code == 200
+            async with _t(tailnet_app, r.json()["token"]) as new:
+                new_stream = asyncio.create_task(new.get(path))
+                async with asyncio.timeout(2):
+                    while len(watched) < 2:
+                        await asyncio.sleep(0.01)
+                await asyncio.sleep(0.5)
+                assert not new_stream.done()  # the kick came before its ticket
+                assert (await asyncio.wait_for(new_stream, 5)).status_code == 200
+
+    asyncio.run(main())
+    assert watched == [me, me]
+
+
+@pytest.mark.parametrize("path", ["/api/v1/agent/events", "/api/v1/events"])
+def test_a_stream_authorised_just_before_a_replace_ends_at_once(app, tailnet_app, machine, path,
+                                                                monkeypatch):
+    """Authenticate with the old token, replace (which kicks before this stream has a ticket),
+    then let the stream start: it ends with nothing sent and never marks the machine online."""
+    import asyncio
+
+    from drop.server import routes_agent, routes_items
+
+    me = machine.device["id"]
+    presence = app.state.presence
+    module = routes_agent if path.startswith("/api/v1/agent") else routes_items
+    real_open_log = module._open_log
+
+    def open_log_after_a_replace(request):  # runs after require_device has passed
+        c = db.connect(app.state.settings.data_dir / "drop.db")
+        try:
+            code = enrollment.mint_code(c, now_utc()).code
+            enrollment.redeem_code(c, code, "lark-dev", "linux", now_utc(), replace=True)
+            presence.kick(me)
+        finally:
+            c.close()
+        return real_open_log(request)
+    monkeypatch.setattr(module, "_open_log", open_log_after_a_replace)
+
+    async def main():
+        async with _t(tailnet_app, machine.token) as t:
+            return await asyncio.wait_for(t.get(path), 3)  # not its 600 s
+
+    r = asyncio.run(main())
+    assert r.status_code == 200 and r.text == ""
+    assert not presence.online(me)
