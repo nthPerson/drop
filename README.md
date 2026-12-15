@@ -101,8 +101,7 @@ items are removed from the server, not just hidden.
 
 | Section | What it does |
 | --- | --- |
-| **This device** | renames this browser; other devices show the name next to what you send. A machine keeps the name it was enrolled with |
-| **This browser is on** | the machine this browser runs on, if any: items sent to that machine are then marked "for this device" here |
+| **This device** | renames this browser; other devices show the name next to what you send. A machine keeps the name it was enrolled with. Its field **This browser is on** names the machine this browser runs on, if any: items sent to that machine are then marked "for this device" here ([In the web app](#in-the-web-app)) |
 | **Add a machine** | makes a one-time code for enrolling the command line on a computer (see [Command line](#command-line)) |
 | **Storage** | how much of the storage quota is in use |
 
@@ -277,31 +276,51 @@ deliveries; ID is a delivery id, an item id, `latest` or `latest:KIND`.
 
 - **It never overwrites.** A name already there gets a number (`report (1).pdf`,
   `build-output (1)`), and the receipt lists every rename.
-- **A project folder arrives whole,** `CLAUDE.md`, `.vscode/` and the like inside it included
-  (`drop send` itself leaves `.git` out unless you add `--no-default-excludes`). What is refused
-  (`denied`): anything that would land in a protected folder (`drop get`'s list plus the paths
-  the machine's `agent.toml` adds, in [docs/SETUP.md](docs/SETUP.md), Part H), and an item that
-  is itself named like a file tools load on their own (`CLAUDE.md`, `.claude`, `.mcp.json`,
-  `.vscode`, `.envrc`, `.git`). Send the folder that holds it instead, or fetch it on that
-  machine with `drop get --allow-tool-files`.
+- **A project folder arrives whole,** `CLAUDE.md`, `.vscode/` and the like inside it included,
+  but never a `.git`: a delivery holding a `.git` at any depth, or a git repository's
+  own layout (`HEAD` with `objects` and `refs`), is refused, because a repository runs its own
+  settings and hooks once a tool opens it. `drop send` leaves `.git` out anyway, unless you add
+  `--no-default-excludes`; to move a repository, fetch it on that machine with `drop get` (or
+  push and clone it). What else is refused (`denied`): anything that would land in a protected
+  folder (`drop get`'s list plus the paths the machine's `agent.toml` adds, in
+  [docs/SETUP.md](docs/SETUP.md), Part H), and an item that is itself named like a file tools
+  load on their own (`CLAUDE.md`, `.claude`, `.mcp.json`, `.vscode`, `.envrc`). Send the folder
+  that holds it instead, or fetch it on that machine with `drop get --allow-tool-files`.
 - **Every file is checked** against its checksum before it is put in place. On Windows each file
   gets the Mark of the Web; on Linux a file's executable bit is kept. Nothing is opened or run
   when it arrives. A text sent to a folder is written as a `.txt` file.
 - **A notification writes nothing.** Until the Windows desktop app (M5) there is no pop-up: the
   item is marked "for this device" in a browser that is set to that machine (**Settings**,
-  **This browser is on**), and the receipt reads "Shown on mf-pc with a notification".
+  **This device**, **This browser is on**), and the receipt reads "Shown on mf-pc with a
+  notification".
 - **A queued delivery waits as long as its item lives:** 30 days, or for ever if it is pinned.
   If the item expires first, the receipt reads "Expired before thinkpad came online". Deleting
   the item cancels its deliveries that have not arrived; so does removing the machine.
 
 ### In the web app
 
-The composer's **To:** button chooses where new things go: the feed alone, or a machine's
-folder. A card's **Send to…** sends an item that is already in the feed. On a desktop you can
-also drag files, or a card, onto a machine in the sidebar to send it to that machine's inbox.
+The composer's **To:** button chooses where new things go: the feed alone, a machine's
+notification, or one of its folders. The choice stays until you change it. While you drag files
+over the window it says where they will go ("Drop to send. To: thinkpad › inbox"), and a file
+on its way to a machine names it on its progress card. A card's **Send to…** sends an item that
+is already in the feed. On a desktop you can also drag files, or a card, onto a machine in the
+sidebar to send it to that machine's inbox.
+
 Each card shows a receipt line per delivery, with **Retry** on a failed one and **Cancel** on
-one that has not arrived. Click a machine in the sidebar for its page: whether it is online, the
-folders it accepts, its recent deliveries, and **Remove this machine**.
+one that has not arrived. A delivery that expired before its machine came online is also named
+in a notice above the feed until you **Dismiss** it.
+
+**For this device.** When a browser is set to a machine (**Settings**, **This device**, **This
+browser is on**), items sent to that machine show in its feed with a "for this device" label, a
+ring and a dot, and the sidebar's Feed row counts the unread ones. An item counts as seen once
+its card has been at least half on screen for two seconds while the tab is in front and nothing
+covers it, as soon as you use one of its buttons, or as soon as its preview opens. Seen is kept
+per device: the label stays, the ring, the dot and the count go. The phone layout shows the
+label, ring and dot but no count.
+
+**A machine's page.** Click a machine in the sidebar: whether it is online, **Send something
+here** (sets **To:** to its inbox), how its agent runs, the folders it accepts, its recent
+deliveries, and **Remove this machine**.
 
 ## Limits and lifetimes
 

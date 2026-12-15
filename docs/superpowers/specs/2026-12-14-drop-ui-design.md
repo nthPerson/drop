@@ -97,7 +97,7 @@ the palette in the first stylesheet so the first paint is right.
 | `--on-primary` | `#FFFFFF` | `#18212B` | label or icon on `--primary` |
 | `--sent` | `#DCEBFA` | `#283F58` | cards sent from this device |
 | `--received` | `#FFFFFF` | `#303D4A` | every other card |
-| `--selected` | `#E5EFF9` | `#263B50` | the active sidebar row; hover on secondary actions; the "for this device" label; a drop target |
+| `--selected` | `#E5EFF9` | `#263B50` | the active sidebar row; hover on secondary actions; the "for this device" label (amended 2026-12-15: the unread ring is --primary (owner decision; --selected was not visible against the card)); a drop target |
 | `--border` | `#D6DFE9` | `#394957` | dividers and card edges (decoration only); the fill of a disabled control |
 | `--text` | `#202B38` | `#EAF1F8` | body text, names, every status word |
 | `--muted` | `#505968` | `#B3C2D1` | time, size, placeholder, the outline of a field |

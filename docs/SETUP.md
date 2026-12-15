@@ -575,6 +575,10 @@ in Part H instead (on Windows the agent must be stopped first).
   drop enroll --server https://host.example.ts.net:8443 --name <name> --replace <CODE>
   ```
 
+  If an agent was running on that machine, it still holds the old token: it stops
+  (`bad_token`) and its service leaves it stopped. Start it again with
+  `drop agent service start` (or `drop agent service install`, which also restarts it).
+
 - **A machine that is gone for good** (lost, sold, retired): remove it in the web app. Click it
   in the sidebar's **Machines** list, then **Remove this machine**, then **Remove**. Its token
   stops working at once, deliveries still waiting for it are cancelled, and its agent, if it
@@ -735,18 +739,27 @@ usable).
   `SendTo`, and the PowerShell profile folders in Documents (and in OneDrive).
 - **Dot names in the home folder:** nothing whose name starts with a dot is written straight
   into your home folder, nor into a dot folder of it, unless the root itself is inside that dot
-  folder.
+  folder. In a Windows profile (`C:\Users\<name>`, and off Windows a mounted one, below) the
+  same goes for `AppData`, Windows' own dot folder: nothing is written into it unless the root
+  is inside it.
 - **Files tools load on their own** (`.claude`, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`,
   `.vscode`, `.envrc`, `.git`), three rules:
   - an item that is itself named like one of them is refused;
   - top-level names that would turn the target into a git repository (`HEAD` with `objects` and
-    `refs`, or `HEAD` with `commondir`) are refused;
-  - nothing is written into a target folder that is inside such a folder (the one exception is
-    a Claude Code worktree, `.claude/worktrees/<name>` holding a `.git`).
+    `refs`, or `HEAD` with `commondir`, compared without regard to case) are refused, counting
+    the names already there: a delivery that brings the last missing one is refused too;
+  - nothing is written into a target folder that is inside such a folder (for `drop get` only,
+    one exception: a Claude Code worktree, `--out` inside `.claude/worktrees/<name>` holding a
+    `.git`).
 
   The same names deeper inside a delivered folder are written: that is a project being moved.
-  The agent never lifts any of these rules. `drop get --allow-tool-files` lifts the first two,
-  for you only; it never lifts the third, a protected folder or the dot-name rule.
+  **The agent adds one rule for git:** it never writes a `.git` at any depth of a delivery, nor
+  a folder holding a repository's layout anywhere inside it, nor into a sub-folder that already
+  is one; and the git-layout rule also applies to each folder of a delivery's sub-folder path,
+  so a repository cannot be assembled across several deliveries. To move a repository, fetch it
+  with `drop get` on that machine (it writes a `.git` inside a folder item), or push and clone
+  it. The agent never lifts any of these rules. `drop get --allow-tool-files` lifts the first
+  two, for you only; it never lifts the third, a protected folder or the dot-name rule.
 
 **Off Windows**, on every Linux machine (the host and WSL included), the agent and `drop get`
 also refuse the following. The rules are there for WSL, where Windows' own folders are
@@ -769,6 +782,17 @@ plain Linux machine applies them as well.
 
 So in WSL keep roots off the Windows profile, or put them below its Downloads folder
 (`/mnt/c/Users/<name>/Downloads/...`).
+
+Two gaps between WSL and Windows, so choose roots on the side whose rules you want:
+
+- **A Windows agent writing into a WSL home** (a root such as
+  `\\wsl$\<distribution>\home\<name>\...`) gets none of the Linux home rules above: Windows
+  does not know that folder is a home. Do not put a Windows agent's root there; give the WSL
+  machine its own agent instead.
+- **An agent in WSL writing onto a Windows drive** (`/mnt/c/...`) does not add the Mark of the
+  Web: only an agent running on Windows marks files. Files delivered there open on Windows
+  without the "came from another computer" warning; deliver to the Windows machine itself when
+  that matters.
 
 ### H4. Running, stopping, removing
 
@@ -816,12 +840,20 @@ how many of its top-level names were. Every code the agent can report, and what 
 | `bad_server_url` | the server address in the machine's configuration holds a character Drop will not record on files | enrol the machine again (G4, `--replace`) |
 | `not_connector_safe`, `blocked_type` | only for deliveries Claude's connector (M3) or the phone (M4) asks for: those reach the inbox only, never a script or program | deliver it yourself, from the web app or `drop deliver` |
 | `interrupted` | the agent stopped while writing this delivery | **Retry** |
-| `claim_lost` | the server took the delivery back before the agent finished (rare; the next attempt then reports `interrupted`) | **Retry** |
-| `agent_error` | anything else that went wrong in the agent (an unknown code is reported as this too) | look in the agent's log (`agent.log`, H1), then **Retry** |
+| `agent_error` | anything else that went wrong in the agent (an unknown code is reported as this too), including a full disk or a folder it may not write while the files are being received into the staging folder | look in the agent's log (`agent.log`, H1), fix the cause on the machine, then **Retry** |
 
 A delivery that ends without failing carries one of the server's codes instead: `cancelled`
 (you cancelled it), `item_deleted`, `item_expired` (the item went before the machine took it),
 or `revoked` (the machine was removed).
+
+**Cancelled while it was being received.** The agent asks the server once more, right before
+it puts anything in place, whether the delivery is still its to write. If you cancelled it,
+deleted its item or removed the machine while the files were downloading, nothing is placed:
+the staging folder is removed and the receipt reads "Cancelled — not sent to …" (or the code
+above). If the agent took too long and the server took the delivery back, it is offered again
+and the next attempt reports `interrupted`: **Retry** it. Only a cancel that arrives in the
+moment between that last question and the end of the move can leave files in place under a
+"Cancelled" receipt; the agent's log then names the delivery and how many names it placed.
 
 **Retry** sends a failed delivery again (a new attempt; it still never overwrites); it is
 refused when the item has been deleted or the machine removed. A receipt lists at most 20,000

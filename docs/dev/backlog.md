@@ -31,12 +31,10 @@ These cover the unattended build of M1 to M6.
 Steps that need a Cloudflare login, a claude.ai login, a phone in hand, or a look at a
 Windows desktop. Each milestone adds its own here as it lands.
 
-- [ ] **First, because the machines wait on it:** on lark-server run
-      `sudo tailscale serve --bg --https=8443 http://127.0.0.1:8761` and check
-      `tailscale serve status` (`docs/SETUP.md`, step G3). It needs `sudo`, so the build
-      could not do it. Until it is done only lark-server itself can use the command line
-      (it is enrolled over `http://127.0.0.1:8761`); lark-dev, mf-pc, thinkpad and
-      thinkpad-wsl are not installed yet (step G4, or ask Claude to do them).
+- [x] Publish listener T with `tailscale serve` on lark-server (`docs/SETUP.md`, step G3):
+      done by the owner on 2026-12-15, and lark-dev is enrolled. mf-pc, thinkpad and
+      thinkpad-wsl are installed with M2's rollout (step G4 and Part H, or ask Claude to do
+      them).
 - [ ] Re-run the authenticated smoke check from Part D of `docs/SETUP.md`; it has never
       been confirmed passing with a real Access cookie.
 - [ ] Upload `skills/drop` to claude.ai as a skill and confirm it reaches Claude Code on
@@ -86,8 +84,8 @@ Windows desktop. Each milestone adds its own here as it lands.
   deliver. Types not on the list today: `.website`, `.hlp`, `.gadget`, `.vb`, `.ocx`, `.sys`,
   `.cab`, `.xbap`, `.mht`/`.mhtml`, `.cer`/`.crt`, macro-enabled Office files (`.docm`,
   `.xlsm`, `.pptm`, `.xlam`, `.ppam`), `.dylib`, `.deb`/`.rpm`.
-- **`tailscale serve` on lark-server** needs `sudo`, so only the owner can run it: the first
-  item under "For the owner to do".
+- **`tailscale serve` on lark-server** needs `sudo`, so only the owner can run it: done on
+  2026-12-15 (the first item under "For the owner to do").
 - **The Mark of the Web in Explorer:** the check under "For the owner to do".
 - **`--allow-tool-files` and the home folder.** With the flag, `drop get --out ~` can put a
   top-level `CLAUDE.md` into the home folder, which Claude Code reads for every project below
@@ -102,34 +100,35 @@ Windows desktop. Each milestone adds its own here as it lands.
   Windows (WSL could otherwise reach another folder through one), with the sentence for a
   protected folder; the owner renames such a file.
 - **Windows `drop agent service stop` ends the agent at once**: a delivery being written is
-  reported `interrupted` and needs Retry. The command's help says it finishes the delivery
-  in hand first, which holds on Linux only; a code fix of the help text is planned for the
-  milestone's final wave (docs/SETUP.md H4 already describes both systems).
+  reported `interrupted` and needs Retry. The command's help now says so for each system
+  (docs/SETUP.md H4 describes both).
+- **M3 and the MCP SDK.** The spec (9.2) names the official SDK, whose current version needs
+  `httpx2`, which this project bans; the last SDK on `httpx` stops at an older protocol.
+  Choose between a hand-written dispatcher, lifting the `httpx2` ban, or the older protocol.
 - **Real names in docs/SETUP.md.** Lines written in M0 carry the live web domain and a real
   user name in an `ssh` example (Task 15's review lists them). The repository is public:
   replace them with `drop.example.com` and `owner@host.example.ts.net`, or keep them.
 
 ## Deferred from M2
 
-Found by M2's reviews and left for later on purpose. "Final wave" marks those planned for the
-milestone's final fix wave; strike them when it lands.
+Found by M2's reviews and left for later on purpose. The milestone's final fix wave has landed;
+what it fixed is struck from this list, and what it left is listed here.
 
 Agent and safe writer (`drop/agent/`, `drop/common/`):
 
 - Stop: no stop check at the top of a drain or between the start-up steps, so a hung server
   can hold a stop up to 30 s per request; the signal handler calls `Event.set()` where a plain
-  flag would avoid a tiny deadlock window. (Final wave.)
-- No agent-side cap on an item's total declared size and entry count. (Final wave.)
-- The `claim_lost` sentence says "it will be tried again", although the requeued claim is
-  reported `interrupted`.
+  flag would avoid a tiny deadlock window (stop coherence).
+- A free-space floor before staging: a full disk while receiving is reported as `agent_error`
+  today (AGT-5), with no code of its own.
+- `claim_lost` never reaches a receipt (the server refuses the `fail` of a claim it no longer
+  holds), so its sentence, which says "it will be tried again", is unused.
 - After a refusal whose `fail` call was lost, the requeued attempt is reported `interrupted`,
   not the real code (needs a `refused` journal state).
 - A failed log rotation is retried on every record; the agent drains again on its own
   `claimed` and `delivered` events (two extra requests per delivery).
 - The journal's compaction drops lines with an unknown state, so a downgrade loses records a
   newer version wrote.
-- `perform` does not check that the delivery is an object (`agent_error` instead of
-  `bad_item`).
 - Windows: an install that ended the old agent but could not write the shortcut, or whose
   lock did not free within 10 s, leaves no agent running; the second case reads as a refusal.
 - Windows: the Startup shortcut stores the resolved configuration path (a mapped drive
@@ -138,12 +137,18 @@ Agent and safe writer (`drop/agent/`, `drop/common/`):
   checks, so in a one-write window a stopped agent can be named as running in a terminal
   (safe side, wrong words).
 - `drop doctor` names an unusable root under both `agent_config` and `agent`.
-- The short-name refusal off Windows reads as a protected folder: give it its own sentence in
-  the agent, `drop get` and the web app together. (Final wave.)
+- A sentence per `denied` reason: the short-name refusal off Windows reads as a protected
+  folder; give each reason, the 8.3-shape case included, its own sentence in the agent,
+  `drop get` and the web app together.
 - Refusal reasons are decided per path in manifest order, so a liftable `tool_name` (with the
   flag hint) can be reported before an unliftable `protected` on a later path.
-- A target that already is a git repository layout accepts an item bringing `config` or
-  `hooks/`; a folder item named `commondir` into a target holding `HEAD` is over-refused.
+- A root that already is a git repository layout accepts an item bringing `config` or
+  `hooks/` (the agent refuses a sub-folder that is one, and any `.git`); a folder item named
+  `commondir` into a target holding `HEAD` is over-refused.
+- A root deleted after the agent started is found only when a delivery is written (AGT-6).
+- Staging left by a killed agent waits for the next start's sweep (AGT-7).
+- `.husky` and `.githooks` are not tool folders (AGT-8).
+- `policy.check_target` is dead code, and one line is over the length limit (AGT-9).
 - `write_item`'s clean-up removes the `sub` folders it made by their lexical path; check the
   parent chain before each `rmdir`. Anchoring placement to directory handles (`O_NOFOLLOW`
   folder descriptors, Windows handles) would close the remaining race, at the cost of
@@ -164,14 +169,12 @@ Agent and safe writer (`drop/agent/`, `drop/common/`):
 
 Command line (`drop/cli/`):
 
-- The `name_taken` hint omits `--server URL`, which a machine with no saved server needs.
-  (Final wave.)
 - `drop doctor` could warn when the inbox is the home folder or holds another root.
-  (Final wave candidate.)
-- The skill's rule against sending again names only `drop send` and `drop text`: re-running
-  `drop deliver` after exit 4, 6 or 130 places a second, renamed copy. (Final wave candidate.)
 - The `unknown_root` hint reads `/devices` while handling the refusal; if that read fails, its
-  error (exit 3 or 4) replaces `unknown_root` (exit 5). (Final wave candidate.)
+  error (exit 3 or 4) replaces `unknown_root` (exit 5).
+- Refused aliases are only logged as a count (CLI-8).
+- A 0.3.0 client against a 0.2.0 server says misleading things (CLI-9).
+- Gaps in the skill test's net (CLI-12).
 - `drop agent`: `agent.toml` is read twice; `init` says `created: true` after failing to make a
   folder; `deny add` does not warn when it makes a root unusable; `default_config`'s `environ`
   is unused.
@@ -191,9 +194,6 @@ Server (`drop/server/`):
 - A delivery can be created for an item past its expiry that the sweep has not reached (it
   expires at the next sweep).
 - `deliver` is parsed before `device_required` (422 before 428).
-- The enrolment's alias refusal does not name the holder or suggest `--replace`.
-- A new enrolment emits no event, so an older tab's device list can lack a just-enrolled
-  machine and undo another tab's choice of it. (Final wave candidate.)
 - Browser and phone names are not checked against machines' aliases.
 - Presence: the writer's `shutdown(wait=True)` blocks the event loop in the lifespan; a second
   lifespan drops presence writes (a test-only trap); `record_presence` catches only
@@ -205,6 +205,11 @@ Server (`drop/server/`):
 - The `bad_result` message names the 4,096-character limit but not the entry counts or the
   16 MiB cap; list pages cut renames to 100 with no `renames_truncated` marker.
 - `blobs.py` keeps a private `_fsync_dir`, a second copy of `fsops.fsync_dir`.
+- No `delivery.dismissed` event: another tab keeps a dismissed notice until its next fetch
+  (SRV-2).
+- List pages do not cut `placed` as they cut `renames` (SRV-3).
+- The 0004 keeper rule ignores `revoked_at`.
+- Machines renamed in M1 to names the new rule forbids keep working but cannot be renamed.
 
 Web app (`web/`):
 
@@ -214,7 +219,14 @@ Web app (`web/`):
   catch-up on `pageshow` is unchecked.
 - End-to-end: about 570 access-log lines per run; the readiness check covers W only; a
   possible keep-alive race in `e2e/agent.ts`'s `call()`; the presence test waits out the
-  15 s grace.
+  15 s grace; two end-to-end gaps (WEB1-7).
+- Focus and announcement after "Send something here" (WEB1-4).
+- An older answer can overwrite a newer copy of a card: a per-item request counter (WEB2-3).
+- The feed's upload error wording (ledger 345 #4).
+- Retry the follow on a stream reconnect (ledger 352).
+- An open preview does not follow events.
+- The notices list holds 20.
+- Cards under the sticky notices or the "To:" popover count as on screen.
 
 Tests (`tests/`):
 

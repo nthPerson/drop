@@ -7,8 +7,8 @@ folders between the owner's own devices. Single user. `README.md` explains use a
 ## Where things stand
 
 - **Built (M0, M1, M2):** the server and the web app; listener T, enrolment, the `drop` CLI
-  and the Claude Code skill; per-machine agents and deliveries into their folders. M0 is
-  deployed and live.
+  and the Claude Code skill; per-machine agents and deliveries into their folders. M0 and M1
+  are deployed and live; M2 is built.
 - **Not built:** Claude connector (M3), phone app (M4), Windows desktop (M5), search (M6).
 - The spec is the authority: `docs/superpowers/specs/2026-12-14-drop-design.md`. The milestone
   plan is `docs/superpowers/plans/2026-12-14-drop-development-plan.md`. The interface is
@@ -59,8 +59,10 @@ Things that cost time if you do not know them:
 - CI runs the server tests on **Windows** too. Code under `drop/` must work there: no POSIX-only
   imports at module level, and `os.fsync` only on a handle opened for writing. Tests of bash
   scripts skip on Windows; a test module that imports `fcntl` must do it inside the test.
-- The end-to-end tests start a real server on **port 8760**. Their first run after a change
-  takes about two minutes (cold start), later runs seconds: a slow first run is not a hang.
+- The end-to-end tests start a real server on **ports 8760 and 8761** (W and listener T;
+  `DROP_E2E_PORT=N` moves them to N and N+1, so parallel lanes each pick their own). Their first
+  run after a change takes about two minutes (cold start), later runs seconds: a slow first run
+  is not a hang.
 - Do not install `httpx2`. The Starlette test-client deprecation warning is silenced in
   `pyproject.toml` on purpose.
 

@@ -299,6 +299,6 @@ lives here.
 - `sweep_staging` can remove the staging folder of a write in progress if the write outlasts
   its age limit (one hour): the agent sweeps only at start-up, before any write.
 - `agent_thread` and `agent_thread_refusing` share one journal: a test uses one of them.
-- The official MCP SDK 2.x requires `httpx2`, which this repository does not install (1.30
-  still uses `httpx` but stops at protocol 2025-11-25). M3 therefore hand-rolls the MCP
-  dispatcher and uses `mcp-types` only as a development check.
+- The official MCP SDK 2.x requires `httpx2`, which this repository does not install; the last
+  SDK on `httpx` (1.30) stops at protocol 2025-11-25. How M3 deals with this is an open owner
+  decision (`backlog.md`).
