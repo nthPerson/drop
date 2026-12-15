@@ -21,7 +21,7 @@ Every command takes `--json` and prints one object: `{"ok": true, ...}` or
 | 2 | not found (`not_found`, `unknown_device`) |
 | 3 | this machine's enrolment, token or configuration (`not_enrolled`, `bad_token`, `token_store_unavailable`, `config_unwritable`, …) |
 | 4 | the server cannot be reached or answered wrongly; also `internal`, a bug in drop |
-| 5 | refused by policy or size (`nothing_to_send`, `file_changed`, `item_too_large`, `quota_exceeded`, a refused write, a refused or failed delivery: `delivery_failed`, `unknown_root`, `bad_sub`, …) |
+| 5 | refused by policy or size (`nothing_to_send`, `file_changed`, `item_too_large`, `quota_exceeded`, a refused write, a refused or failed delivery: `delivery_failed`, `delivery_missing`, `unknown_root`, `bad_sub`, …) |
 | 6 | timed out: the machine is online but has not finished the delivery yet (`timed_out`) |
 | 130 | interrupted |
 
@@ -142,12 +142,17 @@ the `id`.
   send again before checking what was created: the item, and its delivery, may exist already.
   Run `drop status <id> --json` for each id the output names (`items`, `deliveries`, the
   hint); if it names none, `drop ls --since 10m --json` lists what arrived in the feed.
+- `delivery_missing` (exit 5): the item was created but its delivery was not. The item is in
+  the feed, so do not send it again: report its id and the hint, check it with
+  `drop status <id> --json`, and, when the user agrees, deliver that same item with
+  `drop deliver <id> --to MACHINE --json`.
 
 ## 6. When a command fails
 
-Report `error.message` and `error.hint` to the user. Act on a hint only when the user agrees,
-except retrying the same command. Never rename, move or change the user's files, settings or
-clock yourself.
+Report `error.message` and `error.hint` to the user. Act on a hint only when the user agrees;
+retrying the same command needs no agreement, except a drop send or drop text: one that ended
+with exit 4, 5, 6 or 130 may have created its item already, so do not run it again; check what
+it created first (§5). Never rename, move or change the user's files, settings or clock yourself.
 
 - Exit 3: only when `error.code` is `not_enrolled`, tell the user to get a code from the web
   app (Settings → Add a machine) and run `drop enroll CODE`. The first time on a machine it

@@ -28,8 +28,18 @@ def _free_port() -> int:
             return port
 
 
+def _python(isolate: bool) -> list[str]:
+    """The interpreter, with `-P` when `isolate` (the working folder is then not on `sys.path`, so
+    nothing planted there can shadow the installed package)."""
+    return [sys.executable, "-P"] if isolate else [sys.executable]
+
+
 class Server:
-    def __init__(self, tmp_path: Path) -> None:
+    """`python -m drop.server.main` on two free ports. `cwd` and `isolate` (`-P`) apply to it and
+    to `enroll_code`; by default it runs from this process's working folder, without `-P`."""
+
+    def __init__(self, tmp_path: Path, *, cwd: Path | None = None, isolate: bool = False) -> None:
+        self.cwd, self.isolate = cwd, isolate
         self.web = self.tail = _free_port()
         while self.tail == self.web:
             self.tail = _free_port()
@@ -43,8 +53,9 @@ class Server:
             self.env.pop(name, None)
         self.http = httpx.Client(trust_env=False, timeout=5)
         with open(self.log, "wb") as log:
-            self.proc = subprocess.Popen([sys.executable, "-m", "drop.server.main"], env=self.env,
-                                         stdout=log, stderr=subprocess.STDOUT)
+            self.proc = subprocess.Popen([*_python(isolate), "-m", "drop.server.main"],
+                                         env=self.env, cwd=cwd, stdout=log,
+                                         stderr=subprocess.STDOUT)
 
     def output(self) -> str:
         return self.log.read_text(encoding="utf-8", errors="replace")
@@ -69,8 +80,8 @@ class Server:
             time.sleep(0.1)
 
     def enroll_code(self) -> str:
-        done = subprocess.run([sys.executable, "-m", "drop.server.admin", "enroll-code"],
-                              env=self.env, capture_output=True, encoding="utf-8",
+        done = subprocess.run([*_python(self.isolate), "-m", "drop.server.admin", "enroll-code"],
+                              env=self.env, cwd=self.cwd, capture_output=True, encoding="utf-8",
                               timeout=CLI_TIMEOUT_S, stdin=subprocess.DEVNULL, check=False)
         assert done.returncode == 0, done.stderr
         return done.stdout.strip()
@@ -96,11 +107,14 @@ def server(tmp_path):
         s.stop()
 
 
-def _cli(tmp_path: Path, server: Server):
+def _cli(tmp_path: Path, server: Server, *, cwd: Path | None = None, isolate: bool = False):
+    """`run(*args) -> (exit code, parsed JSON)`: `python -m drop.cli` with its configuration in
+    `tmp_path / "cfg"`, from `cwd` and with `-P` when `isolate` (by default from this process's
+    working folder, without `-P`)."""
     env = {**os.environ, "DROP_CONFIG_DIR": str(tmp_path / "cfg"), "DROP_TOKEN_STORE": "file"}
 
     def run(*args: str) -> tuple[int, dict]:
-        done = subprocess.run([sys.executable, "-m", "drop.cli", *args], env=env,
+        done = subprocess.run([*_python(isolate), "-m", "drop.cli", *args], env=env, cwd=cwd,
                               capture_output=True, encoding="utf-8", timeout=CLI_TIMEOUT_S,
                               stdin=subprocess.DEVNULL, check=False)
         if server.proc.poll() is not None:

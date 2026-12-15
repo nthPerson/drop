@@ -23,6 +23,7 @@ import pytest
 from drop.agent.files import agent_files
 from drop.agent.policy import save_config
 from drop.agent.status import read_status
+from drop.common.timeutil import now_utc, to_iso
 from drop.server.presence import PRESENCE_GRACE_S
 from tests.test_e2e_cli import Server, _cli
 
@@ -124,27 +125,140 @@ class Web:
             time.sleep(POLL_S)
 
 
+# --- every process this module starts --------------------------------------------------------
+
+
+def _check_isolated(argv, cwd, scratch: Path) -> None:
+    """Refuses (AssertionError) to start anything but `<this python> -P -m …` from `scratch`: with
+    `-P` the working folder is not on `sys.path`, and `scratch` is neither the repository nor the
+    agent's home, so nothing found there can shadow the installed package."""
+    argv = [os.fspath(a) for a in argv]
+    assert argv[:3] == [sys.executable, "-P", "-m"], f"not <python> -P -m: {argv}"
+    assert cwd is not None and Path(cwd).resolve() == scratch.resolve(), \
+        f"started from {cwd}, not the scratch folder {scratch}"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _isolated_processes(e2e_tmp):
+    """While this module runs, every `subprocess.Popen` (and so `subprocess.run`) passes
+    `_check_isolated` first: the server, the enrolment code, the CLI and the agents alike."""
+    scratch = e2e_tmp / "cwd"
+
+    class Guarded(subprocess.Popen):
+        def __init__(self, args, *rest, **kwargs):
+            _check_isolated(args, kwargs.get("cwd"), scratch)
+            super().__init__(args, *rest, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(subprocess, "Popen", Guarded)
+        yield
+
+
+def _stop(proc: subprocess.Popen) -> None:
+    """Ends the process if it still runs: SIGTERM on POSIX, then a kill if it has not gone within
+    `STOP_TIMEOUT_S`. On Windows the process started is the venv's launcher and the interpreter
+    is its child, so the whole tree under its pid is terminated, and waited for."""
+    if proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        _end_tree(proc.pid)
+    else:
+        proc.terminate()
+    try:
+        proc.wait(timeout=STOP_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+def _end_tree(pid: int) -> None:
+    """Windows only: TerminateProcess on `pid` and every process descended from it, each waited
+    for (at most `STOP_TIMEOUT_S`). A process counts as a child only if it was created after its
+    parent, so a reused parent pid never pulls in a stranger."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    class Entry(ctypes.Structure):  # PROCESSENTRY32W
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                    ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+                    ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k32.Process32FirstW.argtypes = k32.Process32NextW.argtypes = [wintypes.HANDLE,
+                                                                ctypes.POINTER(Entry)]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.GetProcessTimes.argtypes = [wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4]
+    k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    query, terminate, synchronize = 0x1000, 0x0001, 0x00100000
+
+    def created(handle) -> int:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not k32.GetProcessTimes(handle, *map(ctypes.byref, times)):
+            return -1
+        return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
+
+    children: dict[int, list[int]] = {}
+    snapshot = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    entry = Entry(dwSize=ctypes.sizeof(Entry))
+    more = k32.Process32FirstW(snapshot, ctypes.byref(entry))
+    while more:
+        children.setdefault(entry.th32ParentProcessID, []).append(entry.th32ProcessID)
+        more = k32.Process32NextW(snapshot, ctypes.byref(entry))
+    k32.CloseHandle(snapshot)
+
+    handles = []  # the tree, parents first
+    todo = [(pid, None)]
+    while todo:
+        p, parent_created = todo.pop()
+        handle = k32.OpenProcess(query | terminate | synchronize, False, p)
+        if not handle:
+            continue  # gone already
+        born = created(handle)
+        if parent_created is not None and born < parent_created:
+            k32.CloseHandle(handle)  # an older process whose parent's pid was reused
+            continue
+        handles.append(handle)
+        todo += [(c, born) for c in children.get(p, []) if c != p]
+    for handle in handles:
+        k32.TerminateProcess(handle, 1)
+    for handle in handles:
+        k32.WaitForSingleObject(handle, STOP_TIMEOUT_S * 1000)
+        k32.CloseHandle(handle)
+
+
 # --- module fixtures ---------------------------------------------------------------------------
 
 
 @pytest.fixture(scope="module")
 def e2e_tmp(tmp_path_factory):
-    return tmp_path_factory.mktemp("e2e")
+    """The module's temp folder, with `cwd`: the scratch folder every process starts in."""
+    tmp = tmp_path_factory.mktemp("e2e")
+    (tmp / "cwd").mkdir()
+    return tmp
 
 
 @pytest.fixture(scope="module")
-def server(e2e_tmp):
-    s = Server(e2e_tmp)
+def server(e2e_tmp, _isolated_processes):
+    s = Server(e2e_tmp, cwd=e2e_tmp / "cwd", isolate=True)
     try:
         s.wait_until_ready()
         yield s
     finally:
+        _stop(s.proc)  # its whole tree on Windows; then M1's stop closes the client
         s.stop()
 
 
 @pytest.fixture(scope="module")
 def cli(e2e_tmp, server):
-    return _cli(e2e_tmp, server)
+    return _cli(e2e_tmp, server, cwd=e2e_tmp / "cwd", isolate=True)
 
 
 @pytest.fixture(scope="module")
@@ -163,7 +277,7 @@ def enrolled_box(e2e_tmp, server, cli):
     code, out = cli("enroll", "--server", f"http://127.0.0.1:{server.tail}", "--name", MACHINE,
                     server.enroll_code(), "--json")
     assert code == 0 and out["device"]["name"] == MACHINE, out
-    for folder in ("inbox", "home", "cwd"):
+    for folder in ("inbox", "home"):
         (e2e_tmp / folder).mkdir()
     save_config(e2e_tmp / "cfg", {"inbox": str(e2e_tmp / "inbox"), "home": str(e2e_tmp / "home")},
                 [], [])
@@ -178,32 +292,28 @@ def _status_path(e2e_tmp: Path) -> Path:
     return agent_files(e2e_tmp / "cfg").status
 
 
-def _stop(proc: subprocess.Popen) -> None:
-    """Ends the process if it still runs: SIGTERM on POSIX (TerminateProcess on Windows), then a
-    kill if it has not gone within `STOP_TIMEOUT_S`."""
-    if proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=STOP_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+_last_stop = [float("-inf")]  # when the last agent of this module stopped (monotonic)
 
 
 @pytest.fixture
 def start_agent(e2e_tmp, enrolled_box, web):
-    """`with start_agent() as proc:` runs `drop agent run` as a process for the block. It enters
-    once the agent's status file says this run is connected and `GET /devices` on W shows the
-    machine online with both its folders reported; it stops the agent when the block ends, and
-    any agent still running when the test ends."""
+    """`with start_agent() as proc:` runs `drop agent run` as a process for the block, and stops
+    it when the block ends (and any agent still running when the test ends). It enters once the
+    agent is connected (`_wait_connected`)."""
     env = {**os.environ, "DROP_CONFIG_DIR": str(e2e_tmp / "cfg"), "DROP_TOKEN_STORE": "file",
            "HOME": str(e2e_tmp / "home"), "USERPROFILE": str(e2e_tmp / "home")}
     status_path = _status_path(e2e_tmp)
     started: list[subprocess.Popen] = []
 
+    def stop(proc: subprocess.Popen) -> None:
+        if proc.poll() is None:
+            _stop(proc)
+            _last_stop[0] = time.monotonic()
+
     @contextmanager
     def start() -> Iterator[subprocess.Popen]:
-        before = (read_status(status_path) or {}).get("pid")
+        before = read_status(status_path)
+        since = to_iso(now_utc())  # `started_at` has whole seconds, as this has
         log = e2e_tmp / f"agent-{next(_agent_runs)}.log"
         with open(log, "wb") as out:
             proc = subprocess.Popen([sys.executable, "-P", "-m", "drop.cli", "agent", "run"],
@@ -211,31 +321,47 @@ def start_agent(e2e_tmp, enrolled_box, web):
                                     stdout=out, stderr=subprocess.STDOUT)
         started.append(proc)
         try:
-            _wait_connected(proc, log, status_path, before, web)
+            _wait_connected(proc, log, status_path, before, since, web)
             yield proc
         finally:
-            _stop(proc)
+            stop(proc)
 
     try:
         yield start
     finally:
         for proc in started:
-            _stop(proc)
+            stop(proc)
 
 
-def _wait_connected(proc: subprocess.Popen, log: Path, status_path: Path, before: int | None,
-                    web: Web) -> None:
+def _wait_connected(proc: subprocess.Popen, log: Path, status_path: Path, before: dict | None,
+                    since: str, web: Web) -> None:
+    """Returns once, polling every `POLL_S` for at most `READY_TIMEOUT_S`:
+    - `GET /devices` on W shows the machine online with both its folders reported;
+    - the status file has been written by this run: `started_at` no earlier than `since`, and
+      the file no longer as it was before the start (a run that began in the same second as the
+      last one is told apart by that);
+    - the online state is this run's: the status file says it connected, or no agent of this
+      module stopped within `PRESENCE_GRACE_S`, so no earlier stream holds the machine online.
+      (The agent skips a status write it cannot make and never repeats `connected`, so the second
+      way ends the wait at the latest `PRESENCE_GRACE_S` after the last stop.)
+    The status file is read only once `/devices` agrees, to keep reads off the agent's writes."""
     deadline = time.monotonic() + READY_TIMEOUT_S
+    identified = connected = False
+    status: dict = {}
     while True:
         if proc.poll() is not None:
             pytest.fail(f"the agent exited ({proc.returncode}); its output is in {log}")
-        status = read_status(status_path) or {}
-        this_run = status.get("pid") not in (None, before)  # each run writes its own pid first
         m = web.machine(MACHINE)
         roots = {r["alias"] for r in (m["agent"] or {}).get("roots", [])}
-        if this_run and status.get("connected") is True and m["online"] is True \
-                and {"inbox", "home"} <= roots:
-            return
+        if m["online"] is True and {"inbox", "home"} <= roots:
+            status = read_status(status_path) or status
+            if not identified and status.get("started_at", "") >= since and status != before:
+                identified = True
+            if identified and status.get("connected") is True:
+                connected = True
+            grace_over = time.monotonic() - _last_stop[0] > PRESENCE_GRACE_S
+            if identified and (connected or grace_over):
+                return
         if time.monotonic() > deadline:
             pytest.fail(f"the agent did not connect within {READY_TIMEOUT_S} s (status {status}, "
                         f"machine {m}); its output is in {log}")
@@ -300,3 +426,25 @@ def test_sigterm_stops_the_agent_cleanly(e2e_tmp, agent_proc, start_agent):
     assert read_status(_status_path(e2e_tmp))["stopped_at"]
     with start_agent():
         assert read_status(_status_path(e2e_tmp))["previous_unclean_stop"] is False
+
+
+# --- every process this module starts is isolated ---------------------------------------------
+
+REPOSITORY = Path(__file__).resolve().parents[2]
+
+
+def test_a_process_without_p_or_outside_the_scratch_folder_is_refused(e2e_tmp):
+    scratch = e2e_tmp / "cwd"
+    _check_isolated([sys.executable, "-P", "-m", "drop.cli", "machines"], scratch, scratch)
+    for argv, cwd in [([sys.executable, "-m", "drop.cli", "machines"], scratch),
+                      ([sys.executable, "-P", "-m", "drop.cli", "machines"], None),
+                      ([sys.executable, "-P", "-m", "drop.cli", "machines"], REPOSITORY),
+                      ([sys.executable, "-P", "-m", "drop.cli", "machines"], e2e_tmp / "home"),
+                      (["python", "-P", "-m", "drop.cli", "machines"], scratch)]:
+        with pytest.raises(AssertionError):
+            _check_isolated(argv, cwd, scratch)
+
+
+def test_this_module_cannot_start_a_process_that_is_not_isolated():
+    with pytest.raises(AssertionError):
+        subprocess.run([sys.executable, "-c", "pass"], check=False)

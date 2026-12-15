@@ -35,7 +35,7 @@ def _commands(text: str) -> list[str]:
 
 def test_every_example_command_parses_and_uses_json():
     cmds = _commands(SKILL.read_text(encoding="utf-8"))
-    assert len(cmds) >= 32
+    assert len(cmds) >= 34
     parser = build_parser()
     for cmd in cmds:
         cmd = QUOTED_HEREDOC.sub("", cmd)
@@ -133,3 +133,18 @@ def test_the_powershell_paragraph_warns_about_a_line_starting_with_the_end_marke
     text = SKILL.read_text(encoding="utf-8")
     assert _said(text, "In PowerShell", "A line of the text that starts with `'@` ends the "
                  "here-string early")
+
+
+def test_delivery_missing_means_deliver_the_existing_item_not_send_it_again():
+    text = SKILL.read_text(encoding="utf-8")
+    assert _said(text, "`delivery_missing`", "do not send", "`drop status <id> --json`",
+                 "`drop deliver <id> --to MACHINE --json`")
+
+
+def test_retrying_the_same_command_never_covers_a_send_that_may_have_created_its_item():
+    text = SKILL.read_text(encoding="utf-8")
+    retry = [p for p in _paragraphs(text) if "retrying the same command" in p.lower()]
+    assert retry, "the skill no longer says when the same command may be retried"
+    for para in retry:
+        assert _said(para, "except a drop send or drop text", "exit 4, 5, 6 or 130",
+                     "do not run it again"), para
