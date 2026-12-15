@@ -47,7 +47,6 @@ def me(
     identity: Annotated[Identity, Depends(require_owner)],
     conn: Annotated[sqlite3.Connection, Depends(db.get_conn)],
 ) -> dict[str, Any]:
-    settings = request.app.state.settings
     device = None
     if identity.device_id is not None:
         row = conn.execute(
@@ -57,18 +56,23 @@ def me(
     return {
         "email": identity.email,
         "device": device,
-        "server": {
-            "chunk_bytes": settings.chunk_bytes,
-            "max_item_bytes": settings.max_item_bytes,
-            "quota_bytes": settings.quota_bytes,
-            "used_bytes": uploads.used_bytes(conn),
-            "expiry_days": settings.expiry_days,
-            # so the web app can refuse a folder before uploading it (drop.common.paths)
-            "max_manifest_entries": MAX_MANIFEST_ENTRIES,
-            "max_path_depth": MAX_DEPTH,
-            "max_segment_bytes": MAX_SEGMENT_BYTES,
-        },
+        "server": server_info(request.app.state.settings, conn),
         "counts": {"pinned": items.pinned_count(conn)},
+    }
+
+
+def server_info(settings: Settings, conn: sqlite3.Connection) -> dict[str, Any]:
+    """The limits and usage a client needs before sending: the `server` object of `/me`."""
+    return {
+        "chunk_bytes": settings.chunk_bytes,
+        "max_item_bytes": settings.max_item_bytes,
+        "quota_bytes": settings.quota_bytes,
+        "used_bytes": uploads.used_bytes(conn),
+        "expiry_days": settings.expiry_days,
+        # so a client can refuse a folder before uploading it (drop.common.paths)
+        "max_manifest_entries": MAX_MANIFEST_ENTRIES,
+        "max_path_depth": MAX_DEPTH,
+        "max_segment_bytes": MAX_SEGMENT_BYTES,
     }
 
 

@@ -81,15 +81,21 @@ class MutationGuard:
             return 403, "bad_origin", "The request did not come from this site."
         if any(v != "same-origin" for v in _header_values(scope, b"sec-fetch-site")):
             return 403, "cross_site", "Cross-site requests are not accepted."
-        method = scope["method"]
-        if method in _BODY_METHODS:
-            allowed = {"application/json"}
-            if method == "PUT" and _UPLOAD_PATH.fullmatch(_route_path(scope)):
-                allowed.add("application/octet-stream")
-            types = [_media_type(v) for v in _header_values(scope, b"content-type")]
-            if len(types) != 1 or types[0] not in allowed:
-                return 415, "bad_content_type", "This content type is not accepted here."
-        return None
+        return content_type_refusal(scope)
+
+
+def content_type_refusal(scope: Scope) -> tuple[int, str, str] | None:
+    """`(status, code, message)` when a request with a body is not JSON (or, for a chunk
+    upload, raw bytes); None when its content type is acceptable or it has no body."""
+    method = scope["method"]
+    if method in _BODY_METHODS:
+        allowed = {"application/json"}
+        if method == "PUT" and _UPLOAD_PATH.fullmatch(_route_path(scope)):
+            allowed.add("application/octet-stream")
+        types = [_media_type(v) for v in _header_values(scope, b"content-type")]
+        if len(types) != 1 or types[0] not in allowed:
+            return 415, "bad_content_type", "This content type is not accepted here."
+    return None
 
 
 class JsonBodyLimit:

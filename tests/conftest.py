@@ -32,6 +32,46 @@ def client(app):
 
 
 @pytest.fixture
+def tailnet_settings(settings):
+    from dataclasses import replace
+
+    return replace(settings, tailnet_users=frozenset({"owner@example.com"}))
+
+
+@pytest.fixture
+def tailnet_app(tailnet_settings, app):
+    """Listener T over `app`'s broker and blob store, so W and T see one database."""
+    from drop.server.app_tailnet import build_tailnet_app
+
+    return build_tailnet_app(tailnet_settings, broker=app.state.broker, blobs=app.state.blobs)
+
+
+@pytest.fixture
+def tclient(tailnet_app):
+    """A tailnet client without a device token."""
+    with TestClient(tailnet_app, base_url="http://127.0.0.1:8761") as c:
+        yield c
+
+
+@pytest.fixture
+def machine(conn):
+    from drop.common.timeutil import now_utc
+    from drop.server import enrollment
+
+    code = enrollment.mint_code(conn, now_utc()).code
+    return enrollment.redeem_code(conn, code, "lark-dev", "linux", now_utc())
+
+
+@pytest.fixture
+def mclient(tailnet_app, machine):
+    """A tailnet client holding `machine`'s token, as the CLI sends it."""
+    with TestClient(tailnet_app, base_url="http://127.0.0.1:8761",
+                    headers={"Authorization": f"Bearer {machine.token}",
+                             "Drop-Client-Version": "0.2.0"}) as c:
+        yield c
+
+
+@pytest.fixture
 def blobs(settings):
     from drop.server.blobs import BlobStore
 

@@ -55,13 +55,18 @@ def create_device(body: JsonObject, conn: Conn) -> dict[str, str]:
     return {"id": device_id, "name": name, "kind": kind}
 
 
-@router.get("/devices")
-def list_devices(conn: Conn) -> dict[str, list[dict[str, Any]]]:
+def list_all(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Every live device, browsers, phones and machines alike, oldest first."""
     rows = conn.execute(
         "SELECT id, name, kind, platform, created_at, last_seen_at FROM devices "
         "WHERE revoked_at IS NULL ORDER BY id"
     ).fetchall()
-    return {"devices": [dict(r) for r in rows]}
+    return [dict(r) for r in rows]
+
+
+@router.get("/devices")
+def list_devices(conn: Conn) -> dict[str, list[dict[str, Any]]]:
+    return {"devices": list_all(conn)}
 
 
 @router.patch("/devices/{device_id}")
