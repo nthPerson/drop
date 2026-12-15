@@ -30,6 +30,12 @@ MESSAGES: dict[str, str] = {
     "interrupted": "The agent stopped while writing this delivery; nothing more was written. "
                    "Retry to send it again.",
     "agent_error": "The agent hit an unexpected error.",
+    # `perform`'s own (`drop.agent.deliver`).
+    "unknown_root": "This machine has no folder by that name.",
+    "not_connector_safe": "Requests from Claude can only reach the inbox.",
+    "bad_item": "The item's description from the server is damaged.",
+    "claim_lost": "The server took this delivery back before it finished; it will be tried "
+                  "again.",
 }
 
 

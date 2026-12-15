@@ -168,3 +168,168 @@ def agent_with_dead_transport(policy_files, agent_environ):
         api = AgentApi(ApiClient(AGENT_URL, "token", http=http))
         yield _build_agent(api, Path(agent_environ["DROP_CONFIG_DIR"]), policy,
                            policy_files.inbox)
+
+
+# --- Task 7: the real `perform` -----------------------------------------------------------------
+
+
+@pytest.fixture
+def real_agent(agent):
+    """Task 6b's `agent`, its `AgentApi`, journal and policy, built with the real `perform`
+    (`drop.agent.deliver.perform`). `real_agent.perform_options` holds keyword arguments added
+    to each call (`progress_every_s`, `platform`)."""
+    from drop.agent import deliver
+    from drop.agent.runner import Agent
+
+    def perform(c):
+        return deliver.perform(c, agent.policy, agent.api, host_url=AGENT_URL,
+                               **real.perform_options)
+
+    real = Agent(agent.api, agent.journal, perform, policy=agent.policy, runs_as="foreground",
+                 status_path=agent.status_path, sleep=agent.sleep)
+    real.perform_options = {}
+    return real
+
+
+@pytest.fixture
+def post_files(dclient, upload_bytes, conn):
+    """`post_files(files, executable=(), deliver=None)`: uploads each file and posts one item of
+    them (`dir` when every path has a folder, else `file` or `files`), delivered to lark-dev with
+    the destination fields in `deliver` when given; returns the item JSON."""
+    def post(files: dict[str, bytes], *, executable=(), deliver: dict | None = None) -> dict:
+        entries = [{"path": path, "sha256": upload_bytes(dclient, data), "size": len(data),
+                    "mode_exec": path in executable} for path, data in files.items()]
+        if all("/" in path for path in files):
+            kind = "dir"
+        else:
+            kind = "file" if len(files) == 1 else "files"
+        body = {"kind": kind, "entries": entries}
+        if deliver is not None:
+            body["deliver"] = {"to": _lark_dev_id(conn), "mode": "folder", "root": "inbox",
+                               "sub": "", **deliver}
+        r = dclient.post("/api/v1/items", json=body)
+        assert r.status_code == 201, r.text
+        return r.json()
+
+    return post
+
+
+@pytest.fixture
+def send_dir(post_files):
+    """`send_dir(files, **dest)`: the files as one item, delivered to lark-dev (its inbox unless
+    `dest` says otherwise); returns the delivery."""
+    def send(files: dict[str, bytes], **dest):
+        return post_files(files, deliver=dest)["deliveries"][0]
+
+    return send
+
+
+@pytest.fixture
+def send_big(send_dir):
+    """`send_big(size, **dest)`: one file of `size` bytes, as `send_dir` sends it."""
+    def send(size: int, **dest):
+        return send_dir({"big.bin": bytes(i % 251 for i in range(size))}, **dest)
+
+    return send
+
+
+class FakeApi:
+    """An in-memory stand-in for `AgentApi` that serves claimed deliveries the real server would
+    never accept. `send(...)` queues one; `receipts` records each `complete` and `fail` as
+    `("complete", result)` or `("fail", code, message)`. Once `lost` is set, `progress` answers
+    False and `complete` and `fail` report nothing, as for a claim the server has taken back."""
+
+    def __init__(self):
+        self.on_renew = None
+        self.queued: list = []
+        self.served: dict[str, dict[int, bytes]] = {}
+        self.receipts: list[tuple] = []
+        self.progress_calls: list[int] = []
+        self.lost = False
+        self.chunk = 1 << 20  # bytes per `sink` call
+
+    def send(self, files: dict[str, bytes], *, root="inbox", sub="", via="cli", mode="folder",
+             kind=None, executable=(), mtime=None, entries=None, served=None):
+        """Queues a delivery of `files` and returns it. `entries` replaces the entries made from
+        `files`; `served` replaces the bytes served for each index."""
+        import hashlib
+
+        from drop.agent.model import Claimed
+        from drop.common.ids import new_id
+
+        item_id = new_id()
+        if entries is None:
+            entries = [{"idx": idx, "path": path, "type": "file", "size": len(data),
+                        "sha256": hashlib.sha256(data).hexdigest(), "mtime": mtime,
+                        "mode_exec": path in executable}
+                       for idx, (path, data) in enumerate(files.items())]
+        if kind is None:
+            kind = "dir" if files and all("/" in p for p in files) else "files"
+        item = {"id": item_id, "kind": kind, "title": "", "text": None, "entries": entries}
+        delivery = {"id": new_id(), "item_id": item_id, "mode": mode, "root": root, "sub": sub,
+                    "status": "claimed", "attempt": 1, "requested_via": via}
+        self.served[item_id] = dict(enumerate(files.values())) if served is None else served
+        self.queued.append(Claimed(delivery, item, new_id()))
+        return delivery
+
+    def pending(self):
+        return [c.delivery for c in self.queued]
+
+    def claim(self, delivery_id):
+        for c in self.queued:
+            if c.delivery["id"] == delivery_id:
+                self.queued.remove(c)
+                return c
+        return None
+
+    def progress(self, c, bytes_done):
+        self.progress_calls.append(bytes_done)
+        if self.on_renew is not None:
+            self.on_renew()
+        return not self.lost
+
+    def complete(self, c, result):
+        if self.lost:
+            return False
+        self.receipts.append(("complete", result))
+        return True
+
+    def fail(self, c, code, message):
+        if self.lost:
+            return False
+        self.receipts.append(("fail", code, message))
+        return True
+
+    def fetch_file(self, item_id, idx, sink):
+        data = self.served[item_id][idx]
+        for at in range(0, len(data), self.chunk):
+            sink(data[at:at + self.chunk])
+
+
+@pytest.fixture
+def fake_api():
+    return FakeApi()
+
+
+@pytest.fixture
+def fake_agent(fake_api, tmp_path):
+    """`fake_agent(policy, **perform_options)`: an `Agent` over `fake_api` with the real
+    `perform`, its journal and status file under `tmp_path`."""
+    from drop.agent import deliver
+    from drop.agent.files import agent_files
+    from drop.agent.journal import Journal
+    from drop.agent.runner import Agent
+
+    def make(policy, **perform_options):
+        files = agent_files(tmp_path / "fake-agent")
+
+        def perform(c):
+            return deliver.perform(c, policy, fake_api, host_url=AGENT_URL, **perform_options)
+
+        def sleep(seconds):
+            raise AssertionError("the agent backed off")
+
+        return Agent(fake_api, Journal(files.journal), perform, policy=policy,
+                     runs_as="foreground", status_path=files.status, sleep=sleep)
+
+    return make

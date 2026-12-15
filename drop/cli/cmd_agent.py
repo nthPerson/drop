@@ -3,6 +3,7 @@
 agent itself, which receives deliveries into those folders until it is stopped."""
 
 import argparse
+import functools
 import os
 import signal
 import sys
@@ -12,13 +13,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from drop.agent import deliver
 from drop.agent import policy as agent_policy
 from drop.agent.api import AgentApi
 from drop.agent.files import agent_files
 from drop.agent.journal import Journal
 from drop.agent.lock import AgentLock
 from drop.agent.log import open_log
-from drop.agent.model import Claimed, DeliveryResult
 from drop.agent.runner import Agent
 from drop.agent.status import write_status
 from drop.cli.errors import (
@@ -335,7 +336,11 @@ def run(args: argparse.Namespace, ctx: Context) -> Result:
     try:
         log_handler = open_log(config_dir)
         try:
-            agent = Agent(AgentApi(api), Journal(files.journal), _perform, policy=policy,
+            agent_api = AgentApi(api)
+            # The server's address is recorded on each file (Windows' Mark of the Web).
+            perform = functools.partial(deliver.perform, policy=policy, api=agent_api,
+                                        host_url=ctx.config().server_url)
+            agent = Agent(agent_api, Journal(files.journal), perform, policy=policy,
                           runs_as=args.runs_as, status_path=files.status, sleep=stop.wait)
             with _stop_on_signals(stop, agent):
                 code = agent.run(stop)
@@ -357,11 +362,6 @@ def run(args: argparse.Namespace, ctx: Context) -> Result:
         raise CliError("server_too_old", "The Drop server is older than this agent needs (0.3.0 "
                        "or newer).", exit_code=EXIT_REFUSED, hint="Update the server first.")
     return Result({"stopped": True}, ["The agent stopped."])
-
-
-def _perform(c: Claimed) -> DeliveryResult | None:
-    """Writing a delivery to disk is not built yet: each one fails as `agent_error`."""
-    raise NotImplementedError
 
 
 @contextmanager
