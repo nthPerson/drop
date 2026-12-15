@@ -31,6 +31,12 @@ These cover the unattended build of M1 to M6.
 Steps that need a Cloudflare login, a claude.ai login, a phone in hand, or a look at a
 Windows desktop. Each milestone adds its own here as it lands.
 
+- [ ] **First, because the machines wait on it:** on lark-server run
+      `sudo tailscale serve --bg --https=8443 http://127.0.0.1:8761` and check
+      `tailscale serve status` (`docs/SETUP.md`, step G3). It needs `sudo`, so the build
+      could not do it. Until it is done only lark-server itself can use the command line
+      (it is enrolled over `http://127.0.0.1:8761`); lark-dev, mf-pc, thinkpad and
+      thinkpad-wsl are not installed yet (step G4, or ask Claude to do them).
 - [ ] Re-run the authenticated smoke check from Part D of `docs/SETUP.md`; it has never
       been confirmed passing with a real Access cookie.
 - [ ] Upload `skills/drop` to claude.ai as a skill and confirm it reaches Claude Code on
