@@ -7,7 +7,8 @@ only: as an item's own top-level name landing directly in the destination, and a
 destination folder itself (except the `.claude/worktrees/<name>` run of a Claude Code worktree,
 which the caller vouches for). The same names deeper inside a folder item are written: that is a
 project being moved, inert until someone opens it. Top-level names that would give the
-destination a bare git repository (`HEAD`, `objects`, `refs`) are refused as well.
+destination a git repository (`HEAD` with `objects` and `refs`, or `HEAD` with `commondir`) are
+refused as well.
 
 Every refusal is `WriteRefused("denied", <reason>)`, the reason one of `REASONS`.
 """
@@ -24,8 +25,10 @@ from drop.common.names import name_keys
 TOOL_NAMES = frozenset({".claude", "claude.md", "claude.local.md", ".mcp.json", ".vscode", ".envrc",
                         ".git"})
 _TOOL_KEYS = [name_keys(name) for name in TOOL_NAMES]
-# What git takes for a bare repository when it finds all three in a folder.
-_GIT_LAYOUT_KEYS = [name_keys(name) for name in ("HEAD", "objects", "refs")]
+# Name sets git takes for a repository when it finds one in a folder: a bare repository, and
+# one whose `commondir` file points at another folder holding `objects` and `refs`.
+_GIT_LAYOUTS = [[name_keys(name) for name in layout]
+                for layout in (("HEAD", "objects", "refs"), ("HEAD", "commondir"))]
 _CLAUDE_KEYS, _WORKTREES_KEYS = name_keys(".claude"), name_keys("worktrees")
 
 # The `detail` of a `denied` refusal.
@@ -141,7 +144,8 @@ def check(target: PurePath, rels: list[str], denied_paths: Sequence[PurePath], *
     - `home_dotfile`: either target is one of `homes` and a rel's first segment starts with `.`;
     - `tool_name`, unless `allow_tool_files`: a rel's first segment in `TOOL_NAMES`;
     - `git_layout`, unless `allow_tool_files`: the first segments, with the names `existing` in
-      the target, would hold `HEAD`, `objects` and `refs`, and the item brings one of them.
+      the target, would hold `HEAD` with `objects` and `refs`, or `HEAD` with `commondir`, and
+      the item brings one of the names of a layout it completes.
 
     Names and paths compare by both `name_keys`; `allow_tool_files` lifts only the last two.
     """
@@ -188,8 +192,9 @@ def _completes_git_layout(tops: list[str], existing: Collection[str]) -> bool:
     def has(names: Collection[str], keys: tuple[str, str]) -> bool:
         return any(_same(name, keys) for name in names)
 
-    brings = any(has(tops, keys) for keys in _GIT_LAYOUT_KEYS)
-    return brings and all(has(tops, keys) or has(existing, keys) for keys in _GIT_LAYOUT_KEYS)
+    return any(any(has(tops, keys) for keys in layout)
+               and all(has(tops, keys) or has(existing, keys) for keys in layout)
+               for layout in _GIT_LAYOUTS)
 
 
 def _path_keys(path: str) -> tuple[str, str]:

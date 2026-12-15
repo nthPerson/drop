@@ -851,3 +851,14 @@ def test_with_real_paths_adds_where_a_link_leads(tmp_path):
     symlink(real, link, target_is_directory=True)
     assert with_real_paths([link / ".ssh"]) == [link / ".ssh", real.resolve() / ".ssh"]
     assert with_real_paths([real]) == [real]
+
+
+def test_a_commondir_repository_is_refused_in_one_item_or_across_two(root):
+    item = {"HEAD": b"ref: refs/heads/main\n", "commondir": b"x\n", "x/objects/ab": b"o",
+            "x/refs/heads/main": b"0" * 40, "x/config": b"[core]\n"}
+    assert refused_write(root, item) == "git_layout"
+    assert after(root) == []
+    write(root, {"HEAD": b"ref: refs/heads/main\n"})
+    assert refused_write(root, {"commondir": b"x\n"}) == "git_layout"
+    write(root, {"commondir": b"x\n"}, allow_tool_files=True)
+    assert sorted(os.listdir(root)) == ["HEAD", "commondir"]

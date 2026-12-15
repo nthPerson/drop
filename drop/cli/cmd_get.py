@@ -70,8 +70,8 @@ _DENIED = {
     "home_dotfile": (("A name starting with a dot would land straight in your home folder, where "
                       "shells and tools read such files on their own"),
                      "Choose another folder for --out, such as your Downloads folder."),
-    "git_layout": (("This item would give this folder HEAD, objects and refs, which git takes "
-                    "for a repository and would use on its own"),
+    "git_layout": (("This item would give this folder HEAD with objects and refs, or HEAD with "
+                    "commondir, which git takes for a repository and would use on its own"),
                    ("Choose another folder for --out; if it is your own repository, write it "
                     "anyway: drop get <id> --out DIR --allow-tool-files.")),
 }
@@ -85,7 +85,8 @@ def register(subparsers: Any) -> None:
     p.add_argument("--allow-tool-files", action="store_true",
                    help=("write an item named like a file tools load on their own (CLAUDE.md, "
                          ".claude, .mcp.json, .vscode, .envrc, .git) straight into --out, or one "
-                         "that gives --out a git repository's HEAD, objects and refs, for moving "
+                         "that makes --out a git repository (HEAD with objects and refs, or "
+                         "HEAD with commondir), for moving "
                          "your own project; it never allows writing into such a folder or a "
                          "protected one (~/.ssh, startup folders, shell start-up files), nor a "
                          "dot name straight into your home folder"))

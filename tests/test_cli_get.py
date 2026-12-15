@@ -458,3 +458,13 @@ def test_relative_config_and_home_folders_keep_their_protection(tmp_path, monkey
     assert (tmp_path / "cfg").resolve() in [p for p in paths]
     assert (tmp_path / "h" / ".ssh").resolve() in [p for p in paths]
     assert cmd_get._home(ctx) == (tmp_path / "h").resolve()
+
+
+def test_a_commondir_layout_says_why(enrolled_cli, mclient, upload_bytes, tmp_path):
+    out = tmp_path / "out"; out.mkdir()
+    (out / "HEAD").write_bytes(b"ref: refs/heads/main\n")
+    _post_dir(mclient, upload_bytes, ["commondir"], kind="file")
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    error = r.out["error"]
+    assert (r.code, error["code"]) == (5, "denied") and "(git_layout)" in error["message"]
+    assert "commondir" in error["message"] and "--allow-tool-files" in error["hint"]

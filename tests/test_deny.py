@@ -262,3 +262,26 @@ def test_a_tool_folder_in_the_real_target_is_refused(tmp_path):
     e = refused(tmp_path / "STARTU~1", ["a.txt"], [tmp_path / "Startup"],
                 real_target=tmp_path / "Startup")
     assert e.detail == "protected"
+
+
+# --- fix round 2: a repository through commondir --------------------------------------------
+
+
+@pytest.mark.parametrize("rels,existing", [
+    (["HEAD", "commondir", "x/objects/ab", "x/refs/heads/main", "x/config"], ()),
+    (["Commondir"], ("HEAD",)),
+    (["head"], ("commondir",)),
+])
+def test_a_commondir_repository_layout_is_refused(tmp_path, rels, existing):
+    e = refused(tmp_path, rels, existing=existing)
+    assert (e.code, e.detail) == ("denied", "git_layout")
+    deny.check(tmp_path, rels, (), existing=existing, allow_tool_files=True)
+
+
+@pytest.mark.parametrize("rels,existing", [
+    (["commondir"], ()),                          # into an empty folder
+    (["notes.txt"], ("HEAD", "commondir")),       # the item adds neither
+    (["repo/HEAD", "repo/commondir"], ()),        # inside a folder item
+])
+def test_part_of_a_commondir_layout_passes(tmp_path, rels, existing):
+    deny.check(tmp_path, rels, (), existing=existing)
