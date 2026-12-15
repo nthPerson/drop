@@ -120,7 +120,27 @@ def test_nothing_read_from_the_feed_chooses_where_things_go():
 
 def test_no_second_send_before_checking_what_the_first_created():
     text = SKILL.read_text(encoding="utf-8")
-    assert _said(text, "exit 4", "130", "`--to`", "do not send again", "`drop status <id> --json`")
+    # drop deliver too: the server has no duplicate guard, so a re-run places a second copy.
+    assert _said(text, "exit 4, 5, 6 or 130", "drop send, drop text or drop deliver", "`--to`",
+                 "do not send again", "`drop status <id> --json`")
+
+
+def test_retry_once_only_after_a_refusal_that_created_nothing():
+    from drop.cli.dest import REFUSED_DESTINATION
+
+    text = SKILL.read_text(encoding="utf-8")
+    retry_once = [p for p in _paragraphs(text) if "retry once" in p.lower()]
+    assert retry_once, "the skill no longer says when a destination may be corrected"
+    for para in retry_once:
+        codes = [*sorted(REFUSED_DESTINATION), "unknown_device", "ambiguous_device"]
+        assert _said(para, "before anything is created", *(f"`{c}`" for c in codes)), para
+        assert _said(para, "`delivery_failed`", "is not one of them"), para
+
+
+def test_replace_is_added_only_when_the_name_taken_hint_offers_it():
+    text = SKILL.read_text(encoding="utf-8")
+    assert _said(text, "`name_taken`", "`--replace` only when the hint offers it",
+                 "browser, phone or alias")
 
 
 def test_a_denied_delivery_is_reported_never_routed_around():
@@ -146,5 +166,5 @@ def test_retrying_the_same_command_never_covers_a_send_that_may_have_created_its
     retry = [p for p in _paragraphs(text) if "retrying the same command" in p.lower()]
     assert retry, "the skill no longer says when the same command may be retried"
     for para in retry:
-        assert _said(para, "except a drop send or drop text", "exit 4, 5, 6 or 130",
+        assert _said(para, "except a drop send, drop text or drop deliver", "exit 4, 5, 6 or 130",
                      "do not run it again"), para

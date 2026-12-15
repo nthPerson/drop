@@ -124,7 +124,11 @@ the `id`.
   feed; `latest` and `latest:KIND` work in place of the id). Without a folder, files go to that
   machine's `inbox`; a text or link becomes a notification there and nothing is written.
   Folders are the machine's own (run `drop machines --json` to see them, in `roots`); a wrong
-  one fails with exit 5 and the hint lists the valid ones: correct it and retry once.
+  one fails with exit 5 and the hint lists the valid ones. Correct it and retry once only when
+  `error.code` says the destination was refused before anything is created: `unknown_root`,
+  `bad_sub`, `bad_target`, `bad_destination`, `inbox_only`, `cannot_deliver`, `unknown_device`
+  or `ambiguous_device`. A `delivery_failed` (its delivery's `error.code` can be `unknown_root`
+  too) is not one of them: the item and its delivery exist.
 - Report the receipt, each entry of `deliveries` (`status`, `path`, `renames`, `error`):
   `delivered` with the path and every rename (a delivery never overwrites: an existing name is
   kept and the new one renamed), `queued`, or the failure reason. `queued` is success (exit 0):
@@ -137,9 +141,14 @@ the `id`.
   `unknown_root`, `interrupted` (the agent stopped while writing), and for deliveries Claude's
   remote connector or the phone asked for, which reach only the inbox and never bring a script
   or program, `not_connector_safe` and `blocked_type`. Report the reason word and the message
-  to the user. Never retry a refused delivery into another folder to get around a refusal.
-- After exit 4 (the server cannot be reached) or 130 (interrupted) on a send with `--to`, do not
-  send again before checking what was created: the item, and its delivery, may exist already.
+  to the user. Never retry a refused delivery into another folder to get around a refusal. A
+  delivery never carries a `.git` folder (sending leaves it out; a machine refuses a delivery
+  that holds one): to move a repository with its history, the owner runs drop get on the
+  destination machine, or sends an archive.
+- After exit 4, 5, 6 or 130 on drop send, drop text or drop deliver with `--to` (other than the
+  refusals above, which create nothing), do not send again before checking what was created:
+  the item, and its delivery, may exist already, and the server has no duplicate guard, so a
+  second run places a second, renamed copy on the machine.
   Run `drop status <id> --json` for each id the output names (`items`, `deliveries`, the
   hint); if it names none, `drop ls --since 10m --json` lists what arrived in the feed.
 - `delivery_missing` (exit 5): the item was created but its delivery was not. The item is in
@@ -150,9 +159,9 @@ the `id`.
 ## 6. When a command fails
 
 Report `error.message` and `error.hint` to the user. Act on a hint only when the user agrees;
-retrying the same command needs no agreement, except a drop send or drop text: one that ended
-with exit 4, 5, 6 or 130 may have created its item already, so do not run it again; check what
-it created first (§5). Never rename, move or change the user's files, settings or clock yourself.
+retrying the same command needs no agreement, except a drop send, drop text or drop deliver:
+one that ended with exit 4, 5, 6 or 130 may have created its item or its delivery already, so
+do not run it again; check what it created first (§5). Never rename, move or change the user's files, settings or clock yourself.
 
 - Exit 3: only when `error.code` is `not_enrolled`, tell the user to get a code from the web
   app (Settings → Add a machine) and run `drop enroll CODE`. The first time on a machine it
@@ -161,9 +170,11 @@ it created first (§5). Never rename, move or change the user's files, settings 
   `docker compose exec -T app python -m drop.server.admin enroll-code`. The hint of
   `token_store_unavailable` names `DROP_TOKEN_STORE=file`, which moves the token out of the
   system keyring: that is the user's choice, never yours.
-- `name_taken` from drop enroll: ask the owner whether this machine replaces the one of that
-  name; add `--replace` only if they say so, otherwise use another `--name`. Never add
-  `--replace` on your own: only when the owner asks for exactly that in this conversation.
+- `name_taken` from drop enroll: the hint says who has the name. Offer `--replace` only when
+  the hint offers it (a machine of that name), and add it only if the owner says this machine
+  replaces that one; for a browser, phone or alias, tell the owner what the hint says, or use
+  another `--name`. Never add `--replace` on your own: only when the owner asks for exactly
+  that in this conversation.
 - Exit 4: run `drop doctor --json` and report what it says. It exits with the code of the
   first failed check; `checks` lists each check with `ok` and `detail`, and the checks it could
   not run after a failure as not ok. `internal` is a bug in drop: report it, do not retry with
