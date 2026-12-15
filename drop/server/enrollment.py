@@ -18,6 +18,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 
+from drop.common.destinations import MACHINE_NAME
 from drop.common.ids import new_id
 from drop.common.timeutil import now_utc, to_iso
 from drop.server import db
@@ -29,7 +30,6 @@ log = logging.getLogger(__name__)
 
 CODE_TTL = timedelta(minutes=10)
 CODE_PURGE_AFTER = timedelta(days=1)  # past its expiry
-MACHINE_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 TOKEN_SHAPE = re.compile(r"drop_[A-Za-z0-9_-]{43}")
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # base32 without I, L, O and U
