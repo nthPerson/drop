@@ -120,9 +120,9 @@ of its own.
 
 ### Install and enrol
 
-1. In the web app, **Settings**, **Add a machine**, **Create a code**. It shows the code, the
-   install line and the enrol command; each has a **Copy** button. The code works once, for ten
-   minutes.
+1. In the web app, **Settings**, **Add a machine**, **Create a code**. It shows the code, then
+   the install line and the enrol command, each of those two with a **Copy** button. The code
+   works once, for ten minutes.
 2. On the machine, with [uv](https://docs.astral.sh/uv/) installed and its tool folder
    (`~/.local/bin`) on `PATH`:
 
@@ -131,7 +131,7 @@ of its own.
    ```
 
    ```bash
-   drop enroll --server https://host.example.ts.net:8443 <CODE>
+   drop enroll --server https://host.example.ts.net:8443 --name <NAME> <CODE>
    ```
 
    ```bash
@@ -142,7 +142,10 @@ of its own.
    terminal. [docs/SETUP.md](docs/SETUP.md), step G4, has blocks for Linux and Windows that also
    install uv and work in the same terminal.
 
-The machine is named after its host name unless you pass `--name`. On Linux the token is kept in
+`<NAME>` is lower-case letters, digits and hyphens, and no other machine's name: a machine
+enrolled under a name another machine already holds takes that name over, and the other machine
+is signed out. Without `--name` the machine is named after its host name; WSL shares its Windows
+host's name, so inside WSL the default is `<host>-wsl`. On Linux the token is kept in
 a file only you can read; on Windows, in Windows Credential Manager. [docs/SETUP.md](docs/SETUP.md),
 step G4, has the details: per-system install commands, machines reached over SSH, Windows
 sessions where Credential Manager is not available (`DROP_TOKEN_STORE=file`), upgrading, and what
@@ -152,8 +155,8 @@ to do about a lost machine.
 
 | Command | What it does |
 | --- | --- |
-| `drop send PATH...` | sends files and folders as one item. `--note T` gives it a title, `--pin` keeps it, `--exclude PATTERN` leaves out matching names |
-| `drop text "..."` | sends a note or a link; `drop text -` reads it from stdin. `--pin` keeps it |
+| `drop send PATH...` | sends files and folders: the loose files named together are one item, and each folder is an item of its own. `--note T` gives each item a title, `--pin` keeps them, `--exclude PATTERN` leaves out matching names |
+| `drop text 'TEXT'` | sends a note or a link; `drop text -` reads it from stdin, which suits any text (single quotes only when it holds no `'`; never double quotes, where the shell expands `$` and backticks). `--pin` keeps it |
 | `drop ls` | lists the feed, newest first. `--limit N` (1 to 100, default 20), `--kind text,link,file,files,dir,image`, `--from DEVICE`, `--since 2h` (or `30m`, `3d`, `2w`, a date or a time), `--pinned` |
 | `drop show REF` | shows one item: its details, its files and its text |
 | `drop get REF` | writes an item's files, or its text as a `.txt` file, into the current folder; `--out DIR` names another existing folder |
@@ -173,14 +176,16 @@ to do about a lost machine.
   `notes (1).txt`, and it tells you. It never sets an executable bit, and it checks every file
   against its checksum before putting it in place. It names files the same way on every system,
   so an item lands with the same names on Linux and Windows. On Windows it marks each file as
-  downloaded from the internet (the Mark of the Web), and refuses to write to a drive that
-  cannot hold that mark (FAT32, exFAT).
+  downloaded from the internet (the Mark of the Web). On a drive that cannot hold that mark
+  (FAT32, exFAT) it fails with `write_failed`: get the item into a folder on an NTFS drive, then
+  copy it from there.
 - **Text from the feed is fenced off.** In `ls` previews and `show`, the text of an item is
   wrapped as `<drop-item-BOUNDARY id="..." sender="...">` ... `</drop-item-BOUNDARY>`, where
   BOUNDARY is 16 random hexadecimal characters, new each time. Whatever the text says, it cannot
   close the wrapper or fake one, so a program reading the output (Claude Code in particular) can
   tell what came from the feed: data, never instructions. Control and bidi characters are shown
-  as visible escapes, so received text cannot move the cursor or reorder a line.
+  as visible escapes (in `--json` output, as `\uXXXX`), so received text cannot move the cursor
+  or reorder a line.
 
 ### For scripts: `--json` and exit codes
 
@@ -191,10 +196,10 @@ Progress and messages for people go to stderr.
 | Exit | Meaning |
 | --- | --- |
 | 0 | done |
-| 1 | usage: a wrong argument, a reference that is not one, `--out` that is not a folder |
+| 1 | usage: a wrong argument, a reference that is not one, `--out` that is not a folder, a `--from` name that fits several devices |
 | 2 | not found: no such item or device |
 | 3 | sign-in: not enrolled, the token was refused, or the token cannot be stored |
-| 4 | the server cannot be reached, or failed |
+| 4 | the server cannot be reached, or failed; also `internal`, a bug in drop |
 | 5 | refused by a rule or a size: too large, no room, client too old, a write `get` will not make |
 | 6 | timed out waiting (reserved; nothing uses it yet) |
 | 130 | interrupted (Ctrl-C) |

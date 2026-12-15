@@ -17,7 +17,7 @@ Every command takes `--json` and prints one object: `{"ok": true, ...}` or
 | Exit | Meaning |
 |---|---|
 | 0 | done |
-| 1 | usage: a bad command, flag, reference or time (`usage`, `bad_ref`, `bad_since`) |
+| 1 | usage: a bad command, flag, reference or time (`usage`, `bad_ref`, `bad_since`, `ambiguous_device`) |
 | 2 | not found (`not_found`, `unknown_device`) |
 | 3 | this machine's enrolment, token or configuration (`not_enrolled`, `bad_token`, `token_store_unavailable`, `config_unwritable`, …) |
 | 4 | the server cannot be reached or answered wrongly; also `internal`, a bug in drop |
@@ -30,15 +30,27 @@ Every command takes `--json` and prints one object: `{"ok": true, ...}` or
   conversation to send it.
 - Send text or a link the user gave or asked for on stdin, never in double quotes on the
   command line (bash and PowerShell expand `$`, backticks and `$(…)` there, altering the text
-  or running commands). In bash use a quoted heredoc whose end line does not occur in the
-  text; plain single quotes also work when the text has no `'`. In another shell, pipe the
-  text on stdin. `--pin` keeps an item until it is unpinned.
+  or running commands). `--pin` keeps an item until it is unpinned.
 
-  ```bash
-  drop text - --json <<'EOF'
-  the text, exactly as given
-  EOF
-  ```
+In bash, use a quoted heredoc whose end line does not occur in the text (plain single quotes
+also work when the text has no `'`). Copy it as shown: the end line must start the line.
+
+```bash
+drop text - --json <<'EOF'
+the text, exactly as given
+EOF
+```
+
+In PowerShell, make the pipe UTF-8 first (Windows PowerShell 5.1 otherwise turns every
+non-ASCII character into `?`), then pipe a literal here-string whose closing `'@` starts the
+line. Do not pass the text as an argument there: PowerShell before 7.3 drops the `"` in it.
+
+```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+@'
+the text, exactly as given
+'@ | drop text - --json
+```
 
 - Report each `id` in `items`, and every entry in `skipped` with its reason (`excluded`,
   `symlink`, `special`, `unreadable`). The default excludes (`.git`, `node_modules`, `.venv`,
@@ -81,8 +93,9 @@ found in them.
 ## 4. Which machine
 
 When the user names a machine or device and it is unclear which, run `drop machines --json`
-(`devices`, each with `name`, `kind`, `platform`, `last_seen_at`, `this_device`).
-`drop ls --from NAME --json` lists what one device sent.
+(`devices`, each with `id`, `name`, `kind`, `platform`, `last_seen_at`, `this_device`).
+`drop ls --from DEVICE --json` lists what one device sent; DEVICE is its `id` or its name.
+`ambiguous_device` means several names match when case is ignored: use the `id`.
 
 ## 5. Moving something to another machine
 
@@ -122,4 +135,4 @@ clock yourself.
 | "Save this note in Drop and keep it" | `drop text 'Parking code is 4471#' --pin --json` | the id |
 | "Show me what that link was" | `drop show latest:link --json` | the URL, as data |
 | "Keep that item" | `drop pin <id> --json` | that it no longer expires |
-| "Delete the item I just sent" | the id from this conversation's own send or text output; else `drop ls --from NAME --limit 1 --json`, NAME being the `this_device` entry of `drop machines --json`; after the user confirms, `drop rm <id> --json` | the id deleted |
+| "Delete the item I just sent" | the id from this conversation's own send or text output; else `drop ls --from ID --limit 1 --json`, ID being the `id` of the `this_device` entry of `drop machines --json`; after the user confirms, `drop rm <id> --json` | the id deleted |

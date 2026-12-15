@@ -62,3 +62,23 @@ def test_every_code_and_field_named_is_one_the_cli_uses():
     source = "\n".join(p.read_text(encoding="utf-8") for p in CLI_SOURCES)
     for code in named:
         assert f'"{code}"' in source, code
+
+
+def _fenced_blocks(text: str) -> list[str]:
+    return re.findall(r"^ *```[a-z]*\n(.*?)^ *```", text, re.DOTALL | re.MULTILINE)
+
+
+def test_here_documents_end_at_the_start_of_a_line():
+    # A model copies the example as shown: an indented `  EOF` does not end a bash heredoc, and
+    # an indented `'@` does not end a PowerShell here-string, so the text would gain that line.
+    blocks = _fenced_blocks(SKILL.read_text(encoding="utf-8"))
+    heredocs = [b for b in blocks if "<<'EOF'" in b]
+    here_strings = [b for b in blocks if "@'\n" in b]
+    assert heredocs and here_strings
+    for block in heredocs:
+        assert not re.search(r"^\s+EOF\s*$", block, re.MULTILINE), block
+        assert re.search(r"^EOF$", block, re.MULTILINE), block
+    for block in here_strings:
+        assert not re.search(r"^\s+'@", block, re.MULTILINE), block
+        assert re.search(r"^'@ \| drop text - --json$", block, re.MULTILINE), block
+        assert "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)" in block
