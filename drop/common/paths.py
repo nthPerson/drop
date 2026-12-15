@@ -11,6 +11,11 @@ MAX_FILENAME_CHARS = 200
 # Bidirectional overrides and isolates: refused in paths, escaped on a terminal (drop.cli).
 BIDI_CHARS = frozenset(chr(c) for c in (*range(0x202A, 0x202F), *range(0x2066, 0x206A)))
 _DRIVE = re.compile(r"[A-Za-z]:")
+# Where Windows keeps a user's roaming application data, below the profile, and the folder in it
+# that holds Drop's configuration there (`drop.cli.config.config_dir`; `drop.common.deny`
+# protects it below a Windows profile reached off Windows).
+WINDOWS_APPDATA = ("AppData", "Roaming")
+WINDOWS_CONFIG_FOLDER = "Drop"
 
 
 class PathError(ValueError):

@@ -258,7 +258,7 @@ def roots_add(args: argparse.Namespace, ctx: Context) -> Result:
     if not os.path.isdir(real):
         raise CliError("not_a_directory", f"{args.path} is not an existing folder.",
                        exit_code=EXIT_USAGE, hint="Create the folder first.")
-    reason = agent_policy.root_refusal(lexical, real, policy.deny)
+    reason = agent_policy.root_refusal(lexical, real, policy.deny, platform=place["platform"])
     if reason is not None:
         raise CliError("denied", f"{args.path} {agent_policy.ROOT_REFUSALS[reason]}, so it "
                        "cannot be a root.", exit_code=EXIT_REFUSED, hint="Choose another folder.")

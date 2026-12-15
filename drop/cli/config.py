@@ -18,6 +18,7 @@ from drop.cli.errors import ENROLL_HINT, EXIT_AUTH, CliError, not_enrolled
 
 # Under its old name, which tests replace to make one write fail.
 from drop.common.fsops import write_atomically as _write_atomically
+from drop.common.paths import WINDOWS_APPDATA, WINDOWS_CONFIG_FOLDER
 
 CONFIG_FILE = "config.json"
 TOKEN_FILE = "token"
@@ -31,8 +32,8 @@ def config_dir(environ: Mapping[str, str], platform: str = sys.platform) -> Path
         return Path(environ["DROP_CONFIG_DIR"])
     if platform == "win32":
         appdata = environ.get("APPDATA")
-        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
-        return base / "Drop"
+        base = Path(appdata) if appdata else Path.home().joinpath(*WINDOWS_APPDATA)
+        return base / WINDOWS_CONFIG_FOLDER
     if environ.get("XDG_CONFIG_HOME"):
         return Path(environ["XDG_CONFIG_HOME"]) / "drop"
     home = Path(environ["HOME"]) if environ.get("HOME") else Path.home()

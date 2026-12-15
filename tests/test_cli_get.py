@@ -468,3 +468,12 @@ def test_a_commondir_layout_says_why(enrolled_cli, mclient, upload_bytes, tmp_pa
     error = r.out["error"]
     assert (r.code, error["code"]) == (5, "denied") and "(git_layout)" in error["message"]
     assert "commondir" in error["message"] and "--allow-tool-files" in error["hint"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows resolves short names itself")
+def test_get_into_a_folder_named_like_a_short_name_is_refused(enrolled_cli, tmp_path):
+    enrolled_cli("text", "x", "--json")
+    out = tmp_path / "PROGRA~1"; out.mkdir()
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    assert (r.code, r.out["error"]["code"]) == (5, "denied")
+    assert list(out.iterdir()) == []

@@ -31,6 +31,9 @@ ROOT_REFUSALS = {
                  "folders or Drop's own configuration)",
     "tool_folder": "is inside a folder that tools load on their own (such as .claude, .git or "
                    ".vscode)",
+    # Off Windows only: no deny rule can see past a short name to the folder it stands for.
+    "short_name": "names a folder by a Windows short name (such as PROGRA~1), behind which Drop "
+                  "cannot see where it leads; give the folder's long name instead",
 }
 
 # Shortcuts, executables, scripts and libraries: a connector-requested delivery never brings one.
@@ -271,25 +274,29 @@ def locate(configured: str, *, home: Path, environ: Mapping[str, str],
         return lexical, lexical
 
 
-def root_refusal(lexical: Path, real: Path, denied: tuple[PurePath, ...]) -> str | None:
-    """`protected` or `tool_folder` when a root at `lexical` (really at `real`) could never take
-    a delivery, else None."""
+def root_refusal(lexical: Path, real: Path, denied: tuple[PurePath, ...], *,
+                 platform: str = sys.platform) -> str | None:
+    """`protected`, `tool_folder` or (off Windows) `short_name` when a root at `lexical` (really
+    at `real`) could never take a delivery, else None. Each is a key of `ROOT_REFUSALS`."""
+    if platform != "win32" and any(deny.SHORT_NAME.fullmatch(name)
+                                   for path in (lexical, real) for name in path.parts):
+        return "short_name"
     try:
-        deny.check(lexical, [], denied, real_target=real)
+        deny.check(lexical, [], denied, root=lexical, real_target=real, platform=platform)
     except WriteRefused as refused:
         return refused.detail
     return None
 
 
 def root_problem(alias: str, configured: str, lexical: Path, real: Path,
-                 denied: tuple[PurePath, ...]) -> str | None:
+                 denied: tuple[PurePath, ...], *, platform: str = sys.platform) -> str | None:
     """Why the root cannot be used, as a sentence; None when it can."""
     if not os.path.exists(real):
         why = f"{real} does not exist"
     elif not os.path.isdir(real):
         why = f"{real} is not a folder"
     else:
-        reason = root_refusal(lexical, real, denied)
+        reason = root_refusal(lexical, real, denied, platform=platform)
         if reason is None:
             return None
         why = f"it {ROOT_REFUSALS[reason]}"
@@ -328,7 +335,7 @@ def load_policy(config_dir: Path, *, environ: Mapping[str, str], platform: str =
         except UnusablePath as unusable:
             problems.append(f"Root {alias} ({configured}) is not used: {unusable.why()}.")
             continue
-        problem = root_problem(alias, configured, lexical, real, denied)
+        problem = root_problem(alias, configured, lexical, real, denied, platform=platform)
         if problem is None:
             roots[alias] = Root(alias, configured, real)
         else:
@@ -340,7 +347,8 @@ def load_policy(config_dir: Path, *, environ: Mapping[str, str], platform: str =
 
 
 def check_target(policy: Policy) -> Vet:
-    return lambda target, rels: deny.check(target, rels, policy.deny, allow_tool_files=False)
+    return lambda target, rels: deny.check(target, rels, policy.deny, root=target,
+                                           allow_tool_files=False)
 
 
 # --- deliveries the Claude connector asked for ---------------------------------------------------

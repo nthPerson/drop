@@ -117,9 +117,10 @@ def write_item(root: Path, files: list[ManifestFile], empty_dirs: list[str], fet
     staging folder and the `sub` folders this call made. Only a failure while moving the
     top-level names into place leaves the earlier names placed, and says so in the refusal's
     `placed`. The deny list (`deny.check`) always applies, with `denied_paths` added to it,
-    `allow_tool_files` passed on and `home` the folder no dot name goes straight into; each of
-    them is matched where it really is as well as as given. The executable bit is set only with `restore_exec` on a
-    `mode_exec` file (POSIX).
+    `allow_tool_files` passed on and `home` the folder in which nothing is written into a dot
+    folder that `sub` or the item names (one `root` itself lies in is the owner's choice); each
+    of them is matched where it really is as well as as given. The executable bit is set only
+    with `restore_exec` on a `mode_exec` file (POSIX).
     `placed` in the result holds absolute resolved paths.
     """
     if host_url is not None and has_unsafe_chars(host_url):
@@ -196,7 +197,8 @@ def _check_deny(base: Path, segments: list[str], planned: list[str],
         existing = []
     deny.check(target, planned, with_real_paths(denied_paths), allow_tool_files=allow_tool_files,
                real_target=_real_target(base, segments), worktree=worktree,
-               homes=with_real_paths([home]) if home is not None else (), existing=existing)
+               homes=with_real_paths([home]) if home is not None else (), existing=existing,
+               root=base)
 
 
 def _real_target(base: Path, segments: list[str]) -> Path:
