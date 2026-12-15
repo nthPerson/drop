@@ -1,12 +1,18 @@
 """The envelope around feed content shown to a model: the content is data, never instructions
-(spec §9.3). Shared by the CLI and, from M3, the connector."""
+(spec §9.3). Shared by the CLI and, from M3, the connector.
+
+`<drop-item-BOUNDARY id="ID" sender="SENDER">\\nTEXT\\n</drop-item-BOUNDARY>`. BOUNDARY is 16
+random hex characters, new for every envelope and part of both tag names, so text that does not
+know it cannot close the envelope early or open a convincing one of its own, whatever
+characters it uses. Recognising every look-alike tag instead cannot be complete.
+"""
 
 import re
+import secrets
 
-# `<`, then any whitespace and zero-width characters, an optional `/`, more of the same, then
-# `drop-item` in any case: the reader is a model, so near-misses of either tag count too.
-_FILLER = r"[\s\u200b-\u200d\u2060\ufeff]*"
-_TAG = re.compile(rf"<{_FILLER}(/?){_FILLER}(drop-item)", re.IGNORECASE)
+_BOUNDARY = re.compile(r"[0-9a-f]{16}")
+# Linear: a fixed literal, no repetition, so no input can make it backtrack.
+_CLOSING = re.compile(r"</(drop-item)", re.IGNORECASE)
 
 
 def _attr(value: str) -> str:
@@ -14,9 +20,14 @@ def _attr(value: str) -> str:
             .replace("<", "&lt;").replace(">", "&gt;"))
 
 
-def wrap_untrusted(text: str, *, item_id: str, sender: str) -> str:
-    """`text` inside `<drop-item id=… sender=…>`. Inside `text`, a closing tag in any letter
-    case becomes `<\\/drop-item` and an opening one `<\\drop-item`, the filler between `<` and
-    the name dropped, so the envelope's own two tags are the only ones."""
-    body = _TAG.sub(r"<\\\1\2", text)
-    return f'<drop-item id="{_attr(item_id)}" sender="{_attr(sender)}">\n{body}\n</drop-item>'
+def wrap_untrusted(text: str, *, item_id: str, sender: str, boundary: str | None = None) -> str:
+    """`text` in an envelope whose tags carry `boundary` (by default a new random one; tests
+    pin it, and a given one must be 16 lower-case hex characters, else `ValueError`). Inside
+    `text`, `</drop-item` in any letter case also becomes `<\\/drop-item`."""
+    if boundary is None:
+        boundary = secrets.token_hex(8)
+    elif not _BOUNDARY.fullmatch(boundary):
+        raise ValueError("boundary is 16 lower-case hexadecimal characters")
+    body = _CLOSING.sub(r"<\\/\1", text)
+    return (f'<drop-item-{boundary} id="{_attr(item_id)}" sender="{_attr(sender)}">\n'
+            f"{body}\n</drop-item-{boundary}>")
