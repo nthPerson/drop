@@ -356,3 +356,65 @@ def home_policy(agent_home):
     inbox.mkdir()
     policy = policy_with_root("home", agent_home, platform="linux")
     return replace(policy, roots={"inbox": Root("inbox", "~/Drop", inbox), **policy.roots})
+
+
+# --- Task 8: an agent delivering in the background, and a machine held online ------------------
+
+
+def _drain_in_thread(agent):
+    """Runs `agent.drain()` every 0.2 s on a thread until the test ends, then stops and joins it
+    (also when the test failed); a drain that raised fails the test at teardown."""
+    import threading
+
+    stop, raised = threading.Event(), []
+
+    def loop():
+        while not stop.is_set():
+            try:
+                agent.drain()
+            except Exception as e:  # noqa: BLE001 - reported at teardown
+                raised.append(e)
+            stop.wait(0.2)
+
+    thread = threading.Thread(target=loop, name="agent-drain", daemon=True)
+    thread.start()
+    try:
+        yield agent
+    finally:
+        stop.set()
+        thread.join(timeout=30)
+    assert not thread.is_alive(), "the agent's drain thread did not stop"
+    assert not raised, raised
+
+
+@pytest.fixture
+def agent_thread(real_agent):
+    """Task 7's `real_agent`, draining every 0.2 s in a thread until the test ends."""
+    yield from _drain_in_thread(real_agent)
+
+
+@pytest.fixture
+def agent_thread_refusing(agent):
+    """As `agent_thread`, with a policy whose inbox is a denied folder: every delivery to the
+    inbox fails `denied`."""
+    from dataclasses import replace
+
+    from drop.agent import deliver
+    from drop.agent.runner import Agent
+
+    policy = replace(agent.policy, deny=(*agent.policy.deny, agent.policy.roots["inbox"].path))
+
+    def perform(c):
+        return deliver.perform(c, policy, agent.api, host_url=AGENT_URL)
+
+    refusing = Agent(agent.api, agent.journal, perform, policy=policy, runs_as="foreground",
+                     status_path=agent.status_path, sleep=agent.sleep)
+    yield from _drain_in_thread(refusing)
+
+
+@pytest.fixture
+def hold_presence(app, lark_dev_id):
+    """lark-dev online (an agent stream held open, as far as presence knows) for the test."""
+    ticket = app.state.presence.join(lark_dev_id)
+    yield ticket
+    app.state.presence.leave(ticket)

@@ -263,11 +263,6 @@ def test_exclude_flags_reach_the_walk(enrolled_cli, mclient, tmp_path):
     assert r.out["skipped"] == [{"path": "proj/x.log", "reason": "excluded"}]
 
 
-def test_to_is_not_an_option_yet(enrolled_cli, tmp_path):
-    r = enrolled_cli("send", str(tmp_path / "a.txt"), "--to", "thinkpad", "--json")
-    assert (r.code, r.out["error"]["code"]) == (1, "usage")
-
-
 def test_send_needs_enrolment(cli, tmp_path):
     (tmp_path / "a.txt").write_text("a")
     r = cli("send", str(tmp_path / "a.txt"), "--json")

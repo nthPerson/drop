@@ -336,8 +336,7 @@ def test_usage_errors_are_exit_1_in_the_error_shape(enrolled_cli):
 
 
 @pytest.mark.parametrize("argv", [
-    ["--json", "ls", "--limit", "0"], ["ls", "--limit", "101", "--json"],
-    ["send", "x", "--to", "thinkpad", "--json"], ["--json"]])
+    ["--json", "ls", "--limit", "0"], ["ls", "--limit", "101", "--json"], ["--json"]])
 def test_more_usage_errors(enrolled_cli, argv):
     r = enrolled_cli(*argv)
     assert (r.code, r.out["ok"], r.out["error"]["code"]) == (1, False, "usage")
@@ -430,7 +429,7 @@ def test_machines_lists_live_devices(enrolled_cli, client):
     assert set(by_name) == {"lark-dev", "Phone"}
     assert by_name["lark-dev"]["this_device"] is True and by_name["Phone"]["this_device"] is False
     assert set(by_name["lark-dev"]) == {"id", "name", "kind", "platform", "last_seen_at",
-                                        "this_device"}
+                                        "this_device", "aliases", "online", "roots"}
     human = enrolled_cli("machines").out
     assert "lark-dev" in human and "Phone" in human
 

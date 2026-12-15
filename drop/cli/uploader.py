@@ -142,9 +142,11 @@ def _too_large(item: PlannedItem, limit: int) -> CliError:
 
 def send_items(api: ApiClient, items: list[PlannedItem], *, note: str | None, pin: bool,
                server: dict[str, Any], progress: Progress | None = None,
+               deliver: dict[str, Any] | None = None,
                ) -> tuple[list[dict[str, Any]], int, int]:
     """Uploads and creates each item; returns the created items, the bytes uploaded and the
-    bytes the server already held. Every item too large is refused before anything is sent."""
+    bytes the server already held. Every item too large is refused before anything is sent.
+    With `deliver` (a C2 destination), each item is created with one delivery there."""
     limit = server["max_item_bytes"]
     for item in items:
         if sum(f.size for f in item.files) > limit:
@@ -169,6 +171,8 @@ def send_items(api: ApiClient, items: list[PlannedItem], *, note: str | None, pi
             body["empty_dirs"] = item.empty_dirs
         if note is not None:
             body["title"] = note
+        if deliver is not None:
+            body["deliver"] = deliver
         try:
             created.append(api.post_json("/api/v1/items", body))
         except CliError as e:

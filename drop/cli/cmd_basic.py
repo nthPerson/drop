@@ -347,33 +347,57 @@ def _age(iso: str | None, now: datetime) -> str:
     return "now"
 
 
+def _roots(device: dict[str, Any]) -> list[str] | None:
+    """The aliases of the folders a machine's agent reported; None for a machine whose agent
+    never reported (the server then accepts `inbox` and `downloads`) and for other kinds."""
+    agent = device.get("agent")
+    if device["kind"] != "machine" or not isinstance(agent, dict):
+        return None
+    return [r["alias"] for r in agent.get("roots") or ()]
+
+
+def _presence_and_roots(d: dict[str, Any]) -> str:
+    if d["kind"] != "machine":
+        return "-  -"
+    roots = "folders not reported yet" if d["roots"] is None else ", ".join(d["roots"]) or "-"
+    return f"{'online' if d['online'] else 'offline'}  {roots}"
+
+
 def machines(args: argparse.Namespace, ctx: Context) -> Result:
     this = ctx.config().device_id
     devices = [
         {"id": d["id"], "name": d["name"], "kind": d["kind"], "platform": d["platform"],
-         "last_seen_at": d["last_seen_at"], "this_device": d["id"] == this}
+         "last_seen_at": d["last_seen_at"], "this_device": d["id"] == this,
+         "aliases": d.get("aliases") or [], "online": d.get("online"), "roots": _roots(d)}
         for d in ctx.api().get_json("/api/v1/devices")["devices"]
     ]
     now = datetime.now(UTC)
-    lines = [f"{d['name']}  {d['kind']}  {d['platform'] or '-'}  seen "
+    lines = [f"{d['name']}  {d['kind']}  {_presence_and_roots(d)}  {d['platform'] or '-'}  seen "
              f"{_age(d['last_seen_at'], now)}{'  (this machine)' if d['this_device'] else ''}"
              for d in devices]
     return Result({"devices": devices}, lines)
 
 
-def _device_id(api: ApiClient, value: str) -> str:
-    """The device `value` names: an id, else the exact name, else the one name that matches
-    when case is ignored. Names are unique only as written, so several may match that way."""
-    devices = api.get_json("/api/v1/devices")["devices"]
+def match_device(devices: list[dict[str, Any]], value: str, *,
+                 aliases: bool = False) -> dict[str, Any]:
+    """The one device of `devices` that `value` names: the device with that id, else the one
+    with that exact name, else the one name that matches when case is ignored; with `aliases`,
+    then the one device that has `value` among its aliases, case ignored. A name always wins
+    over an alias. Several matches at one step are `ambiguous_device` (exit 1; the server keeps
+    names unique ignoring ASCII case only, so names differing in another letter's case can
+    both match), none at all `unknown_device` (exit 2)."""
     for d in devices:
         if d["id"] == value.upper():
-            return d["id"]
+            return d
     for d in devices:
         if d["name"] == value:
-            return d["id"]
+            return d
     folded = [d for d in devices if d["name"].lower() == value.lower()]
+    if not folded and aliases:
+        folded = [d for d in devices
+                  if any(a.lower() == value.lower() for a in d.get("aliases") or ())]
     if len(folded) == 1:
-        return folded[0]["id"]
+        return folded[0]
     if folded:
         names = ", ".join(terminal_safe(d["name"]) for d in folded)
         raise CliError("ambiguous_device",
@@ -383,6 +407,10 @@ def _device_id(api: ApiClient, value: str) -> str:
     names = ", ".join(d["name"] for d in devices)
     raise CliError("unknown_device", f"No device is named {value!r}.", exit_code=EXIT_NOT_FOUND,
                    hint=f"The devices are: {names}.")
+
+
+def _device_id(api: ApiClient, value: str) -> str:
+    return match_device(api.get_json("/api/v1/devices")["devices"], value)["id"]
 
 
 def _summary(item: dict[str, Any]) -> dict[str, Any]:
