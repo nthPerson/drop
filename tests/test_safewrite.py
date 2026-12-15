@@ -1,17 +1,33 @@
+import errno
 import hashlib
 import os
+import re
 import sys
+import time
 from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from drop.common import safewrite
+from drop.common import fsops, safewrite
+from drop.common.ids import new_id, ulid_ms
 from drop.common.names import Rename
-from drop.common.safewrite import ManifestFile, WriteRefused, WriteResult, write_item
+from drop.common.safewrite import (
+    ManifestFile,
+    WriteRefused,
+    WriteResult,
+    sweep_staging,
+    text_item_file,
+    write_item,
+)
 from drop.common.timeutil import from_iso
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
+
+UMASK = os.umask(0)
+os.umask(UMASK)
+
+STAGING = re.compile(r"\.drop-staging-[0-7][0-9A-HJKMNP-TV-Z]{25}")
 
 
 def sha256(data: bytes) -> str:
@@ -46,6 +62,15 @@ def symlink(target, link, *, target_is_directory=False):
         os.symlink(target, link, target_is_directory=target_is_directory)
     except OSError as exc:
         pytest.skip(f"symlinks unavailable here: {exc}")
+
+
+def ulid_at(seconds: float) -> str:
+    """A ULID whose timestamp is `seconds` since the epoch (its random part all zeros)."""
+    ms, chars = int(seconds * 1000), []
+    for _ in range(10):
+        chars.append("0123456789ABCDEFGHJKMNPQRSTVWXYZ"[ms & 31])
+        ms >>= 5
+    return "".join(reversed(chars)) + "0" * 16
 
 
 @pytest.fixture
@@ -187,17 +212,6 @@ def test_accepted_sub_stays_under_a_windows_root(sub):
     assert joined.drive == base.drive
 
 
-def test_target_outside_the_root_is_refused(tmp_path, root, monkeypatch):
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    # Stand in for any path trick that gets past the per-segment checks.
-    monkeypatch.setattr(safewrite, "_walk_sub", lambda base, segments: outside)
-    with pytest.raises(WriteRefused) as e:
-        write(root, {"a.txt": b"1"}, sub="inbox")
-    assert (e.value.code, e.value.detail) == ("bad_path", "outside_root")
-    assert after(outside) == [] and after(root) == []
-
-
 def test_sub_through_a_file_is_refused(root):
     (root / "inbox").write_bytes(b"file")
     with pytest.raises(WriteRefused) as e:
@@ -311,13 +325,6 @@ def test_mtime_is_set(root):
     assert (root / "a.txt").stat().st_mtime == from_iso(stamp).timestamp()
 
 
-@posix_only
-def test_executable_bit_is_never_set(root):
-    files = [ManifestFile("run.sh", sha256(b"#!/bin/sh\n"), 10, key={"mode_exec": True})]
-    write_item(root, files, [], fetcher({"run.sh": b"#!/bin/sh\n"}))
-    assert (root / "run.sh").stat().st_mode & 0o111 == 0
-
-
 @windows_only
 def test_every_written_file_has_the_mark_of_the_web(root):
     write(root, {"a.txt": b"1", "proj/b.txt": b"2"}, host_url="https://drop.example.com/")
@@ -334,3 +341,300 @@ def test_over_long_path_is_refused_on_windows(root):
         write(root, {deep: b"1"})
     assert e.value.code == "path_too_long"
     assert after(root) == []
+
+
+# --- M2: refuse before touching the disk, clean up, report partial placement --------------------
+
+
+def test_nothing_is_created_before_a_refusal(root):
+    def vet(target, rels):
+        raise WriteRefused("denied", rels[0])
+    with pytest.raises(WriteRefused) as e:
+        write(root, {"a.txt": b"1"}, sub="new/deeper", vet=vet)
+    assert e.value.code == "denied" and after(root) == []
+
+
+def test_vet_sees_the_lexical_target_and_planned_names(root):
+    seen = []
+    write(root, {"proj/CON.txt": b"x"}, sub="a", vet=lambda t, r: seen.append((t, r)))
+    assert seen == [(root.resolve() / "a", ["proj/_CON.txt"])]
+
+
+@pytest.mark.parametrize("mtime", ["yesterday", "2026-12-14T10:00:00", "2026-12-14T10:00:00.5Z", ""])
+def test_a_malformed_mtime_is_refused_before_anything_is_written(root, mtime):
+    with pytest.raises(WriteRefused) as e:
+        write_item(root, [ManifestFile("a.txt", sha256(b"x"), 1, mtime=mtime)], [], fetcher({"a.txt": b"x"}))
+    assert (e.value.code, e.value.detail) == ("bad_manifest", "a.txt") and after(root) == []
+
+
+@pytest.mark.parametrize("mtime,kept", [("1970-01-01T00:00:00Z", True), ("1601-01-01T00:00:00Z", False)])
+def test_an_unsettable_mtime_writes_the_file_without_it(root, mtime, kept):
+    write_item(root, [ManifestFile("a.txt", sha256(b"x"), 1, mtime=mtime)], [], fetcher({"a.txt": b"x"}))
+    assert (root / "a.txt").read_bytes() == b"x"
+    assert ((root / "a.txt").stat().st_mtime == from_iso(mtime).timestamp()) is kept
+
+
+def test_an_mtime_os_utime_refuses_writes_the_file_without_it(root, monkeypatch):
+    def refuse(path, times=None):
+        raise OverflowError("timestamp out of range for platform time_t")
+    monkeypatch.setattr(os, "utime", refuse)
+    write_item(root, [ManifestFile("a.txt", sha256(b"x"), 1, mtime="2026-01-02T03:04:05Z")], [],
+               fetcher({"a.txt": b"x"}))
+    assert (root / "a.txt").read_bytes() == b"x"
+
+
+def test_a_bad_host_url_is_refused_up_front(root):
+    with pytest.raises(WriteRefused) as e:
+        write(root, {"a.txt": b"1"}, host_url="https://drop.test/\r\nZoneId=0")
+    assert e.value.code == "bad_server_url" and after(root) == []
+
+
+@posix_only
+@pytest.mark.parametrize("restore,want", [(True, 0o111 & ~UMASK), (False, 0)])
+def test_exec_flag_only_when_asked(root, restore, want):
+    # replaces M1's test_executable_bit_is_never_set, which passed mode_exec in `key` and could not fail
+    write_item(root, [ManifestFile("run.sh", sha256(b"#!/bin/sh\n"), 10, mode_exec=True)], [],
+               fetcher({"run.sh": b"#!/bin/sh\n"}), restore_exec=restore)
+    assert (root / "run.sh").stat().st_mode & 0o111 == want
+
+
+@posix_only
+def test_exec_flag_never_without_mode_exec(root):
+    write_item(root, [ManifestFile("a.sh", sha256(b"x"), 1)], [], fetcher({"a.sh": b"x"}),
+               restore_exec=True)
+    assert (root / "a.sh").stat().st_mode & 0o111 == 0
+
+
+def test_vet_head_gets_the_first_bytes(root):
+    heads = []
+    write(root, {"a.bin": b"MZ\x90\x00rest"}, vet_head=lambda r, h: heads.append((r, h)))
+    assert heads == [("a.bin", b"MZ\x90\x00rest")]
+
+
+def test_vet_head_gets_at_most_eight_bytes_under_the_planned_name(root):
+    heads = []
+    write(root, {"proj/CON": b"0123456789"}, vet_head=lambda r, h: heads.append((r, h)))
+    assert heads == [("proj/_CON", b"01234567")]
+
+
+def test_a_vet_head_refusal_places_nothing(root):
+    def refuse(rel, head):
+        raise WriteRefused("blocked_type", rel)
+    with pytest.raises(WriteRefused) as e:
+        write(root, {"a.bin": b"MZ"}, sub="new", vet_head=refuse)
+    assert (e.value.code, e.value.placed) == ("blocked_type", []) and after(root) == []
+
+
+def test_staging_lives_at_the_root(root):
+    seen = []
+
+    def fetch(f, sink):
+        seen.append(sorted(os.listdir(root)))
+        sink(b"1")
+
+    write_item(root, manifest({"a.txt": b"1"}), [], fetch, sub="x/y")
+    [names] = seen
+    staging = [n for n in names if n.startswith(".drop-staging-")]
+    assert len(staging) == 1 and STAGING.fullmatch(staging[0]) and "x" in names
+    assert after(root) == ["x", "x/y", "x/y/a.txt"]
+
+
+def test_created_sub_folders_are_removed_after_a_failure(root):
+    with pytest.raises(WriteRefused):
+        write_item(root, manifest({"a.txt": b"1"}), [], fetcher({"a.txt": b"2"}), sub="new/deeper")  # hash_mismatch
+    assert after(root) == []
+
+
+def test_an_existing_sub_folder_is_kept_after_a_failure(root):
+    (root / "inbox").mkdir()
+    with pytest.raises(WriteRefused):
+        write_item(root, manifest({"a.txt": b"1"}), [], fetcher({"a.txt": b"2"}), sub="inbox/new")
+    assert after(root) == ["inbox"]
+
+
+def test_each_sub_segment_is_checked_for_containment(tmp_path, root, monkeypatch):
+    # replaces M1's test_target_outside_the_root_is_refused, which patched _walk_sub as a whole
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / "inbox").mkdir()
+    real = Path.resolve
+    tricked = {root / "inbox", root.resolve() / "inbox"}
+
+    def resolve(self, strict=False):
+        # a stand-in for any trick past is_link_like: root/inbox resolves outside the root
+        return real(outside if self in tricked else self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    with pytest.raises(WriteRefused) as e:
+        write(root, {"a.txt": b"1"}, sub="inbox/x")
+    assert (e.value.code, e.value.detail) == ("bad_path", "outside_root")
+    assert after(root) == ["inbox"] and after(outside) == []
+
+
+def test_a_sub_folder_created_outside_the_root_is_refused(tmp_path, root, monkeypatch):
+    # the same check right after each mkdir: a new folder that resolves outside is refused and removed
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    real = Path.resolve
+    tricked = {root / "new", root.resolve() / "new"}
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: real(
+        outside if self in tricked else self, strict=strict))
+    with pytest.raises(WriteRefused) as e:
+        write(root, {"a.txt": b"1"}, sub="new/x")
+    assert (e.value.code, e.value.detail) == ("bad_path", "outside_root")
+    assert after(root) == [] and after(outside) == []
+
+
+def test_ulid_ms_reads_the_timestamp():
+    assert ulid_ms(ulid_at(1_800_000_000.5)) == 1_800_000_000_500
+    assert abs(ulid_ms(new_id()) - time.time() * 1000) < 60_000
+
+
+def test_stale_staging_is_swept(root):
+    now = 1_800_000_000.0
+    old = root / f".drop-staging-{ulid_at(now - 7200)}"; old.mkdir(); (old / "f").write_bytes(b"x")
+    fresh = root / f".drop-staging-{ulid_at(now - 60)}"; fresh.mkdir()
+    (root / ".drop-staging-notaulid").mkdir()
+    assert sweep_staging(root, now=lambda: now) == 1
+    assert not old.exists() and fresh.exists() and (root / ".drop-staging-notaulid").exists()
+
+
+def test_sweep_skips_links_and_files(tmp_path, root):
+    now = 1_800_000_000.0
+    elsewhere = tmp_path / "elsewhere"; elsewhere.mkdir(); (elsewhere / "keep").write_bytes(b"k")
+    (root / f".drop-staging-{ulid_at(now - 7200)}").write_bytes(b"a file")
+    symlink(elsewhere, root / f".drop-staging-{ulid_at(now - 7201)}", target_is_directory=True)
+    assert sweep_staging(root, now=lambda: now) == 0
+    assert (elsewhere / "keep").exists() and len(os.listdir(root)) == 2
+
+
+@posix_only  # the fallback is the POSIX path without renameat2; Windows never takes it
+def test_a_clash_inside_a_fallback_move_is_not_a_name_clash(root, monkeypatch):
+    monkeypatch.setattr(fsops, "_renameat2_noreplace", lambda src, dst: False)
+
+    def clash(src, dst, *, follow_symlinks=True):
+        raise FileExistsError(errno.EEXIST, "taken meanwhile")
+
+    monkeypatch.setattr(os, "link", clash)
+    tried = []
+    real = safewrite.no_replace_rename
+    monkeypatch.setattr(safewrite, "no_replace_rename",
+                        lambda src, dst: (tried.append(dst.name), real(src, dst)))
+    with pytest.raises(WriteRefused) as e:
+        write(root, {"proj/a.txt": b"1"})
+    assert (e.value.code, e.value.detail, e.value.placed) == ("place_failed", "proj", [])
+    assert tried == ["proj"] and not (root / "proj (1)").exists()
+
+
+def test_any_other_placement_error_is_place_failed(root, monkeypatch):
+    real = safewrite.no_replace_rename
+
+    def rename(src, dst):
+        if dst.name == "b.txt":
+            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+        real(src, dst)
+
+    monkeypatch.setattr(safewrite, "no_replace_rename", rename)
+    with pytest.raises(WriteRefused) as e:
+        write(root, {"a.txt": b"1", "b.txt": b"2"})
+    assert (e.value.code, e.value.detail) == ("place_failed", "b.txt")
+    assert e.value.placed == [root.resolve() / "a.txt"]
+    assert after(root) == ["a.txt"]
+
+
+def test_a_partial_placement_says_what_was_placed(root):
+    (root / "b.txt").write_bytes(b"old")
+    for n in range(1, 1000):
+        (root / f"b ({n}).txt").write_bytes(b"old")
+    with pytest.raises(WriteRefused) as e:
+        write(root, {"a.txt": b"1", "b.txt": b"2"})
+    assert e.value.code == "too_many_clashes" and e.value.placed == [root.resolve() / "a.txt"]
+
+
+def test_a_partial_placement_keeps_a_created_sub_folder(root, monkeypatch):
+    real = safewrite.no_replace_rename
+
+    def rename(src, dst):
+        if dst.name == "b.txt":
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+        real(src, dst)
+
+    monkeypatch.setattr(safewrite, "no_replace_rename", rename)
+    with pytest.raises(WriteRefused) as e:
+        write(root, {"CON": b"1", "b.txt": b"2"}, sub="new")
+    assert e.value.placed == [root.resolve() / "new" / "_CON"]
+    assert e.value.renames == [Rename("CON", "_CON")]
+    assert after(root) == ["new", "new/_CON"]
+
+
+def test_no_mark_of_the_web_is_its_own_refusal(root, monkeypatch):
+    def refuse(path, host_url=None):
+        raise OSError(errno.EINVAL, "no streams here")
+    monkeypatch.setattr(safewrite, "mark_of_the_web", refuse)
+    with pytest.raises(WriteRefused) as e:
+        write(root, {"a.txt": b"1"}, host_url="https://drop.test/")
+    assert (e.value.code, e.value.detail) == ("no_mark_of_the_web", "a.txt") and after(root) == []
+
+
+def test_a_sanitised_and_clashed_top_level_name_has_one_rename(root):
+    (root / "_CON").write_bytes(b"old")
+    assert write(root, {"CON": b"1"}).renames == [Rename("CON", "_CON (1)")]
+
+
+def test_empty_directories_are_numbered_as_directories(root):
+    result = write(root, {}, empty_dirs=["v1.2", "V1.2"])
+    assert after(root) == ["V1.2 (1)", "v1.2"]
+    assert result.renames == [Rename("V1.2", "V1.2 (1)")]
+
+
+def test_files_are_fsynced_before_they_are_placed(root, monkeypatch):
+    events = []
+    real_fsync, real_rename = os.fsync, safewrite.no_replace_rename
+    monkeypatch.setattr(os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd)))
+    monkeypatch.setattr(safewrite, "no_replace_rename",
+                        lambda src, dst: (events.append("rename"), real_rename(src, dst)))
+    write(root, {"a.txt": b"1", "proj/b.txt": b"2", "proj/c.txt": b"3"})
+    first_rename = events.index("rename")
+    assert events[:first_rename] == ["fsync"] * 3
+    if sys.platform != "win32":  # and the target directory after the last placement
+        assert events[-1] == "fsync"
+
+
+# base is 24 units; the staging folder and its two separators add 42
+@pytest.mark.parametrize("planned,dir_count,ok", [
+    (["a" * 150 + ".txt"], 0, True),           # 220 units staged, 236 with the stream
+    (["a" * 186 + ".txt"], 0, False),          # 256 staged: M1 let it through, the stream does not fit
+    (["d" * 190], 1, False),                   # an empty directory of 256 units, over 247
+    (["\U0001F600" * 90 + ".txt"], 0, False)])  # 184 UTF-16 units, though only 94 characters
+def test_windows_length_counts_units_stream_and_directories(planned, dir_count, ok):
+    base = "C:\\Users\\owner\\Downloads"
+    problem = safewrite.windows_length_problem(base, [], planned, dir_count, ".drop-staging-" + "0" * 26)
+    assert (problem is None) is ok
+
+
+def test_windows_length_counts_the_clash_suffix_and_the_sub_folders():
+    base, staging = "C:\\Users\\owner\\Downloads", ".drop-staging-" + "0" * 26
+    # staged: 66 + 176 + 16 = 258; final under a 40-unit sub: 66 + 6 (" (999)") + 176 + 16 = 264
+    fits = ["p" * 170 + "/" + "x.txt"]
+    assert safewrite.windows_length_problem(base, [], fits, 0, staging) is None
+    assert safewrite.windows_length_problem(base, ["s" * 40], fits, 0, staging) == fits[0]
+    # a file directly in the target: its parent folder, the sub, must hold too
+    assert safewrite.windows_length_problem(base, ["s" * 230], ["a"], 0, staging) == "a"
+
+
+def test_text_item_file():
+    f, data = text_item_file({"id": "01J", "title": "a:b", "text": "hi"})
+    assert (f.path, data) == ("a_b.txt", b"hi\n")
+    assert text_item_file({"id": "01J", "title": "", "text": "hi"})[0].path == "01J.txt"
+    assert text_item_file({"id": "01J", "title": "a\u202eb", "text": "hi"})[0].path == "01J.txt"
+    assert text_item_file({"id": "01J", "title": "notes.TXT", "text": "hi"})[0].path == "notes.TXT"
+
+
+def test_text_item_file_refuses_a_text_that_is_not_a_string():
+    with pytest.raises(ValueError):
+        text_item_file({"id": "01J", "title": "t", "text": None})
+
+
+def test_every_refusal_code_is_listed():
+    src = Path(safewrite.__file__).read_text(encoding="utf-8")
+    assert set(re.findall(r'WriteRefused\("([a-z_]+)"', src)) <= safewrite.WRITE_REFUSED_CODES

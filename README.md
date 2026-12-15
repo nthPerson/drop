@@ -177,8 +177,8 @@ to do about a lost machine.
   against its checksum before putting it in place. It names files the same way on every system,
   so an item lands with the same names on Linux and Windows. On Windows it marks each file as
   downloaded from the internet (the Mark of the Web). On a drive that cannot hold that mark
-  (FAT32, exFAT) it fails with `write_failed`: get the item into a folder on an NTFS drive, then
-  copy it from there.
+  (FAT32, exFAT) it refuses with `no_mark_of_the_web`: get the item into a folder on an NTFS
+  drive, then copy it from there.
 - **Text from the feed is fenced off.** In `ls` previews and `show`, the text of an item is
   wrapped as `<drop-item-BOUNDARY id="..." sender="...">` ... `</drop-item-BOUNDARY>`, where
   BOUNDARY is 16 random hexadecimal characters, new each time. Whatever the text says, it cannot

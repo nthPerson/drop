@@ -2,14 +2,13 @@
 
 `drop get` writes through the one safe writer (`drop.common.safewrite`): staged, checked against
 each sha256, never over anything, never with an executable bit. Everything the server's answer
-alone decides is checked before the first byte is fetched.
+alone decides is checked before the first byte is fetched. A well-formed mtime the writer
+cannot set (before its EARLIEST_MTIME) is not refused: the file is written without it.
 """
 
 import argparse
-import hashlib
 import re
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -18,26 +17,19 @@ from drop.cli.errors import EXIT_REFUSED, EXIT_USAGE, CliError
 from drop.cli.output import Context, Result
 from drop.cli.refs import resolve_ref
 from drop.common.ids import is_id
-from drop.common.names import safe_segment
+from drop.common.names import Rename
 from drop.common.paths import has_unsafe_chars
 from drop.common.safewrite import (
     MAX_CLASH_NUMBER,
     Fetch,
     ManifestFile,
     WriteRefused,
+    text_item_file,
     write_item,
 )
 from drop.common.timeutil import from_iso, to_iso
 
 _SHA256 = re.compile(r"[0-9a-fA-F]{64}")
-# The earliest modification time Windows can set (its clock starts in 1601), with a day to spare;
-# the same bound on every OS, so an item is written alike everywhere.
-EARLIEST_MTIME = datetime(1601, 1, 2, tzinfo=UTC)
-# A name made from a title is cut to this many UTF-16 code units (what Windows counts), the same
-# on every OS. With `.txt` and the writer's staging folder it fits below an --out of about 130
-# characters within Windows' 259; and at most 3 UTF-8 bytes per unit keep it far below the
-# 255-byte segment limit elsewhere.
-TITLE_NAME_UNITS = 80
 
 # WriteRefused code -> (message, hint). The message is followed by the refusal's detail.
 _REFUSED = {
@@ -51,6 +43,12 @@ _REFUSED = {
     "symlink_in_path": ("The folder is reached through a link", None),
     "not_a_directory": ("The folder to write to is not a directory",
                         "Name an existing folder with --out."),
+    "bad_manifest": ("The server described a file in this item in a way Drop cannot use", None),
+    "place_failed": ("A file could not be moved into place in this folder",
+                     "Check that this user can write there, then try again."),
+    "no_mark_of_the_web": ("This folder cannot hold Windows' mark of a downloaded file",
+                           ("Get the item into a folder on an NTFS drive (your Downloads folder, "
+                            "say), then copy it where you want it.")),
 }
 
 
@@ -82,18 +80,16 @@ def _is_count(value: object) -> bool:
 
 
 def _mtime(entry: dict[str, Any]) -> str | None:
-    """The entry's mtime, or `bad_mtime` when the writer could not set it."""
+    """The entry's mtime; `bad_response` when it is not in the server's own format."""
     mtime = entry.get("mtime")
     if mtime is None:
         return None
     try:
-        usable = to_iso(from_iso(mtime)) == mtime and from_iso(mtime) >= EARLIEST_MTIME
+        well_formed = to_iso(from_iso(mtime)) == mtime
     except (TypeError, ValueError):
-        usable = False
-    if not usable:
-        raise CliError("bad_mtime",
-                       f"The server gave {entry['path']} a modification time Drop cannot set "
-                       f"({mtime!r}); nothing was written.", exit_code=EXIT_REFUSED)
+        well_formed = False
+    if not well_formed:
+        raise bad_response()
     return mtime
 
 
@@ -118,31 +114,6 @@ def _manifest(item: dict[str, Any]) -> tuple[list[ManifestFile], list[str]]:
     return files, dirs
 
 
-def _cut(name: str) -> str:
-    """`name` cut to TITLE_NAME_UNITS UTF-16 code units, between characters (never inside a
-    surrogate pair, so never inside a UTF-8 sequence either)."""
-    units = 0
-    for i, ch in enumerate(name):
-        units += 2 if ord(ch) > 0xFFFF else 1
-        if units > TITLE_NAME_UNITS:
-            return name[:i]
-    return name
-
-
-def _text_file(item: dict[str, Any]) -> tuple[ManifestFile, bytes]:
-    """A text or link item as `<title>.txt` (or `<id>.txt`), holding the text and a newline."""
-    text, title = item.get("text"), item.get("title")
-    if not isinstance(text, str):
-        raise bad_response()
-    if isinstance(title, str) and title:
-        # Cutting may leave a trailing dot or space, which safe_segment removes again.
-        stem = safe_segment(_cut(safe_segment(title.replace("/", "_").replace("\\", "_"))))
-    else:
-        stem = item["id"]
-    data = (text + "\n").encode("utf-8")
-    return ManifestFile(f"{stem}.txt", hashlib.sha256(data).hexdigest(), len(data)), data
-
-
 def _serve(data: bytes) -> Fetch:
     """A fetch that hands over `data`: a text item's bytes are already here."""
     return lambda f, sink: sink(data)
@@ -165,7 +136,8 @@ def _refusal(refused: WriteRefused, out: Path) -> CliError:
                         hint="Move the earlier copies away, or use another folder for --out.")
     text, hint = _REFUSED.get(refused.code, ("Drop refused to write this item", None))
     detail = f" ({refused.detail})" if refused.detail else ""
-    return CliError(refused.code, f"{text}{detail}; nothing was written.",
+    outcome = "only part of the item was written" if refused.placed else "nothing was written"
+    return CliError(refused.code, f"{text}{detail}; {outcome}.",
                     exit_code=EXIT_USAGE if refused.code == "not_a_directory" else EXIT_REFUSED,
                     hint=hint)
 
@@ -186,7 +158,10 @@ def get(args: argparse.Namespace, ctx: Context) -> Result:
     if not (isinstance(item.get("id"), str) and is_id(item["id"])):  # it goes into URLs and names
         raise bad_response()
     if item.get("kind") in ("text", "link"):
-        file, data = _text_file(item)
+        try:
+            file, data = text_item_file(item)
+        except ValueError:
+            raise bad_response() from None
         files, dirs = [file], []
         fetch = _serve(data)
     elif item.get("kind") in ("file", "files", "dir"):
@@ -197,19 +172,36 @@ def get(args: argparse.Namespace, ctx: Context) -> Result:
     try:
         result = write_item(out, files, dirs, fetch, host_url=api.base_url)
     except WriteRefused as refused:
-        raise _refusal(refused, out) from None
+        error = _refusal(refused, out)
+        if not refused.placed:
+            raise error from None
+        # Some top-level names are in place: say which, in the shape doctor uses for a failure.
+        written, renames, lines = _outcome(refused.placed, refused.renames)
+        lines.append(f"drop: {error.message}")
+        if error.hint:
+            lines.append(f"hint: {error.hint}")
+        return Result({"ok": False, "item": item["id"], "kind": item["kind"], "written": written,
+                       "renames": renames, "error": error.as_json()}, lines,
+                      exit_code=EXIT_REFUSED)
     except OSError as error:  # disk full, permission denied: not a refusal by the rules
         raise CliError("write_failed",
                        f"Drop could not write to {out}: {error.strerror or type(error).__name__}.",
                        exit_code=EXIT_REFUSED,
                        hint="Check that this user can write there and that the disk has room."
                        ) from None
-    written = [str(p) for p in result.placed]
-    renames = [{"from": r.original, "to": r.written} for r in result.renames]
-    lines = [f"Wrote {p}." for p in written]
-    lines += [f"Renamed {r['from']} to {r['to']}." for r in renames]
+    written, renames, lines = _outcome(result.placed, result.renames)
     return Result({"item": item["id"], "kind": item["kind"], "written": written,
                    "renames": renames}, lines)
+
+
+def _outcome(placed: list[Path], renamed: list[Rename]
+             ) -> tuple[list[str], list[dict[str, str]], list[str]]:
+    """What was written and renamed, for `--json`, and the lines saying so."""
+    written = [str(p) for p in placed]
+    renames = [{"from": r.original, "to": r.written} for r in renamed]
+    lines = [f"Wrote {p}." for p in written]
+    lines += [f"Renamed {r['from']} to {r['to']}." for r in renames]
+    return written, renames, lines
 
 
 # --- pin, unpin, rm -------------------------------------------------------------------------

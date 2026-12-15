@@ -9,11 +9,11 @@ import pytest
 from drop.cli.api import ApiClient
 
 
-def _post_dir(mclient, upload_bytes, paths, *, mtime=None, title=None):
-    """A dir item through `mclient` whose files all hold b"x"; returns the item."""
+def _post_dir(mclient, upload_bytes, paths, *, mtime=None, title=None, kind="dir"):
+    """A dir item (or `kind`) through `mclient` whose files all hold b"x"; returns the item."""
     sha = upload_bytes(mclient, b"x")
     entry = {"sha256": sha, "size": 1, **({"mtime": mtime} if mtime else {})}
-    body = {"kind": "dir", "entries": [{"path": p, **entry} for p in paths],
+    body = {"kind": kind, "entries": [{"path": p, **entry} for p in paths],
             **({"title": title} if title else {})}
     r = mclient.post("/api/v1/items", json=body)
     assert r.status_code == 201, r.text
@@ -187,17 +187,60 @@ def test_a_malformed_mtime_is_refused_before_anything_is_fetched(
     monkeypatch.setattr(ApiClient, "stream", _no_fetch)
     out = tmp_path / "out"; out.mkdir()
     r = enrolled_cli("get", "latest", "--out", str(out), "--json")
-    assert (r.code, r.out["error"]["code"]) == (5, "bad_mtime")
+    assert (r.code, r.out["error"]["code"]) == (4, "bad_response")
     assert list(out.iterdir()) == []
 
 
-def test_an_mtime_before_1601_is_refused(enrolled_cli, mclient, upload_bytes, monkeypatch, tmp_path):
+def test_an_mtime_before_1601_is_written_without_it(enrolled_cli, mclient, upload_bytes, tmp_path):
     _post_dir(mclient, upload_bytes, ["proj/a.txt"], mtime="1500-01-01T00:00:00Z")
-    monkeypatch.setattr(ApiClient, "stream", _no_fetch)
     out = tmp_path / "out"; out.mkdir()
     r = enrolled_cli("get", "latest", "--out", str(out), "--json")
-    assert (r.code, r.out["error"]["code"]) == (5, "bad_mtime")
+    assert r.code == 0, r.out
+    assert (out / "proj" / "a.txt").read_bytes() == b"x"
+
+
+def test_a_partial_placement_lists_what_was_written(enrolled_cli, mclient, upload_bytes, tmp_path):
+    _post_dir(mclient, upload_bytes, ["a.txt", "b.txt"], kind="files")
+    out = tmp_path / "out"; out.mkdir()
+    (out / "b.txt").write_bytes(b"old")
+    for n in range(1, 1000):
+        (out / f"b ({n}).txt").write_bytes(b"old")
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    assert (r.code, r.out["ok"], r.out["error"]["code"]) == (5, False, "too_many_clashes")
+    assert r.out["written"] == [str((out / "a.txt").resolve())] and r.out["renames"] == []
+    assert (out / "a.txt").read_bytes() == b"x"
+    human = enrolled_cli("get", "latest", "--out", str(out))
+    assert human.code == 5
+    assert f"Wrote {(out / 'a (1).txt').resolve()}." in human.out
+    assert "nothing was written" not in human.out + human.err
+
+
+def test_no_mark_of_the_web_has_its_hint(enrolled_cli, monkeypatch, tmp_path):
+    from drop.common import safewrite
+
+    def refuse(path, host_url=None):
+        raise OSError(22, "no streams here")
+
+    monkeypatch.setattr(safewrite, "mark_of_the_web", refuse)
+    enrolled_cli("text", "x", "--json")
+    out = tmp_path / "out"; out.mkdir()
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    assert (r.code, r.out["error"]["code"]) == (5, "no_mark_of_the_web")
+    assert "NTFS" in r.out["error"]["hint"]
     assert list(out.iterdir()) == []
+
+
+def test_a_hostile_title_falls_back_to_the_id(enrolled_cli, monkeypatch, tmp_path):
+    from drop.cli import cmd_get
+
+    item_id = "01JFQ7Z2V4X8K3M5N6P7Q8R9ST"
+    # The server refuses such a title, so the item is served by a stub.
+    monkeypatch.setattr(cmd_get, "resolve_ref", lambda api, ref: {
+        "id": item_id, "kind": "text", "title": "invoice\u202etxt.exe", "text": "hi"})
+    out = tmp_path / "out"; out.mkdir()
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    assert r.code == 0, r.out
+    assert [p.name for p in out.iterdir()] == [f"{item_id}.txt"]
 
 
 def test_a_malformed_file_entry_is_a_bad_response(enrolled_cli, mclient, upload_bytes, conn,

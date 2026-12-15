@@ -1,10 +1,11 @@
+import errno
 import os
 import sys
 
 import pytest
 
 from drop.common import fsops
-from drop.common.fsops import is_link_like, mark_of_the_web, no_replace_rename
+from drop.common.fsops import PartialMove, is_link_like, mark_of_the_web, no_replace_rename
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
@@ -95,6 +96,22 @@ def test_rename_refuses_dangling_symlink(tmp_path, rename_mode, kind):
     assert dst.is_symlink()
     assert not (tmp_path / "nowhere").exists()
     assert src.exists()
+
+
+@posix_only  # the fallback is the POSIX path without renameat2
+@pytest.mark.parametrize("error", [FileExistsError, PermissionError])
+def test_a_failure_inside_the_fallback_is_a_partial_move(tmp_path, monkeypatch, error):
+    monkeypatch.setattr(fsops, "_renameat2_noreplace", lambda src, dst: False)
+
+    def refuse(src, dst, *, follow_symlinks=True):
+        raise error(errno.EEXIST if error is FileExistsError else errno.EACCES, "refused")
+
+    monkeypatch.setattr(os, "link", refuse)
+    src = make_src(tmp_path, "dir")
+    with pytest.raises(PartialMove) as e:
+        no_replace_rename(src, tmp_path / "dst")
+    assert not isinstance(e.value, FileExistsError)
+    assert (tmp_path / "dst").is_dir()  # the destination was claimed before the child failed
 
 
 def test_is_link_like_plain_paths(tmp_path):

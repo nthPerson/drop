@@ -5,19 +5,25 @@ import stat
 import sys
 from pathlib import Path
 
+from drop.common.names import ZONE_STREAM
 from drop.common.paths import has_unsafe_chars
 
 _AT_FDCWD = -100
 _RENAME_NOREPLACE = 1
 
 
+class PartialMove(OSError):
+    """The destination name was claimed, then the move failed: `dst` may hold part of `src`."""
+
+
 def no_replace_rename(src: Path, dst: Path) -> None:
     """Move `src` to `dst`; raise `FileExistsError` if anything is at `dst`, even a dangling link.
 
-    Linux uses renameat2 with RENAME_NOREPLACE. Where the filesystem does not support it (WSL's
-    /mnt/c, for one), a file is hard-linked and then unlinked, which is still no-replace; a
-    directory is claimed with mkdir and its children moved in one by one, which is no-replace
-    but not atomic: an interruption can leave the directory partly moved.
+    `FileExistsError` means only that the destination name itself is taken. Linux uses
+    renameat2 with RENAME_NOREPLACE. Where the filesystem does not support it (WSL's /mnt/c, for
+    one), a file is hard-linked and then unlinked, which is still no-replace; a directory is
+    claimed with mkdir and its children moved in one by one, which is no-replace but not atomic:
+    any error after the destination was claimed (an interruption aside) is a `PartialMove`.
     """
     if sys.platform == "win32":
         # MoveFileEx without MOVEFILE_REPLACE_EXISTING refuses an existing destination; the
@@ -50,14 +56,22 @@ def _renameat2_noreplace(src: Path, dst: Path) -> bool:
 
 
 def _move_without_rename(src: Path, dst: Path) -> None:
-    if not stat.S_ISDIR(os.lstat(src).st_mode):
+    is_dir = stat.S_ISDIR(os.lstat(src).st_mode)
+    # Claim the name; a FileExistsError here means `dst` itself is taken.
+    if is_dir:
+        os.mkdir(dst)
+    else:
         os.link(src, dst, follow_symlinks=False)
-        os.unlink(src)
-        return
-    os.mkdir(dst)
-    for child in os.listdir(src):
-        _move_without_rename(Path(src, child), Path(dst, child))
-    os.rmdir(src)
+    try:
+        if is_dir:
+            for child in os.listdir(src):
+                _move_without_rename(Path(src, child), Path(dst, child))
+            os.rmdir(src)
+        else:
+            os.unlink(src)
+    except OSError as exc:
+        # A clash below `dst` (or any other error there) is not a clash on `dst` itself.
+        raise PartialMove(exc.errno, exc.strerror or type(exc).__name__, str(dst)) from exc
 
 
 def is_link_like(path: Path) -> bool:
@@ -80,5 +94,5 @@ def mark_of_the_web(path: Path, host_url: str | None = None) -> None:
     zone = "[ZoneTransfer]\r\nZoneId=3\r\n"
     if host_url:
         zone += f"HostUrl={host_url}\r\n"
-    with open(str(path) + ":Zone.Identifier", "wb") as fh:
+    with open(str(path) + ZONE_STREAM, "wb") as fh:
         fh.write(zone.encode("utf-8"))

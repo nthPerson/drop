@@ -1,6 +1,15 @@
 import pytest
 
-from drop.common.names import WINDOWS_MAX_PATH, Rename, numbered, plan_paths, safe_segment
+from drop.common.names import (
+    WINDOWS_MAX_DIR,
+    WINDOWS_MAX_PATH,
+    ZONE_STREAM,
+    Rename,
+    numbered,
+    plan_paths,
+    safe_segment,
+    utf16_units,
+)
 from drop.common.paths import PathError
 
 
@@ -10,6 +19,7 @@ from drop.common.paths import PathError
     ("notes. ", "notes"), ("v2..", "v2"), ("a<b>:c?.txt", "a_b__c_.txt"), ('x"y|z*', "x_y_z_"),
     ("...", "_"), (" ", "_"), ("CONSOLE", "CONSOLE"), ("COM0", "COM0"), ("COM10", "COM10"),
     ("xCON", "xCON"), ("CON .txt", "_CON .txt"), ("report.pdf", "report.pdf"),
+    ("CONIN$", "_CONIN$"), ("conout$.txt", "_conout$.txt"),
 ])
 def test_safe_segment(raw, want):
     assert safe_segment(raw) == want
@@ -75,3 +85,19 @@ def test_plan_paths_validates_first(raw, code):
 
 def test_windows_max_path():
     assert WINDOWS_MAX_PATH == 259
+
+
+def test_plan_paths_numbers_an_empty_directory_as_a_directory():
+    assert plan_paths(["a/x", "v1.2", "V1.2"], dir_count=2) == (
+        ["a/x", "v1.2", "V1.2 (1)"], [Rename("V1.2", "V1.2 (1)")])
+
+
+def test_plan_paths_names_ntfs_upcases_alike_collide():
+    # casefold keeps dotless i apart from I; NTFS's upcase table makes them one name
+    assert plan_paths(["\u0131.txt", "I.txt"])[0] == ["\u0131.txt", "I (1).txt"]
+
+
+def test_utf16_units_and_windows_constants():
+    assert utf16_units("abc") == 3
+    assert utf16_units("\u00e9\U0001F600") == 3
+    assert (WINDOWS_MAX_DIR, utf16_units(ZONE_STREAM)) == (247, 16)

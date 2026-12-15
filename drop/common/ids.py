@@ -39,3 +39,14 @@ def new_id() -> str:
                 _last_ms += 1
                 _last_rand = 0
         return _encode(_last_ms, 10) + _encode(_last_rand, 16)
+
+
+def ulid_ms(value: str) -> int:
+    """The timestamp of the ULID `value`, in milliseconds since the epoch (its first 10
+    characters). Raises `ValueError` for anything `is_id` refuses."""
+    if not is_id(value):
+        raise ValueError("not a ULID")
+    ms = 0
+    for ch in value[:10]:
+        ms = ms * 32 + _ALPHABET.index(ch)
+    return ms
