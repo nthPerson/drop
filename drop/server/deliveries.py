@@ -64,6 +64,15 @@ def _bad_destination() -> ApiError:
     )
 
 
+def via(origin: str) -> str:
+    """The `requested_via` of a delivery asked for through a listener whose items have `origin`;
+    422 `cannot_deliver` for an origin no delivery can have (`share`, the phone's)."""
+    if origin not in VIA:
+        raise ApiError(422, "cannot_deliver",
+                       "An item sent from here cannot be delivered to a machine.")
+    return origin
+
+
 def parse_destination(raw: object) -> Destination:
     """The destination body's shape (C2): strings where strings belong. Values are checked by
     `validate_tx`."""

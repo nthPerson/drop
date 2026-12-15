@@ -209,3 +209,14 @@ def test_list_pages_cut_long_rename_lists(dclient, machine, conn):
     assert page["deliveries"][0]["result"]["renames"] == renames
     r = dclient.put(f"/api/v1/deliveries/{d['id']}/dismissed", json={})
     assert r.json()["result"]["renames"] == renames
+
+
+def test_delivering_an_item_from_an_origin_without_deliveries_is_refused(app, dclient, machine,
+                                                                        conn):
+    item = dclient.post("/api/v1/items", json={"kind": "text", "text": "t"}).json()
+    app.state.item_origin = "share"  # as in the test above: no listener sets it yet
+    r = dclient.post(f"/api/v1/items/{item['id']}/deliveries",
+                     json={"to": machine.device["id"], "mode": "notify"})
+    assert (r.status_code, r.json()["error"]["code"]) == (422, "cannot_deliver")
+    assert set(r.json()) == {"error"}
+    assert conn.execute("SELECT count(*) FROM deliveries").fetchone()[0] == 0

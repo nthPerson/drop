@@ -229,9 +229,7 @@ def create_item(
         raise ValueError(f"unknown item origin {origin!r}")
     dest = None
     if "deliver" in payload:
-        if origin not in deliveries.VIA:  # `share`: a delivery has no such `requested_via`
-            raise ApiError(422, "cannot_deliver",
-                           "An item sent from here cannot be delivered to a machine.")
+        deliveries.via(origin)
         dest = deliveries.parse_destination(payload["deliver"])
     if identity.device_id is None:
         raise ApiError(428, "device_required", "Register this device before sending items.")

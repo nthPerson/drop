@@ -36,7 +36,7 @@ from drop.server.device_auth import require_device
 from drop.server.devices import list_all
 from drop.server.enrollment import FailureLimiter, redeem_code
 from drop.server.errors import ApiError, api_error_response, validation_error_response
-from drop.server.events import Broker
+from drop.server.events import Broker, EventLog
 from drop.server.guards import (
     _SAFE_METHODS,
     JsonBodyLimit,
@@ -154,14 +154,19 @@ def enroll(
     replace = body.get("replace", False)
     if not isinstance(replace, bool):
         raise ApiError(422, "bad_replace", "replace is true or false.")
+    state = request.app.state
     try:
         # redeem_code refuses a code or name that is not a string itself.
         enrolled = redeem_code(conn, body.get("code"), body.get("name"), platform, now_utc(),
-                               replace=replace)
+                               replace=replace, events=EventLog(conn, state.broker))
     except ApiError as exc:
         if exc.code == "bad_code":
             limiter.record_failure()
         raise
+    if enrolled.replaced:
+        # After the commit: the old token's streams end; one opened with the new token later
+        # takes a ticket after this and stays.
+        state.presence.kick(enrolled.device["id"])
     return {
         "device": enrolled.device,
         "token": enrolled.token,

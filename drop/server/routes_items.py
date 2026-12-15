@@ -129,11 +129,12 @@ class _EventStream(StreamingResponse):
     and is authorised again. Starlette cancels it earlier if the client disconnects. Either way
     the `finally` here closes the frame generator and the connection.
 
-    A stream opened for a device (`device_id`) also ends at once when that device is revoked.
-    It watches the device in `presence` (which never makes it online) before it checks, on its
-    own connection, that the device is still live: a revocation that committed after the
-    request was authorised is seen by the check or kicks the ticket, so the stream sends nothing
-    further either way.
+    A stream opened for a device (`device_id`) also ends at once when that device is revoked,
+    or when the token it was opened with (`token_hash`, on T) is replaced. It watches the device
+    in `presence` (which never makes it online) before it checks, on its own connection, that
+    the device is still live and still holds that token: a revocation or a replacing enrolment
+    that committed after the request was authorised is seen by the check or kicks the ticket,
+    so the stream sends nothing further either way.
     """
 
     def __init__(
@@ -143,6 +144,7 @@ class _EventStream(StreamingResponse):
         *,
         presence: Presence | None = None,
         device_id: str | None = None,
+        token_hash: str | None = None,
         accept: Callable[[dict[str, Any]], bool] | None = None,
     ) -> None:
         super().__init__(
@@ -153,17 +155,20 @@ class _EventStream(StreamingResponse):
         self._log = log
         self._presence = presence
         self._device_id = device_id
+        self._token_hash = token_hash
         self._ticket: Ticket | None = None
         self._refused = False
 
     def _stopped(self) -> bool:
         return self._refused or (self._ticket is not None and self._ticket.kicked)
 
-    def _revoked(self) -> bool:
+    def _gone(self) -> bool:
+        """The device was revoked, or the token this stream was opened with was replaced."""
         row = self._log.conn.execute(
-            "SELECT revoked_at FROM devices WHERE id = ?", (self._device_id,)
+            "SELECT revoked_at, token_hash FROM devices WHERE id = ?", (self._device_id,)
         ).fetchone()
-        return row is None or row["revoked_at"] is not None
+        return row is None or row["revoked_at"] is not None or (
+            self._token_hash is not None and row["token_hash"] != self._token_hash)
 
     def _admit(self, presence: Presence, ticket: Ticket) -> bool:
         """The stream may run (its device was live after the ticket was registered)."""
@@ -187,7 +192,7 @@ class _EventStream(StreamingResponse):
                 watcher = asyncio.ensure_future(self._wake_when_kicked(ticket.closed))
         try:
             if presence is not None and ticket is not None:
-                self._refused = (await run_in_threadpool(self._revoked)
+                self._refused = (await run_in_threadpool(self._gone)
                                  or not self._admit(presence, ticket))
             await super().__call__(scope, receive, send)
         finally:
@@ -224,4 +229,5 @@ async def stream_events(
     # A sequence past the end comes from another database (a restore): follow from now on.
     # Revoking the device it was opened for ends it (on W, only a stream naming a machine).
     return _EventStream(log, last if start is None else min(start, last),
-                        presence=request.app.state.presence, device_id=identity.device_id)
+                        presence=request.app.state.presence, device_id=identity.device_id,
+                        token_hash=identity.token_hash)
