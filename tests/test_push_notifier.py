@@ -149,3 +149,19 @@ def test_notifier_survives_a_send_error(app, dclient, phone, monkeypatch):
         _send(dclient, to, text="second")
         _until(lambda: stub.posts)
     assert [sub.read(c)["notification"]["body"] for _, c in stub.posts] == ["second"]
+
+
+def test_revoked_phone_gets_no_push(settings, conn, dclient, phone):
+    # No route removes a phone yet (only machines are revoked): the row is revoked by hand, as
+    # a later removal would leave it. A notice queued before the removal is dropped.
+    _subscribe(phone)
+    to = phone.headers["X-Drop-Device"]
+
+    def send_then_revoke():
+        _send(dclient, to)
+        conn.execute("UPDATE devices SET revoked_at = '2026-12-15T00:00:00Z' WHERE id = ?", (to,))
+
+    posts = _since(settings, conn, send_then_revoke)
+    after = dclient.post("/api/v1/items", json={"kind": "text", "text": "t",
+                                                "deliver": {"to": to, "mode": "notify"}})
+    assert (posts, after.status_code, after.json()["error"]["code"]) == ([], 422, "bad_target")

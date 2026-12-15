@@ -278,3 +278,86 @@ def test_devices_list_says_which_have_push(app, client, phone, machine):
     rows = client.get("/api/v1/devices").json()["devices"]
     assert {d["name"]: d["push"] for d in rows} == {
         "Phone": True, "Laptop browser": False, "lark-dev": False}
+
+
+# --- fix round 1: removed devices, and device.updated when `push` changes ---------------------
+
+
+def _adopted(app, machine):
+    return TestClient(app, headers={"Origin": "https://drop.test",
+                                    "X-Drop-Device": machine.device["id"]})
+
+
+def _updates(conn, since):
+    return [r[0] for r in conn.execute(
+        "SELECT device_id FROM events WHERE type = 'device.updated' AND seq > ? ORDER BY seq",
+        (since,))]
+
+
+def _last(conn):
+    return conn.execute("SELECT coalesce(max(seq), 0) FROM events").fetchone()[0]
+
+
+def test_revoking_deletes_subscriptions(app, client, conn, machine):
+    with _adopted(app, machine) as adopted:
+        _subscribe(adopted)
+    assert client.delete(f"/api/v1/devices/{machine.device['id']}").status_code == 204
+    assert _count(conn) == 0
+
+
+def test_replaced_machine_loses_old_subscriptions(app, conn, machine):
+    from drop.common.timeutil import now_utc
+    from drop.server import enrollment
+
+    with _adopted(app, machine) as adopted:
+        _subscribe(adopted)
+    code = enrollment.mint_code(conn, now_utc()).code
+    enrollment.redeem_code(conn, code, "lark-dev", "linux", now_utc(), replace=True)
+    assert _count(conn) == 0
+
+
+def test_subscribe_refuses_a_revoked_device(app, client, conn, machine):
+    with _adopted(app, machine) as adopted:
+        adopted.get("/api/v1/push")
+        client.delete(f"/api/v1/devices/{machine.device['id']}")
+        r = adopted.put("/api/v1/push/subscription", json=Sub().body())
+    with pytest.raises(push.ApiError) as e:  # and below the route too
+        push.subscribe(conn, machine.device["id"], FCM + "x", Sub().body()["keys"]["p256dh"],
+                       W.b64u(os.urandom(16)), push.now_utc())
+    assert (r.status_code, e.value.status, _count(conn)) == (428, 428, 0)
+
+
+def test_subscribe_refuses_the_connector(conn, connector):
+    with pytest.raises(push.ApiError) as e:
+        push.subscribe(conn, connector.connector["id"], FCM + "x",
+                       Sub().body()["keys"]["p256dh"], W.b64u(os.urandom(16)), push.now_utc())
+    assert (e.value.status, _count(conn)) == (428, 0)
+
+
+def test_a_revoked_device_has_no_push(phone, conn):
+    _subscribe(phone)
+    conn.execute("UPDATE devices SET revoked_at = '2026-12-15T00:00:00Z'"
+                 " WHERE id = ?", (phone.headers["X-Drop-Device"],))
+    assert push.has_subscription(conn, phone.headers["X-Drop-Device"]) is False
+
+
+def test_subscribing_emits_one_device_updated(phone, conn):
+    phone.get("/api/v1/push")
+    before = _last(conn)
+    _subscribe(phone)
+    middle = _last(conn)
+    _subscribe(phone)
+    assert (_updates(conn, before), _updates(conn, middle)) == (
+        [phone.headers["X-Drop-Device"]], [])
+
+
+def test_losing_the_last_subscription_emits_device_updated(phone, conn, stub):
+    me = phone.headers["X-Drop-Device"]
+    first, second = _subscribe(phone), _subscribe(phone)
+    before = _last(conn)
+    phone.post("/api/v1/push/unsubscribe", json={"endpoint": first.endpoint})
+    middle = _last(conn)
+    stub.status[second.endpoint] = 410
+    phone.post("/api/v1/push/test", json={})
+    # the first unsubscribe leaves one subscription: nothing; the 410 takes the last one
+    assert (_updates(conn, before), _updates(conn, middle)) == ([me], [me])

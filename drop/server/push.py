@@ -8,6 +8,10 @@ network call comes before the transaction that records the outcomes, so a slow p
 holds neither the event loop nor the database. A push is best-effort: nothing that creates a
 delivery waits for one or fails because of one.
 
+Only a live browser, phone or machine (a browser that adopted it) holds subscriptions: removing
+or replacing a device deletes its rows, and every read here also requires the device to be live.
+Whenever a device's `push` flag (it has a subscription) changes, `device.updated` is appended.
+
 Logs carry ids, counts, status codes and push hosts only: never an endpoint's path, a key, a
 title or a body.
 """
@@ -33,7 +37,7 @@ from drop.common.timeutil import now_utc, to_iso
 from drop.server import db, webpush
 from drop.server.access import Identity, require_owner
 from drop.server.errors import ApiError
-from drop.server.events import EventLog
+from drop.server.events import Broker, EventLog
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +47,9 @@ PUSH_SUFFIXES = (".push.apple.com", ".notify.windows.com", ".invalid")
 HOST_RE = re.compile(r"([a-z0-9-]+\.)*[a-z][a-z0-9-]*")
 MAX_ENDPOINT = 2048
 MAX_SUBSCRIPTIONS = 50
+SUBSCRIBER_KINDS = ("browser", "phone", "machine")  # never the connector (nor a Shortcut)
+_LIVE = ("EXISTS (SELECT 1 FROM devices v WHERE v.id = {sub}.device_id"
+         " AND v.revoked_at IS NULL)")
 NOT_PUSH = "not a push service address"
 _B64U_RE = re.compile(r"[A-Za-z0-9_-]{1,128}={0,2}")  # a key or secret; far longer is no key
 
@@ -106,15 +113,17 @@ def _load(private_b64: str, public_b64: str) -> Keys:
     return Keys(ec.derive_private_key(scalar, ec.SECP256R1()), public_b64)
 
 
-def keys(conn: sqlite3.Connection, *, create: bool) -> Keys | None:
+def keys(conn: sqlite3.Connection, *, create: bool,
+         events: EventLog | None = None) -> Keys | None:
     """The server's key pair; None when there is none and `create` is false. Making one empties
-    `push_subscriptions` in the same transaction (each was bound to the old public key)."""
+    `push_subscriptions` in the same transaction (each was bound to the old public key), and
+    appends `device.updated` for each device that had one."""
     sql = "SELECT private_key, public_key FROM push_keys WHERE id = 1"
     row = conn.execute(sql).fetchone()
     if row is not None or not create:
         return None if row is None else _load(row[0], row[1])
-    removed = 0
-    with db.tx(conn):
+    events = events or EventLog(conn)
+    with events.tx():
         row = conn.execute(sql).fetchone()  # another request may have made it meanwhile
         if row is None:
             private = ec.generate_private_key(ec.SECP256R1())
@@ -123,7 +132,11 @@ def keys(conn: sqlite3.Connection, *, create: bool) -> Keys | None:
             conn.execute(
                 "INSERT INTO push_keys (id, private_key, public_key, created_at)"
                 " VALUES (1, ?, ?, ?)", (*row, to_iso(now_utc())))
+            had = [r[0] for r in conn.execute(
+                "SELECT DISTINCT device_id FROM push_subscriptions ORDER BY device_id")]
             removed = conn.execute("DELETE FROM push_subscriptions").rowcount
+            for device_id in had:
+                events.append("device.updated", device_id=device_id, actor="")
             log.info("push key pair made: subscriptions removed=%d", removed)
     return _load(row[0], row[1])
 
@@ -146,10 +159,12 @@ def _b64(value: object) -> bytes | None:
 
 
 def subscribe(conn: sqlite3.Connection, device_id: str, endpoint: object, p256dh: object,
-              auth: object, now: datetime) -> dict[str, Any]:
+              auth: object, now: datetime, *, events: EventLog | None = None) -> dict[str, Any]:
     """Store (or move to `device_id`) the subscription for `endpoint`; returns its `id`,
-    `device_id` and `created_at`. 422 `not_push_service`, 422 `bad_subscription`, or 429
-    `too_many_subscriptions` past `MAX_SUBSCRIPTIONS` rows."""
+    `device_id` and `created_at`. 422 `not_push_service`, 422 `bad_subscription`, 428
+    `device_required` for a device that is not a live browser, phone or machine, or 429
+    `too_many_subscriptions` past `MAX_SUBSCRIPTIONS` rows. `device.updated` is appended for a
+    device whose `push` flag this changes (this one, and the endpoint's previous holder)."""
     if endpoint_problem(endpoint) is not None:
         raise ApiError(422, "not_push_service",
                        "Notifications go only through a known push service.")
@@ -161,9 +176,15 @@ def subscribe(conn: sqlite3.Connection, device_id: str, endpoint: object, p256dh
         webpush.load_public(point)
     except ValueError:
         raise _bad_subscription() from None
-    with db.tx(conn):
+    events = events or EventLog(conn)
+    with events.tx():
+        kind = conn.execute("SELECT kind FROM devices WHERE id = ? AND revoked_at IS NULL",
+                            (device_id,)).fetchone()
+        if kind is None or kind[0] not in SUBSCRIBER_KINDS:
+            raise _device_required()
         known = conn.execute(
-            "SELECT 1 FROM push_subscriptions WHERE endpoint = ?", (endpoint,)).fetchone()
+            "SELECT device_id FROM push_subscriptions WHERE endpoint = ?", (endpoint,)).fetchone()
+        had = has_subscription(conn, device_id)
         count = conn.execute("SELECT count(*) FROM push_subscriptions").fetchone()[0]
         if known is None and count >= MAX_SUBSCRIPTIONS:
             raise ApiError(429, "too_many_subscriptions",
@@ -178,23 +199,50 @@ def subscribe(conn: sqlite3.Connection, device_id: str, endpoint: object, p256dh
             (new_id(), device_id, endpoint, webpush.b64u(point), webpush.b64u(secret),
              to_iso(now)),
         ).fetchall()
+        if not had:
+            events.append("device.updated", device_id=device_id, actor=device_id)
+        previous = known[0] if known is not None else None
+        if previous not in (None, device_id) and not has_subscription(conn, previous):
+            events.append("device.updated", device_id=previous, actor=device_id)
     log.info("push subscription saved: id=%s device=%s host=%s",
              rows[0]["id"], device_id, _host(endpoint))
     return dict(rows[0])
 
 
-def unsubscribe(conn: sqlite3.Connection, endpoint: str) -> int:
-    with db.tx(conn):
-        removed = conn.execute(
-            "DELETE FROM push_subscriptions WHERE endpoint = ?", (endpoint,)).rowcount
+def unsubscribe(conn: sqlite3.Connection, endpoint: str, *,
+                events: EventLog | None = None) -> int:
+    """Delete the subscription for `endpoint`; how many rows went (0 or 1)."""
+    events = events or EventLog(conn)
+    with events.tx():
+        rows = conn.execute("DELETE FROM push_subscriptions WHERE endpoint = ? RETURNING device_id",
+                            (endpoint,)).fetchall()
+        _lost_push(conn, events, {r[0] for r in rows})
+    removed = len(rows)
     log.info("push subscription removed: count=%d", removed)
     return removed
 
 
 def has_subscription(conn: sqlite3.Connection, device_id: str) -> bool:
+    """The device is live and has at least one subscription."""
     return conn.execute(
-        "SELECT 1 FROM push_subscriptions WHERE device_id = ? LIMIT 1", (device_id,)
+        "SELECT 1 FROM push_subscriptions s WHERE s.device_id = ? AND "
+        + _LIVE.format(sub="s") + " LIMIT 1", (device_id,)
     ).fetchone() is not None
+
+
+def _lost_push(conn: sqlite3.Connection, events: EventLog, device_ids: set[str]) -> None:
+    """`device.updated` for each of `device_ids` left without a subscription (inside
+    `events.tx()`, after the delete)."""
+    for device_id in sorted(device_ids):
+        if not has_subscription(conn, device_id):
+            events.append("device.updated", device_id=device_id, actor="")
+
+
+def delete_for_device_tx(conn: sqlite3.Connection, device_id: str) -> int:
+    """Delete every subscription of a device being removed or replaced, inside the caller's
+    transaction (which appends the device's own `device.updated`); how many went."""
+    return conn.execute(
+        "DELETE FROM push_subscriptions WHERE device_id = ?", (device_id,)).rowcount
 
 
 # --- notices -------------------------------------------------------------------------------
@@ -327,14 +375,15 @@ def _post(row: sqlite3.Row, data: bytes, notice: Notice, keys_: Keys, origin: st
 
 
 def send_to_device(conn: sqlite3.Connection, device_id: str, notice: Notice, *, origin: str,
-                   transport: httpx.BaseTransport | None = None) -> dict[str, int]:
+                   transport: httpx.BaseTransport | None = None,
+                   broker: Broker | None = None) -> dict[str, int]:
     """Push `notice` to every subscription of `device_id`; counts of `sent`, `failed` and
     `removed` (a 404 or 410: the push service no longer knows it). Blocking: call it from a
     worker thread. All posts come first, then one transaction records them."""
     counts = {"sent": 0, "failed": 0, "removed": 0}
-    rows = conn.execute(
-        "SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE device_id = ?"
-        " ORDER BY id", (device_id,)).fetchall()
+    rows = conn.execute(  # a device removed since its notice was queued gets nothing
+        "SELECT id, endpoint, p256dh, auth FROM push_subscriptions s WHERE s.device_id = ?"
+        " AND " + _LIVE.format(sub="s") + " ORDER BY id", (device_id,)).fetchall()
     keys_ = keys(conn, create=False)
     if not rows:
         return counts
@@ -344,7 +393,8 @@ def send_to_device(conn: sqlite3.Connection, device_id: str, notice: Notice, *, 
     data = payload(notice, origin)
     outcomes = [(row["id"], _post(row, data, notice, keys_, origin, transport)) for row in rows]
     at = to_iso(now_utc())
-    with db.tx(conn):
+    events = EventLog(conn, broker)
+    with events.tx():
         for sub_id, status in outcomes:
             if status is not None and 200 <= status < 300:
                 counts["sent"] += 1
@@ -357,6 +407,8 @@ def send_to_device(conn: sqlite3.Connection, device_id: str, notice: Notice, *, 
                 counts["failed"] += 1
                 conn.execute("UPDATE push_subscriptions SET last_failure_at = ?, last_status = ?"
                              " WHERE id = ?", (at, status, sub_id))
+        if counts["removed"]:
+            _lost_push(conn, events, {device_id})
     log.info("push to device: device=%s sent=%d failed=%d removed=%d",
              device_id, counts["sent"], counts["failed"], counts["removed"])
     return counts
@@ -366,7 +418,7 @@ def send_to_device(conn: sqlite3.Connection, device_id: str, notice: Notice, *, 
 
 
 def push_since(settings: Any, cursor: int, *, transport: httpx.BaseTransport | None = None,
-               stop: threading.Event | None = None) -> int:
+               stop: threading.Event | None = None, broker: Broker | None = None) -> int:
     """Send the pushes for every event after `cursor`, on a connection of its own; returns the
     new cursor. Blocking. An event is passed over once read, even when its push fails, so no
     event is pushed twice or retried for ever."""
@@ -388,7 +440,7 @@ def push_since(settings: Any, cursor: int, *, transport: httpx.BaseTransport | N
                     break
                 try:
                     send_to_device(conn, device_id, notice, origin=settings.public_origin,
-                                   transport=transport)
+                                   transport=transport, broker=broker)
                 except Exception as e:  # noqa: BLE001 -- by type only; the next push goes on
                     log.warning("push failed: device=%s error=%s", device_id, type(e).__name__)
     finally:
@@ -419,7 +471,8 @@ async def run_notifier(state: Any, *, transport: httpx.BaseTransport | None = No
                     cursor = await asyncio.to_thread(_last_seq, settings)
                 else:
                     cursor = await asyncio.to_thread(
-                        push_since, settings, cursor, transport=transport, stop=stop)
+                        push_since, settings, cursor, transport=transport, stop=stop,
+                        broker=broker)
             except Exception as e:  # noqa: BLE001 -- by type only; the loop goes on
                 log.warning("push notifier pass failed: error=%s", type(e).__name__)
             if broker.closed:
@@ -438,38 +491,47 @@ Owner = Annotated[Identity, Depends(require_owner)]
 JsonObject = Annotated[dict[str, Any], Body()]
 
 
+def _device_required() -> ApiError:
+    return ApiError(428, "device_required",
+                    "Register this device before turning on notifications.")
+
+
 def _device(identity: Identity) -> str:
     if identity.device_id is None:
-        raise ApiError(428, "device_required", "Register this device before turning on"
-                                               " notifications.")
+        raise _device_required()
     return identity.device_id
 
 
+def _events(request: Request, conn: sqlite3.Connection) -> EventLog:
+    return EventLog(conn, request.app.state.broker)
+
+
 @router.get("/push")
-def get_push(identity: Owner, conn: Conn) -> dict[str, Any]:
-    pair = keys(conn, create=True)
+def get_push(request: Request, identity: Owner, conn: Conn) -> dict[str, Any]:
+    pair = keys(conn, create=True, events=_events(request, conn))
     assert pair is not None
     subscribed = identity.device_id is not None and has_subscription(conn, identity.device_id)
     return {"public_key": pair.public, "subscribed": subscribed}
 
 
 @router.put("/push/subscription")
-def put_subscription(body: JsonObject, identity: Owner, conn: Conn) -> dict[str, Any]:
+def put_subscription(body: JsonObject, request: Request, identity: Owner,
+                     conn: Conn) -> dict[str, Any]:
     device_id = _device(identity)
     raw = body.get("keys")
     if not isinstance(raw, dict):
         raw = {}
     sub = subscribe(conn, device_id, body.get("endpoint"), raw.get("p256dh"), raw.get("auth"),
-                    now_utc())
+                    now_utc(), events=_events(request, conn))
     return {"subscription": sub}
 
 
 @router.post("/push/unsubscribe")
-def post_unsubscribe(body: JsonObject, conn: Conn) -> dict[str, int]:
+def post_unsubscribe(body: JsonObject, request: Request, conn: Conn) -> dict[str, int]:
     endpoint = body.get("endpoint")
     if not isinstance(endpoint, str):
         raise ApiError(422, "bad_subscription", "Name the subscription by its endpoint.")
-    return {"removed": unsubscribe(conn, endpoint)}
+    return {"removed": unsubscribe(conn, endpoint, events=_events(request, conn))}
 
 
 @router.post("/push/test")
@@ -482,4 +544,4 @@ def post_test(body: JsonObject, request: Request, identity: Owner,
                     tag="test", ttl=60, urgency="normal")
     state = request.app.state
     return send_to_device(conn, device_id, notice, origin=state.settings.public_origin,
-                          transport=getattr(state, "push_transport", None))
+                          transport=getattr(state, "push_transport", None), broker=state.broker)
