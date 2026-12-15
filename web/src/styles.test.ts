@@ -61,7 +61,8 @@ test("presence: the online dot is filled, the offline one a hollow ring, in the 
   const offline = ruleFor(css, ".dot-offline");
   expect(online).toContain("background: var(--online)");
   expect(offline).toContain("border: 2px solid var(--offline)");
-  expect(offline).toContain("background: transparent");
+  // A surface interior: a transparent one lets a row's --selected fill meet the ring's inner edge.
+  expect(offline).toContain("background: var(--surface)");
   expect(ruleFor(css, ".dot")).toContain("border-radius: 50%");
 });
 

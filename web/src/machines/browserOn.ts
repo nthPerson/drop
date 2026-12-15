@@ -19,18 +19,17 @@ export function adoptMachine(current: Device, machine: Device): Device {
 
 /**
  * This browser is its own device again: the kept one when `devices` (the live ones) still has it,
- * else `null` and no device at all, so the app asks for a name.
+ * else `null` and no device at all, so the app asks for a name. The device key is written first:
+ * another tab reading between the two writes then never finds the kept id gone while the device
+ * key still names the machine.
  */
 export function leaveMachine(devices: readonly Device[]): Device | null {
   const own = localStorage.getItem(BROWSER_DEVICE_KEY);
-  localStorage.removeItem(BROWSER_DEVICE_KEY);
   const browser = devices.find((d) => d.id === own && d.kind !== "machine");
-  if (!browser) {
-    localStorage.removeItem(DEVICE_KEY);
-    return null;
-  }
-  localStorage.setItem(DEVICE_KEY, browser.id);
-  return record(browser);
+  if (browser) localStorage.setItem(DEVICE_KEY, browser.id);
+  else localStorage.removeItem(DEVICE_KEY);
+  localStorage.removeItem(BROWSER_DEVICE_KEY);
+  return browser ? record(browser) : null;
 }
 
 /**

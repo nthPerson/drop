@@ -500,9 +500,10 @@ a.text-btn:hover,
   background: var(--online);
 }
 
+/* A surface interior: a transparent one would let a row's fill meet the ring's inner edge. */
 .dot-offline {
   border: 2px solid var(--offline);
-  background: transparent;
+  background: var(--surface);
 }
 
 /* "Could not load devices." with Try again. */
