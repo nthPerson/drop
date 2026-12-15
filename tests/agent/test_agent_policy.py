@@ -10,9 +10,11 @@ from drop.agent.policy import (
     CONNECTOR_BLOCKED_SUFFIXES,
     AgentConfig,
     PolicyError,
+    UnusablePath,
     check_target,
     connector_vet,
     connector_vet_head,
+    expand_text,
     load_policy,
     read_config,
     save_config,
@@ -98,7 +100,8 @@ def test_a_root_inside_a_denied_path_is_unusable(agent_cli, agent_environ, agent
 
 
 @pytest.mark.parametrize("rel,code", [("a.lnk", "blocked_type"), ("x/run.SH", "blocked_type"),
-    ("repo/.git/HEAD", "denied"), ("notes.txt", None), ("photo.jpg", None)])
+    ("repo/.git/HEAD", "denied"), ("x/.GIT/config", "denied"), ("notes.txt", None),
+    ("photo.jpg", None)])
 def test_connector_vet(tmp_path, rel, code):
     if code is None:
         assert connector_vet(tmp_path, [rel]) is None
@@ -130,6 +133,21 @@ def test_connector_takes_the_extension_as_windows_does(tmp_path, rel):
                                  "photo.jpeg", "x.exe.txt"])
 def test_connector_passes_inert_names(tmp_path, rel):
     assert connector_vet(tmp_path, [rel]) is None
+
+
+@pytest.mark.parametrize("rel", ["proj/.vscode/tasks.json", "proj/.claude/settings.json",
+                                 "a/b/CLAUDE.md", "x/.GIT/config", "p/.mcp.json", "p/.envrc"])
+def test_connector_refuses_a_tool_name_at_any_depth(tmp_path, rel):
+    with pytest.raises(WriteRefused) as e:
+        connector_vet(tmp_path, [rel])
+    assert (e.value.code, e.value.detail) == ("denied", "tool_name")
+
+
+def test_connector_judges_a_deep_file_by_its_suffix_only(tmp_path):
+    with pytest.raises(WriteRefused) as e:
+        connector_vet(tmp_path, ["proj/src/main.py"])
+    assert (e.value.code, e.value.detail) == ("blocked_type", "proj/src/main.py")
+    assert connector_vet(tmp_path, ["proj/notes/readme.md"]) is None
 
 
 def test_the_writer_plans_names_without_trailing_dots_or_spaces():
@@ -276,6 +294,18 @@ def test_a_root_that_is_not_an_absolute_path_is_a_problem(tmp_path, agent_home, 
     assert "rel" in policy.problems[1] and "absolute" in policy.problems[1]
 
 
+def test_percent_variables_expand_on_windows_only():
+    environ = {"AppData": "C:\\Users\\o\\AppData\\Roaming"}
+    home = Path("/h")
+    assert expand_text("%APPDATA%\\Drop", home=home, environ=environ, platform="win32") == (
+        "C:\\Users\\o\\AppData\\Roaming\\Drop")  # names compare ignoring case there
+    assert expand_text("/srv/%APPDATA%", home=home, environ=environ, platform="linux") == (
+        "/srv/%APPDATA%")
+    with pytest.raises(UnusablePath) as e:
+        expand_text("%NOPE%\\x", home=home, environ=environ, platform="win32")
+    assert e.value.variable == "NOPE"
+
+
 def test_missing_and_file_roots_are_problems(tmp_path, agent_home):
     (agent_home / "file").write_text("x", encoding="utf-8")
     save_config(tmp_path / "cfg", {"inbox": "~/gone", "downloads": "~/file"}, [], [])
@@ -414,3 +444,41 @@ def test_human_output_lists_roots_and_problems(agent_cli, agent_environ):
     r = agent_cli("agent", "roots")
     assert r.code == 0
     assert "inbox" in r.out and "gone" in r.out and "not usable" in r.out
+
+
+@pytest.mark.parametrize("folder", ["$HOME", "%APPDATA%", "${HOME}"])
+def test_a_name_that_would_read_as_a_variable_is_not_stored(agent_cli, agent_environ, agent_home,
+                                                           monkeypatch, folder):
+    agent_cli("agent", "init", "--json")
+    odd = agent_home / folder
+    (odd / "sub").mkdir(parents=True)
+    before = (_config(agent_environ) / AGENT_FILE).read_bytes()
+    agent_environ["ODD"] = str(odd)  # a variable whose value holds the odd name
+    monkeypatch.chdir(odd)  # and a relative path below it
+    for argv in (("deny", "add", "$ODD"), ("deny", "add", "sub"), ("roots", "add", "odd", "sub")):
+        r = agent_cli("agent", *argv, "--json")
+        assert (r.code, r.out["error"]["code"]) == (1, "ambiguous_path"), argv
+        assert "variable" in r.out["error"]["message"]
+    assert (_config(agent_environ) / AGENT_FILE).read_bytes() == before
+
+
+def test_an_ordinary_path_round_trips(agent_cli, agent_environ, agent_home, monkeypatch):
+    agent_cli("agent", "init", "--json")
+    (agent_home / "plain" / "sub").mkdir(parents=True)
+    monkeypatch.chdir(agent_home / "plain")
+    assert agent_cli("agent", "deny", "add", "sub", "--json").code == 0
+    assert agent_cli("agent", "roots", "add", "plain", ".", "--json").code == 0
+    policy = load_policy(_config(agent_environ), environ=agent_environ)
+    assert agent_home / "plain" / "sub" in policy.deny
+    assert policy.roots["plain"].path == (agent_home / "plain").resolve()
+
+
+@pytest.mark.parametrize("argv", [("deny", "add", "~/bad\udcff"),
+                                  ("roots", "add", "bad", "~/bad\udcff")])
+def test_a_path_that_is_not_utf8_is_bad_path(agent_cli, agent_environ, argv):
+    # A non-UTF-8 name reaches Python on Linux as surrogate escapes such as U+DCFF.
+    agent_cli("agent", "init", "--json")
+    before = (_config(agent_environ) / AGENT_FILE).read_bytes()
+    r = agent_cli("agent", *argv, "--json")
+    assert (r.code, r.out["error"]["code"]) == (1, "bad_path")
+    assert (_config(agent_environ) / AGENT_FILE).read_bytes() == before

@@ -105,11 +105,23 @@ def _place(ctx: Context, home: Path) -> dict[str, Any]:
     return {"home": home, "environ": ctx.environ, "platform": sys.platform}
 
 
+def _bad_path() -> CliError:
+    return CliError("bad_path", "That path is empty, is not valid UTF-8, or holds a control or "
+                    "bidi character.", exit_code=EXIT_USAGE)
+
+
+def _utf8(text: str) -> bool:
+    try:
+        text.encode("utf-8")  # a non-UTF-8 name arrives as surrogate escapes, which fail here
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _expanded(raw: str, place: dict[str, Any]) -> str:
     """`raw` with `~` and variables expanded; a variable that is not set is refused."""
-    if not raw or has_unsafe_chars(raw):
-        raise CliError("bad_path", "That path is empty or holds a control or bidi character.",
-                       exit_code=EXIT_USAGE)
+    if not raw or not _utf8(raw) or has_unsafe_chars(raw):
+        raise _bad_path()
     try:
         return agent_policy.expand_text(raw, **place)
     except agent_policy.UnusablePath as unusable:
@@ -118,16 +130,27 @@ def _expanded(raw: str, place: dict[str, Any]) -> str:
                        hint="Set it, or give the path without it.") from None
 
 
+def _as_read_back(stored: str, place: dict[str, Any]) -> str:
+    """`stored`, refused unless the agent will read it back as this same path."""
+    if not _utf8(stored) or has_unsafe_chars(stored):
+        raise _bad_path()
+    if not agent_policy.reads_as_written(stored, home=place["home"], environ=place["environ"]):
+        raise CliError("ambiguous_path", f"{stored} cannot be stored: its name contains text "
+                       "Drop would read as a variable ($NAME, ${NAME} or %NAME%) or as ~.",
+                       exit_code=EXIT_USAGE, hint="Rename the folder, or choose another one.")
+    return stored
+
+
 def _root_to_store(raw: str, place: dict[str, Any]) -> str:
     """`raw` as written when it names an absolute path once expanded; a relative one is stored
     absolute, since the agent does not run in this folder."""
     text = _expanded(raw, place)
-    return raw if Path(text).is_absolute() else os.path.abspath(text)
+    return raw if Path(text).is_absolute() else _as_read_back(os.path.abspath(text), place)
 
 
 def _deny_to_store(raw: str, place: dict[str, Any]) -> str:
     """A denied path is stored expanded and absolute: what it protects cannot change later."""
-    return os.path.abspath(_expanded(raw, place))
+    return _as_read_back(os.path.abspath(_expanded(raw, place)), place)
 
 
 # --- init ------------------------------------------------------------------------------------

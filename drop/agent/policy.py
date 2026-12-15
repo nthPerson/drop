@@ -8,7 +8,6 @@ the file can add paths to it, never take one away.
 import os
 import re
 import sys
-import tempfile
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -16,8 +15,7 @@ from pathlib import Path, PurePath
 
 from drop.common import deny
 from drop.common.destinations import MACHINE_NAME, is_root_alias
-from drop.common.fsops import with_real_paths
-from drop.common.names import name_keys
+from drop.common.fsops import with_real_paths, write_atomically
 from drop.common.paths import has_unsafe_chars
 from drop.common.safewrite import Vet, WriteRefused
 
@@ -44,11 +42,13 @@ CONNECTOR_BLOCKED_SUFFIXES = frozenset({
     # Windows types that run code or point at something that does when opened.
     ".msc", ".application", ".appref-ms", ".ws", ".wsc", ".sct", ".chm", ".settingcontent-ms",
     ".library-ms", ".search-ms", ".searchconnector-ms", ".inf", ".xll", ".msix", ".appx",
-    ".appinstaller", ".jnlp", ".diagcab"})
+    ".appinstaller", ".jnlp", ".diagcab", ".msixbundle", ".appxbundle", ".rdp", ".mst", ".iqy",
+    ".scf", ".pyz", ".pyzw", ".pyc", ".mjs", ".cjs",
+    # Disk images: what they hold loses its Mark of the Web once the image is mounted.
+    ".iso", ".img", ".vhd", ".vhdx"})
 # Windows (MZ), ELF, a script's `#!`, Mach-O (both byte orders, 32 and 64 bit) and fat binaries.
 CONNECTOR_BLOCKED_HEADS = (b"MZ", b"\x7fELF", b"#!", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf",
                            b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
-_GIT_KEYS = name_keys(".git")
 _VARIABLE = re.compile(r"\$\{(\w+)\}|\$(\w+)|%(\w+)%")
 
 
@@ -176,17 +176,7 @@ def save_config(config_dir: Path, roots: dict[str, str], deny: list[str],
         f"aliases = {_toml_array(aliases)}",
     ]) + "\n"
     config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = config_dir / AGENT_FILE
-    fd, tmp = tempfile.mkstemp(dir=config_dir, prefix=f".{AGENT_FILE}.")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    write_atomically(config_dir / AGENT_FILE, text, newline="\n")
 
 
 def _toml_string(value: str) -> str:
@@ -249,6 +239,18 @@ def expand_text(configured: str, *, home: Path, environ: Mapping[str, str], plat
         return found
 
     return _VARIABLE.sub(value, text)
+
+
+def reads_as_written(stored: str, *, home: Path, environ: Mapping[str, str]) -> bool:
+    """Whether `stored` comes back unchanged when the file is read, under Linux's rules and
+    Windows' alike: no `~` at its start and nothing `$VAR`, `${VAR}` or `%VAR%` would replace."""
+    for platform in ("linux", "win32"):
+        try:
+            if expand_text(stored, home=home, environ=environ, platform=platform) != stored:
+                return False
+        except UnusablePath:
+            return False
+    return True
 
 
 def locate(configured: str, *, home: Path, environ: Mapping[str, str],
@@ -338,10 +340,11 @@ def check_target(policy: Policy) -> Vet:
 
 
 def connector_vet(target: Path, rels: list[str]) -> None:
-    """A `vet` for connector-requested deliveries: no `.git` anywhere, no shortcut or script."""
+    """A `vet` for connector-requested deliveries: no tool name (`.git`, `.claude`, `.vscode`,
+    `CLAUDE.md`, ...) at any depth, no shortcut, script or executable type."""
     for rel in rels:
         segments = rel.split("/")
-        if any(_is_git(s) for s in segments):
+        if any(deny.is_tool_name(s) for s in segments):
             raise WriteRefused("denied", "tool_name")
         if windows_extension(segments[-1]) in CONNECTOR_BLOCKED_SUFFIXES:
             raise WriteRefused("blocked_type", rel)
@@ -353,11 +356,6 @@ def windows_extension(name: str) -> str:
     name = name.rstrip(". ")
     dot = name.rfind(".")
     return name[dot:].casefold() if dot >= 0 else ""
-
-
-def _is_git(segment: str) -> bool:
-    keys = name_keys(segment)
-    return keys[0] == _GIT_KEYS[0] or keys[1] == _GIT_KEYS[1]
 
 
 def connector_vet_head(rel: str, head: bytes) -> None:

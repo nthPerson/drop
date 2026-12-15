@@ -16,6 +16,9 @@ from typing import Protocol
 
 from drop.cli.errors import ENROLL_HINT, EXIT_AUTH, CliError, not_enrolled
 
+# Under its old name, which tests replace to make one write fail.
+from drop.common.fsops import write_atomically as _write_atomically
+
 CONFIG_FILE = "config.json"
 TOKEN_FILE = "token"
 KEYRING_SERVICE = "drop"
@@ -93,21 +96,6 @@ def _writing(directory: Path) -> Iterator[None]:
         yield
     except OSError as error:
         raise _unwritable(directory, error) from None
-
-
-def _write_atomically(path: Path, text: str) -> None:
-    """Writes `text` to a new file beside `path`, then renames it over `path`. `mkstemp` creates
-    the file with mode 0600 on POSIX, so a token is never readable by others, even briefly."""
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
 
 
 def check_writable(directory: Path) -> None:

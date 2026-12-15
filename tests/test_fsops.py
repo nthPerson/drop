@@ -173,3 +173,30 @@ def test_mark_of_the_web_does_nothing_elsewhere(tmp_path):
     mark_of_the_web(f, "https://drop.example.com/")
     assert [p.name for p in tmp_path.iterdir()] == ["f.txt"]
     assert f.read_bytes() == b"x"
+
+
+# --- write_atomically ---------------------------------------------------------------------------
+
+
+def test_write_atomically_replaces_the_file_whole(tmp_path):
+    target = tmp_path / "f.txt"
+    target.write_text("old", encoding="utf-8")
+    fsops.write_atomically(target, "a\nb\n", newline="\n")
+    assert target.read_bytes() == b"a\nb\n"  # "\n" kept as it is, on every OS
+    assert [p.name for p in tmp_path.iterdir()] == ["f.txt"]
+    if sys.platform != "win32":
+        assert target.stat().st_mode & 0o777 == 0o600
+
+
+def test_write_atomically_translates_newlines_by_default(tmp_path):
+    fsops.write_atomically(tmp_path / "f.txt", "a\n")
+    assert (tmp_path / "f.txt").read_bytes() == ("a" + os.linesep).encode()
+
+
+def test_write_atomically_leaves_nothing_behind_on_failure(tmp_path):
+    target = tmp_path / "f.txt"
+    target.write_text("old", encoding="utf-8")
+    with pytest.raises(UnicodeEncodeError):
+        fsops.write_atomically(target, "bad \udcff")
+    assert target.read_text(encoding="utf-8") == "old"
+    assert [p.name for p in tmp_path.iterdir()] == ["f.txt"]

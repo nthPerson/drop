@@ -3,6 +3,7 @@ import errno
 import os
 import stat
 import sys
+import tempfile
 from collections.abc import Iterable
 from pathlib import Path, PurePath
 
@@ -11,6 +12,23 @@ from drop.common.paths import has_unsafe_chars
 
 _AT_FDCWD = -100
 _RENAME_NOREPLACE = 1
+
+
+def write_atomically(path: Path, text: str, *, newline: str | None = None) -> None:
+    """Writes `text` (UTF-8; `newline` as `open` takes it) to a new file beside `path`, syncs it,
+    then renames it over `path`; on any failure the new file is removed and `path` is untouched.
+    `mkstemp` creates the file with mode 0600 on POSIX, so a token is never readable by others,
+    even briefly."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 class PartialMove(OSError):
