@@ -11,7 +11,17 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp
 
 from drop.common.paths import MAX_DEPTH, MAX_MANIFEST_ENTRIES, MAX_SEGMENT_BYTES
-from drop.server import db, devices, downloads, enrollment, items, routes_items, sweeper, uploads
+from drop.server import (
+    db,
+    devices,
+    downloads,
+    enrollment,
+    items,
+    routes_deliveries,
+    routes_items,
+    sweeper,
+    uploads,
+)
 from drop.server.access import (
     AccessVerifier,
     Identity,
@@ -37,6 +47,7 @@ api = APIRouter(prefix="/api/v1", dependencies=[Depends(require_owner)])
 api.include_router(devices.router)
 api.include_router(uploads.router)
 api.include_router(routes_items.router)
+api.include_router(routes_deliveries.router)
 api.include_router(downloads.router)
 api.include_router(enrollment.web_router)
 
@@ -57,7 +68,8 @@ def me(
         "email": identity.email,
         "device": device,
         "server": server_info(request.app.state.settings, conn),
-        "counts": {"pinned": items.pinned_count(conn)},
+        "counts": {"pinned": items.pinned_count(conn),
+                   "unread": items.unread_count(conn, identity.device_id)},
     }
 
 

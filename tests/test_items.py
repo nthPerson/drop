@@ -386,3 +386,12 @@ def test_origin_comes_from_the_listener(app, dclient):
     assert _text(dclient, "w")["origin"] == "web"
     app.state.item_origin = "cli"
     assert _text(dclient, "t")["origin"] == "cli"
+
+
+def test_a_plain_item_has_empty_delivery_fields(dclient):
+    created = dclient.post("/api/v1/items", json={"kind": "text", "text": "x"}).json()
+    read = dclient.get(f"/api/v1/items/{created['id']}").json()
+    listed = dclient.get("/api/v1/items").json()["items"][0]
+    for it in (created, read, listed):
+        assert (it["target_device"], it["deliveries"], it["for_this_device"], it["seen"]) == (
+            None, [], False, False)

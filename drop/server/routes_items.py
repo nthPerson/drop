@@ -20,6 +20,7 @@ from drop.server.events import EventLog, sse_frames
 router = APIRouter(dependencies=[Depends(require_owner)])
 
 Conn = Annotated[sqlite3.Connection, Depends(db.get_conn)]
+Owner = Annotated[Identity, Depends(require_owner)]
 JsonObject = Annotated[dict[str, Any], Body()]
 
 _SEQ = re.compile(r"[0-9]{1,18}")
@@ -33,7 +34,7 @@ def _events(request: Request, conn: sqlite3.Connection) -> EventLog:
 def create_item(
     body: JsonObject,
     request: Request,
-    identity: Annotated[Identity, Depends(require_owner)],
+    identity: Owner,
     conn: Conn,
 ) -> dict[str, Any]:
     state = request.app.state
@@ -52,6 +53,7 @@ def _is_timestamp(value: str) -> bool:
 
 @router.get("/items")
 def list_items(
+    identity: Owner,
     conn: Conn,
     before: str | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
@@ -72,16 +74,14 @@ def list_items(
         sender_id=sender,
         since=since,
     )
-    page, next_before = items.list_items(conn, before, limit, filters)
+    page, next_before = items.list_items(conn, before, limit, filters,
+                                         viewer=identity.device_id)
     return {"items": page, "next_before": next_before}
 
 
 @router.get("/items/{item_id}")
-def get_item(item_id: str, conn: Conn) -> dict[str, Any]:
-    return items.get_item(conn, item_id)
-
-
-Owner = Annotated[Identity, Depends(require_owner)]
+def get_item(item_id: str, identity: Owner, conn: Conn) -> dict[str, Any]:
+    return items.get_item(conn, item_id, viewer=identity.device_id)
 
 
 @router.put("/items/{item_id}/pin")
@@ -94,6 +94,13 @@ def pin_item(item_id: str, request: Request, identity: Owner, conn: Conn) -> dic
 def unpin_item(item_id: str, request: Request, identity: Owner, conn: Conn) -> dict[str, Any]:
     return items.set_pinned(conn, _events(request, conn), request.app.state.settings,
                             item_id, False, now_utc(), identity.device_id)
+
+
+@router.put("/items/{item_id}/seen")
+def mark_seen(item_id: str, request: Request, identity: Owner, conn: Conn) -> dict[str, str]:
+    seen_at = items.mark_seen(conn, _events(request, conn), item_id, identity.device_id,
+                              now_utc())
+    return {"item_id": item_id, "seen_at": seen_at}
 
 
 @router.delete("/items/{item_id}", status_code=204)

@@ -24,7 +24,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from drop.common.timeutil import from_iso, now_utc, to_iso
 from drop.common.version import VERSION, parse_version
-from drop.server import db, downloads, routes_items, uploads
+from drop.server import db, downloads, routes_deliveries, routes_items, uploads
 from drop.server.access import Identity, SignedOut, require_owner, signed_out_response
 from drop.server.app_web import _DropApp, server_info
 from drop.server.blobs import BlobStore
@@ -143,6 +143,7 @@ class TailnetGuard:
 api = APIRouter(prefix="/api/v1", dependencies=[Depends(require_device)])
 api.include_router(uploads.router)
 api.include_router(routes_items.router)
+api.include_router(routes_deliveries.router)
 api.include_router(downloads.router)
 
 

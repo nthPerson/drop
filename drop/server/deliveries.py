@@ -504,7 +504,8 @@ def retry(
         if status is None:
             raise not_found()
         raise ApiError(409, "not_retryable",
-                       "Only a failed delivery of an item still in the feed can be retried.")
+                       "Only a failed delivery of an item still in the feed, to a machine still"
+                       " enrolled, can be retried.")
     log.info("delivery retried: id=%s", delivery_id)
     return delivery_json(conn, delivery_id)
 
@@ -534,7 +535,7 @@ def end_open_tx(
     code: str,
     message: str,
     now: datetime,
-    actor: str = "",
+    actor: str,
 ) -> int:
     """End the open (`pending`/`claimed`) deliveries of `item_ids` and/or to `target_id` as
     `cancelled` or `expired`, with error `code` and `message`; returns how many."""

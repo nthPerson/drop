@@ -429,7 +429,7 @@ def test_end_open_tx_ends_pending_and_claimed_only(conn, events, dclient, machin
     assert dl.delivery_json(conn, f["id"])["status"] == "failed"
     with events.tx():
         assert dl.end_open_tx(conn, events, item_ids=[], status="expired", code="item_expired",
-                              message="x", now=T0) == 0
+                              message="x", now=T0, actor="sweeper") == 0
 
 
 def test_item_expiry_expires_open_deliveries(conn, events, blobs, dclient, machine):

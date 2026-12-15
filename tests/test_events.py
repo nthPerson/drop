@@ -287,7 +287,8 @@ def test_stream_ends_at_cut_off_despite_a_steady_flow_of_events(conn):
 
 def test_accept_filters_frames(conn):
     log = EventLog(conn)
-    log.append("item.created", item_id="A"); log.append("item.created", item_id="B")
+    log.append("item.created", item_id="A")
+    log.append("item.created", item_id="B")
     log.append("item.created", item_id="C")
     frames = asyncio.run(asyncio.wait_for(
         _all_frames(log, 0, max_s=0, accept=lambda e: e["item_id"] != "B"), 2))
