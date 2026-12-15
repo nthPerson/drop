@@ -91,9 +91,9 @@ def register(subparsers: Any) -> None:
     for name, text in (("install", "install the service and (re)start the agent"),
                        ("uninstall", "stop the agent and remove the service"),
                        ("start", "start the agent"),
-                       ("stop", "stop the agent (on Linux it finishes the delivery in hand "
-                                "first; on Windows that delivery ends as interrupted and can be "
-                                "retried)"),
+                       ("stop", ("stop the agent (on Linux it finishes the delivery in hand "
+                                 "first; on Windows that delivery ends as interrupted and can be "
+                                 "retried)")),
                        ("status", "say whether the service is installed and the agent runs")):
         _leaf(svc_actions, name, text).set_defaults(func=service_command)
 

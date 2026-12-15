@@ -959,3 +959,64 @@ def test_windows_drops_config_on_a_mounted_profile_is_refused(tmp_path):
     assert refused_write(profile, {"agent.toml": b"x"}, sub="AppData/Roaming/Drop") == "protected"
     assert refused_write(profile, {"AppData/Roaming/Drop/agent.toml": b"x"}) == "protected"
     assert after(profile) == []
+
+
+# --- final fix wave, A3b: a repository layout assembled through the sub chain -----------------
+
+
+def test_a_layout_assembled_through_sub_folders_is_refused_at_the_step_that_completes_it(root):
+    write(root, {"HEAD": b"ref: refs/heads/main\n", "config": b"[core]\n"}, sub="proj")
+    write(root, {"pack": b"x"}, sub="proj/objects")  # HEAD and objects: not a repository yet
+    assert refused_write(root, {"main": b"0" * 40}, sub="proj/refs") == "git_layout"
+    assert sorted(os.listdir(root / "proj")) == ["HEAD", "config", "objects"]
+    assert refused_write(root, {"main": b"0" * 40}, sub="proj/refs/heads") == "git_layout"
+    assert sorted(os.listdir(root / "proj")) == ["HEAD", "config", "objects"]
+
+
+def test_the_reverse_order_is_refused_too(root):
+    write(root, {"a": b"x"}, sub="proj/objects")
+    write(root, {"b": b"x"}, sub="proj/refs")
+    assert refused_write(root, {"HEAD": b"ref: refs/heads/main\n", "config": b"[core]\n"},
+                         sub="proj") == "git_layout"
+    assert sorted(os.listdir(root / "proj")) == ["objects", "refs"]
+
+
+def test_a_worktree_style_layout_through_a_sub_folder_is_refused(root):
+    write(root, {"HEAD": b"ref: refs/heads/main\n"}, sub="wt")
+    assert refused_write(root, {"x": b"x"}, sub="wt/commondir") == "git_layout"
+
+
+def test_layout_names_through_sub_compare_ignoring_case(root):
+    write(root, {"head": b"ref: refs/heads/main\n"}, sub="proj")
+    write(root, {"a": b"x"}, sub="proj/Objects")
+    assert refused_write(root, {"b": b"x"}, sub="proj/REFS") == "git_layout"
+
+
+def test_nothing_is_written_into_a_repository_that_is_already_there(root):
+    repo = root / "repo"
+    for name in ("objects", "refs", "hooks"):
+        (repo / name).mkdir(parents=True)
+    (repo / "HEAD").write_bytes(b"ref: refs/heads/main\n")
+    assert refused_write(root, {"pre-commit": b"x"}, sub="repo/hooks") == "git_layout"
+    assert refused_write(root, {"a.txt": b"x"}, sub="repo") == "git_layout"
+    assert os.listdir(repo / "hooks") == []
+
+
+def test_a_git_name_in_the_sub_path_is_a_tool_folder(root):
+    assert refused_write(root, {"x": b"x"}, sub="proj/.git/hooks") == "tool_folder"
+    assert refused_write(root, {"x": b"x"}, sub="proj/.GIT") == "tool_folder"
+
+
+def test_folders_merely_named_objects_or_refs_are_written(root):
+    write(root, {"a.txt": b"x"}, sub="proj/objects")
+    write(root, {"b.txt": b"x"}, sub="proj/refs")
+    write(root, {"notes.md": b"x"}, sub="proj")
+    write(root, {"c.txt": b"x"}, sub="proj/objects/more")
+    assert sorted(os.listdir(root / "proj")) == ["notes.md", "objects", "refs"]
+
+
+def test_drop_gets_flag_still_lifts_the_layout_rule_through_sub(root):
+    write(root, {"HEAD": b"ref: refs/heads/main\n"}, sub="proj")
+    write(root, {"a": b"x"}, sub="proj/objects")
+    write(root, {"main": b"0" * 40}, sub="proj/refs", allow_tool_files=True)
+    assert (root / "proj" / "refs" / "main").exists()

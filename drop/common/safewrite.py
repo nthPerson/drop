@@ -204,6 +204,22 @@ def _check_deny(base: Path, segments: list[str], planned: list[str],
                real_target=_real_target(base, segments), worktree=worktree,
                homes=with_real_paths([home]) if home is not None else (), existing=existing,
                root=base)
+    if not allow_tool_files:  # the flag lifts the git-layout rule, as it does in `check`
+        deny.check_chain(segments, _chain_listings(base, segments))
+
+
+def _chain_listings(base: Path, segments: list[str]) -> list[list[str]]:
+    """The names in `base` and in each folder of `sub` below it, the target last; empty for a
+    folder that is not there (yet)."""
+    listings, cur = [], base
+    for depth in range(len(segments) + 1):
+        if depth:
+            cur = cur / segments[depth - 1]
+        try:
+            listings.append(os.listdir(cur))
+        except OSError:  # not there yet, or not a folder: nothing in it to count
+            listings.append([])
+    return listings
 
 
 def _real_target(base: Path, segments: list[str]) -> Path:

@@ -140,6 +140,18 @@ def test_an_owners_delivery_holding_a_repository_is_refused(real_agent, send_dir
     assert list(policy_files.inbox.iterdir()) == []
 
 
+def test_a_repository_assembled_over_three_deliveries_is_refused_at_the_third(
+        real_agent, send_dir, dclient, policy_files):
+    first = send_dir({"HEAD": b"ref: refs/heads/main\n", "config": b"[core]\n"}, sub="proj")
+    second = send_dir({"pack": b"x"}, sub="proj/objects")
+    third = send_dir({"main": b"0" * 40}, sub="proj/refs")
+    real_agent.drain()
+    assert [_got(dclient, d)["status"] for d in (first, second, third)] == [
+        "delivered", "delivered", "failed"]
+    assert _got(dclient, third)["error"]["code"] == "denied"
+    assert sorted(os.listdir(policy_files.inbox / "proj")) == ["HEAD", "config", "objects"]
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Mark of the Web")
 def test_windows_marks_every_file(real_agent, send_dir, policy_files):
     send_dir({"proj/a.txt": b"a", "proj/sub/b.txt": b"b"})

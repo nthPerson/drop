@@ -348,6 +348,26 @@ def completes_git_layout(names: Collection[str], existing: Collection[str] = ())
                for layout in _GIT_LAYOUTS)
 
 
+def check_chain(segments: Sequence[str], listings: Sequence[Collection[str]]) -> None:
+    """Refuse with `WriteRefused("denied", "git_layout")` a `sub` chain that would make or enter
+    a git repository's own folder, as `completes_git_layout` defines one. `listings[i]` holds
+    the names already in the folder that holds `segments[i]` (the base first; empty for a folder
+    not made yet), and `listings[len(segments)]` the names in the target.
+
+    - creating or entering `segments[i]` would complete a layout with `listings[i]` (`HEAD`
+      there, then `sub` makes `objects` and `refs` one delivery at a time; or the reverse);
+    - a folder of the chain below the base, the target included, already holds a layout:
+      whatever goes into a repository's own folder (a hook, a `config`) is git's to run.
+
+    Pure; the caller lists the folders. `drop get` has no `sub`, so only the target's own
+    names (`check`'s `existing`) apply there."""
+    for segment, names in zip(segments, listings, strict=False):
+        if completes_git_layout([segment], names):
+            _refuse("git_layout")
+    if any(completes_git_layout(names) for names in listings[1:]):
+        _refuse("git_layout")
+
+
 def _path_keys(path: str) -> tuple[str, str]:
     # Both keys on every OS: refusing more than the filesystem would is safe.
     return name_keys(os.path.normcase(os.path.abspath(path)))
