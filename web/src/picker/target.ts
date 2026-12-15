@@ -1,5 +1,6 @@
 import { deliveryErrorText } from "../api/deliveries";
 import type { DeviceInfo } from "../api/types";
+import { isUlid } from "../lib/ids";
 
 /** Where something is sent (UI §5.3): the feed, a machine's notification, or one of its folders. */
 export type Target =
@@ -60,7 +61,8 @@ export function saveTarget(t: Target): void {
 
 /**
  * The kept choice, checked against the live `devices`: the feed when nothing is kept, the value is
- * damaged, or its machine or folder is gone. The name shown is the list's.
+ * damaged (an id that is not a ULID included), or its machine or folder is gone. The name shown is
+ * the list's.
  */
 export function loadTarget(devices: readonly DeviceInfo[]): Target {
   let stored: unknown;
@@ -71,7 +73,8 @@ export function loadTarget(devices: readonly DeviceInfo[]): Target {
   }
   if (typeof stored !== "object" || stored === null) return FEED;
   const { kind, id, mode, root } = stored as Record<string, unknown>;
-  if (kind !== "machine" || typeof id !== "string") return FEED;
+  // Storage is not the server: a kept id is used only when it is a ULID and a live machine's.
+  if (kind !== "machine" || !isUlid(id)) return FEED;
   const machine = devices.find((d) => d.id === id && d.kind === "machine");
   if (!machine) return FEED;
   if (mode === "notify") return { kind: "machine", id, name: machine.name, mode };

@@ -3,7 +3,7 @@ import type { Item } from "../api/types";
 import type { Target } from "../picker/target";
 import { LIMITS, makeDevice, makeItem } from "../test/factories";
 import { Composer } from "./Composer";
-import type { ComposerApi } from "./ComposerContext";
+import { endCardDrag, startCardDrag, type ComposerApi } from "./ComposerContext";
 
 const item = (over: Partial<Item> = {}): Item => makeItem({ id: "01JFAKE", text: "hi", ...over });
 
@@ -249,7 +249,7 @@ test("a folder holding only skipped things is not sent, and says so", () => {
 // ---- M2: the "To:" row, and files sent straight to a machine (Task 13) ----------------------
 
 describe("the To: row", () => {
-  const THINKPAD = makeDevice({ id: "01JF0000000000000000THINKP", name: "thinkpad", online: false });
+  const THINKPAD = makeDevice({ id: "01JF0000000000000000THNKPD", name: "thinkpad", online: false });
   const LARK = makeDevice({ id: "01JF00000000000000000LARK0", name: "lark-server", online: true });
   const DEVICES = [THINKPAD, LARK];
   const TO_INBOX = { to: THINKPAD.id, mode: "folder", root: "inbox", sub: "" };
@@ -303,7 +303,7 @@ describe("the To: row", () => {
     fireEvent.change(box(), { target: { value: "hi" } });
     fireEvent.keyDown(box(), { key: "Enter" });
     await vi.waitFor(() => expect(f).toHaveBeenCalledTimes(1));
-    expect(f.mock.calls[0][1]?.body).toBe('{"kind":"text","text":"hi","deliver":{"to":"01JF0000000000000000THINKP","mode":"folder","root":"inbox","sub":""}}');
+    expect(f.mock.calls[0][1]?.body).toBe('{"kind":"text","text":"hi","deliver":{"to":"01JF0000000000000000THNKPD","mode":"folder","root":"inbox","sub":""}}');
     unmount();
     composer();
     expect(toButton()).toHaveTextContent(/^To: thinkpad › inbox$/);
@@ -549,6 +549,7 @@ describe("card drags are not file drops", () => {
 
   test("a card's picture dragged in Chrome carries Files as well as the item: still no strip, nothing sent", () => {
     const f = serve(async () => json(500, {}));
+    startCardDrag("01JF8Z3Q4X5Y6Z7A8B9C0D1E2F"); // the card's dragstart, in this tab
     render(<Composer limits={LIMITS} signedOut={false} onSent={() => {}} />);
     const dataTransfer = { types: ["application/x-drop-item", "Files"], items: [], files: [new File(["x"], "pic.png")] };
     fireEvent.dragEnter(window, { dataTransfer });
@@ -556,6 +557,7 @@ describe("card drags are not file drops", () => {
     fireEvent.drop(window, { dataTransfer });
     expect(f).not.toHaveBeenCalled();
     expect(screen.queryByTestId("pending-card")).toBeNull();
+    endCardDrag();
   });
 
   test("a drop that a machine row stopped still takes the strip away", () => {

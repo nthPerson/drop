@@ -3,7 +3,7 @@ import { ACTION_TIMEOUT_MS, api } from "../api/client";
 import { DROP_HINT, noInboxText } from "../api/deliveries";
 import type { DeviceInfo } from "../api/types";
 import type { RegisteredMe } from "../device/DeviceGate";
-import { ComposerContext, dragKind, ITEM_TYPE } from "../feed/ComposerContext";
+import { ComposerContext, dragKind, takeDraggedCard } from "../feed/ComposerContext";
 import { byName } from "../lib/names";
 import type { Route } from "../lib/route";
 import { deliverBody, deliverErrorText, rootsOf, type Target } from "../picker/target";
@@ -94,7 +94,11 @@ export function MachineList({ id, me, devices, error, onRetry, onNavigate, curre
   /** A card: one delivery request, its refusal said in `deliveryErrorText`'s words. */
   const sendItem = async (itemId: string, to: Target) => {
     try {
-      await api(`/items/${itemId}/deliveries`, { method: "POST", body: deliverBody(to), timeoutMs: ACTION_TIMEOUT_MS });
+      await api(`/items/${encodeURIComponent(itemId)}/deliveries`, {
+        method: "POST",
+        body: deliverBody(to),
+        timeoutMs: ACTION_TIMEOUT_MS,
+      });
       // The card's receipt arrives with the `delivery.created` event, as for "Send to…" elsewhere.
     } catch (e) {
       setFailure(deliverErrorText(e, to));
@@ -112,13 +116,16 @@ export function MachineList({ id, me, devices, error, onRetry, onNavigate, curre
     if (kind === null) return;
     e.preventDefault();
     e.stopPropagation();
+    // Only the card this tab is dragging, by a well-formed id: anything else sends nothing.
+    const itemId = kind === "item" ? takeDraggedCard(e.dataTransfer) : null;
+    if (kind === "item" && itemId === null) return;
     if (!rootsOf(machine).includes(DROP_ROOT)) {
       setFailure(noInboxText(machine.name));
       return;
     }
     setFailure(null);
     const to: Target = { kind: "machine", id: machine.id, name: machine.name, mode: "folder", root: DROP_ROOT };
-    if (kind === "item") void sendItem(e.dataTransfer.getData(ITEM_TYPE), to);
+    if (itemId !== null) void sendItem(itemId, to);
     else composer.sendDropped(e.dataTransfer, to);
   };
 

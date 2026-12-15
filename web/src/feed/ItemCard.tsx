@@ -4,7 +4,7 @@ import { ApiError, type DeviceInfo, type Entry, type Item } from "../api/types";
 import { expiryLabel, splitName, timeLabel } from "../lib/format";
 import { ClockIcon, FileIcon, FilesIcon, FolderIcon, ImageIcon, LinkIcon, StarIcon } from "../ui/icons";
 import { FileTree } from "./FileTree";
-import { ITEM_TYPE } from "./ComposerContext";
+import { endCardDrag, ITEM_TYPE, startCardDrag } from "./ComposerContext";
 import { ActionRow } from "./ItemActions";
 import { Receipts } from "./Receipts";
 import { baseName, fileUrl, INLINE_TYPES, itemName, singleFile, thumbUrl, typeParts } from "./itemInfo";
@@ -106,6 +106,7 @@ export function ItemCard({
   const onDragStart = (e: DragEvent<HTMLElement>) => {
     e.dataTransfer.setData(ITEM_TYPE, item.id);
     e.dataTransfer.effectAllowed = "copy";
+    startCardDrag(item.id);
   };
 
   return (
@@ -116,6 +117,7 @@ export function ItemCard({
       draggable={wide ? grabbable : undefined}
       onPointerDown={wide ? onPointerDown : undefined}
       onDragStart={wide ? onDragStart : undefined}
+      onDragEnd={wide ? endCardDrag : undefined}
     >
       <header className="card-head">
         <span className="card-from">

@@ -4,6 +4,7 @@ import { controls } from "../test/controls";
 import type { Delivery, Device, DeviceInfo, Item, ItemKind } from "../api/types";
 import { makeDevice, makeItem } from "../test/factories";
 import { Toast } from "../ui/Toast";
+import { draggedCard } from "./ComposerContext";
 import { ItemCard } from "./ItemCard";
 
 const DAY_MS = 86_400_000;
@@ -539,6 +540,15 @@ describe("dragging a card onto a machine (desktop)", () => {
     fireEvent.dragStart(card, { dataTransfer });
     expect([...data]).toEqual([["application/x-drop-item", "01JFDRAGGED0000000000000000"]]);
     expect(dataTransfer.effectAllowed).toBe("copy");
+  });
+
+  test("dragstart records the card's id for this tab; dragend clears it", () => {
+    render(<ItemCard item={text({ id: "01JF8Z3Q4X5Y6Z7A8B9C0D1E2F" })} wide {...props} />);
+    const card = screen.getByTestId("item-card");
+    fireEvent.dragStart(card, { dataTransfer: { setData: () => {}, effectAllowed: "all" } });
+    expect(draggedCard()).toBe("01JF8Z3Q4X5Y6Z7A8B9C0D1E2F");
+    fireEvent.dragEnd(card);
+    expect(draggedCard()).toBeNull();
   });
 
   test("a phone card is not draggable", () => {

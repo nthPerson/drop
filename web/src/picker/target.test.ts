@@ -13,9 +13,9 @@ import {
   type Target,
 } from "./target";
 
-const THINKPAD = makeDevice({ id: "01JF0000000000000000THINKP", name: "thinkpad" });
+const THINKPAD = makeDevice({ id: "01JF0000000000000000THNKPD", name: "thinkpad" });
 const MUSIC_BOX = makeDevice({
-  id: "01JF0000000000000000MUSICB",
+  id: "01JF0000000000000000MSCB0X",
   name: "lark-dev",
   agent: {
     version: "0.3.0",
@@ -83,8 +83,8 @@ test("a stored target whose machine is gone, or is no machine, falls back to the
 });
 
 test.each([
-  "not json", "null", "[]", '{"kind":"machine"}', '{"kind":"machine","id":"01JF0000000000000000THINKP","mode":"folder"}',
-  '{"kind":"machine","id":"01JF0000000000000000THINKP","mode":"shout"}', '{"kind":"elsewhere"}',
+  "not json", "null", "[]", '{"kind":"machine"}', '{"kind":"machine","id":"01JF0000000000000000THNKPD","mode":"folder"}',
+  '{"kind":"machine","id":"01JF0000000000000000THNKPD","mode":"shout"}', '{"kind":"elsewhere"}',
 ])("a damaged stored value %s reads as the feed", (raw) => {
   localStorage.setItem("drop.to", raw);
   expect(loadTarget([THINKPAD])).toEqual({ kind: "feed" });
@@ -115,4 +115,10 @@ test("a vanished machine taken for a notification is named too", () => {
 
 test("a machine whose agent reported no folders accepts none", () => {
   expect(rootsOf({ ...MUSIC_BOX, agent: { ...MUSIC_BOX.agent!, roots: [] } })).toEqual([]);
+});
+
+test("a kept id that is not a ULID is never used, even if a device answers to it", () => {
+  const odd = { ...THINKPAD, id: "../../devices" };
+  localStorage.setItem(TARGET_KEY, JSON.stringify({ kind: "machine", id: odd.id, name: "thinkpad", mode: "folder", root: "inbox" }));
+  expect(loadTarget([odd])).toEqual({ kind: "feed" });
 });

@@ -33,7 +33,7 @@ vi.mock("../feed/Composer", async (importOriginal) => {
 const THIS: Device = { id: "01JF0000000000000000000ME0", name: "mf-pc", kind: "browser" };
 const OTHER: Device = { id: "01JF0000000000000000000OTH", name: "iPhone", kind: "phone" };
 const LARK = makeDevice({ id: "01JF00000000000000000LARK0", name: "lark-server", online: true });
-const THINKPAD = makeDevice({ id: "01JF0000000000000000THINKP", name: "thinkpad", online: false });
+const THINKPAD = makeDevice({ id: "01JF0000000000000000THNKPD", name: "thinkpad", online: false });
 const ME = makeMe({ device: THIS, server: { ...LIMITS, used_bytes: 2_254_857_830 }, counts: { pinned: 2, unread: 0 } });
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });

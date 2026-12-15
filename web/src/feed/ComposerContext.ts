@@ -1,18 +1,50 @@
 import { createContext, useMemo, useRef, type RefObject } from "react";
+import { isUlid } from "../lib/ids";
 import type { Target } from "../picker/target";
 
 /** The type a dragged card carries (desktop only); its value is the item's id. */
 export const ITEM_TYPE = "application/x-drop-item";
 
 /**
- * What a drag carries that Drop can send: one of its own cards, or files from outside the page.
- * A card wins: Chrome adds `Files` to the drag of a picture, and a card's thumbnail is one.
- * `types` is readable during the whole drag, the data only on the drop.
+ * The card this tab is dragging, set by its `dragstart` and cleared by its `dragend` or a drop. A
+ * drag that starts on another page can carry any string under `ITEM_TYPE`; a dropped value is used
+ * only when it equals this one (`takeDraggedCard`).
+ */
+let dragged: string | null = null;
+
+export function startCardDrag(id: string): void {
+  dragged = id;
+}
+
+export function endCardDrag(): void {
+  dragged = null;
+}
+
+export function draggedCard(): string | null {
+  return dragged;
+}
+
+/**
+ * The id of the card dropped, when the drop is the end of this tab's own card drag and the id is a
+ * ULID; else `null`, and nothing is to be sent. Either way the drag is over.
+ */
+export function takeDraggedCard(dt: DataTransfer): string | null {
+  const id = dt.getData(ITEM_TYPE);
+  const mine = dragged;
+  dragged = null;
+  return mine !== null && id === mine && isUlid(id) ? id : null;
+}
+
+/**
+ * What a drag carries that Drop can send: one of this tab's cards, or files from outside the page.
+ * A card wins: Chrome adds `Files` to the drag of a picture, and a card's thumbnail is one. A drag
+ * with the card type that this tab did not start is not a card. `types` is readable during the
+ * whole drag, the data only on the drop.
  */
 export function dragKind(dt: DataTransfer | null | undefined): "item" | "files" | null {
   if (!dt) return null;
   const types = Array.from(dt.types ?? []);
-  if (types.includes(ITEM_TYPE)) return "item";
+  if (types.includes(ITEM_TYPE) && dragged !== null) return "item";
   if (types.includes("Files")) return "files";
   return null;
 }

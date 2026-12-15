@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { RegisteredMe } from "../device/DeviceGate";
-import { ComposerContext, type ComposerApi } from "../feed/ComposerContext";
+import { ComposerContext, endCardDrag, startCardDrag, type ComposerApi } from "../feed/ComposerContext";
 import { makeDevice, makeMe } from "../test/factories";
 import { PhoneIcon } from "../ui/icons";
 import { MachineList } from "./MachineList";
@@ -46,7 +46,14 @@ function dropList(over: Partial<Parameters<typeof MachineList>[0]> = {}) {
 const HINT = "Drop on a machine to send it to its inbox.";
 const machineRows = () => within(screen.getByRole("list", { name: "Machines" })).getAllByRole("link");
 const filesDrag = () => ({ types: ["Files"], items: [], files: [new File(["a"], "a.txt")] });
-const cardDrag = (id: string) => ({ types: ["application/x-drop-item"], getData: (t: string) => (t === "application/x-drop-item" ? id : "") });
+/** What a drop carries under the card type; it may come from another page. */
+const carrying = (id: string) => ({ types: ["application/x-drop-item"], getData: (t: string) => (t === "application/x-drop-item" ? id : "") });
+/** A card of this tab being dragged: its `dragstart` recorded the id. */
+const cardDrag = (id: string) => {
+  startCardDrag(id);
+  return carrying(id);
+};
+const CARD = "01JF8Z3Q4X5Y6Z7A8B9C0D1E2F";
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
 
 test("machines are listed by name, each a link to its page with a presence dot", () => {
@@ -150,7 +157,10 @@ test("devices are sorted by name ignoring case (phones may have capitals)", () =
 });
 
 describe("on desktop, machines are drop targets while a drag is in progress", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    endCardDrag();
+    vi.unstubAllGlobals();
+  });
 
   test("a dragenter with files on the window marks every machine row and shows the hint; the drag ending takes both away", () => {
     dropList();
@@ -168,7 +178,7 @@ describe("on desktop, machines are drop targets while a drag is in progress", ()
 
   test("a card drag marks them too, and its end (dropped anywhere, or given up) clears them", () => {
     dropList();
-    fireEvent.dragEnter(window, { dataTransfer: cardDrag("01JFAKEITEM0000000000000000") });
+    fireEvent.dragEnter(window, { dataTransfer: cardDrag(CARD) });
     expect(machineRows().every((r) => r.classList.contains("drop-target"))).toBe(true);
     fireEvent.dragEnd(window);
     expect(screen.queryByText(HINT)).toBeNull();
@@ -222,10 +232,10 @@ describe("on desktop, machines are drop targets while a drag is in progress", ()
     vi.stubGlobal("fetch", fetchMock);
     const { composer } = dropList();
     const row = screen.getByRole("link", { name: "thinkpad offline" });
-    await act(async () => fireEvent.drop(row, { dataTransfer: cardDrag("01JFAKEITEM0000000000000000") }));
+    await act(async () => fireEvent.drop(row, { dataTransfer: cardDrag(CARD) }));
     expect(fetchMock).toHaveBeenCalledOnce();
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("/api/v1/items/01JFAKEITEM0000000000000000/deliveries");
+    expect(url).toBe(`/api/v1/items/${CARD}/deliveries`);
     expect(init?.method).toBe("POST");
     expect(JSON.parse(init?.body as string)).toEqual({ to: THINKPAD.id, mode: "folder", root: "inbox", sub: "" });
     expect(composer.sendDropped).not.toHaveBeenCalled();
@@ -236,7 +246,7 @@ describe("on desktop, machines are drop targets while a drag is in progress", ()
     const fetchMock = vi.fn(async () => json(201, { delivery: {}, item: {} }));
     vi.stubGlobal("fetch", fetchMock);
     const { composer } = dropList();
-    const dataTransfer = { ...cardDrag("01JFAKEITEM0000000000000000"), types: ["application/x-drop-item", "Files"] };
+    const dataTransfer = { ...cardDrag(CARD), types: ["application/x-drop-item", "Files"] };
     await act(async () => fireEvent.drop(screen.getByRole("link", { name: "thinkpad offline" }), { dataTransfer }));
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(composer.sendDropped).not.toHaveBeenCalled();
@@ -249,7 +259,7 @@ describe("on desktop, machines are drop targets while a drag is in progress", ()
     );
     dropList();
     await act(async () =>
-      fireEvent.drop(screen.getByRole("link", { name: "thinkpad offline" }), { dataTransfer: cardDrag("01JFAKEITEM0000000000000000") }),
+      fireEvent.drop(screen.getByRole("link", { name: "thinkpad offline" }), { dataTransfer: cardDrag(CARD) }),
     );
     expect(screen.getByRole("alert")).toHaveTextContent("Couldn't send: thinkpad is no longer one of your machines.");
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
@@ -260,7 +270,7 @@ describe("on desktop, machines are drop targets while a drag is in progress", ()
     vi.stubGlobal("fetch", vi.fn(async () => json(404, { error: { code: "not_found", message: "No such item." } })));
     dropList();
     await act(async () =>
-      fireEvent.drop(screen.getByRole("link", { name: "thinkpad offline" }), { dataTransfer: cardDrag("01JFAKEITEM0000000000000000") }),
+      fireEvent.drop(screen.getByRole("link", { name: "thinkpad offline" }), { dataTransfer: cardDrag(CARD) }),
     );
     expect(screen.getByRole("alert")).toHaveTextContent("Couldn't send: this item is no longer in the feed.");
   });
@@ -277,7 +287,7 @@ describe("on desktop, machines are drop targets while a drag is in progress", ()
     const { composer } = dropList({ devices: [noInbox, THINKPAD] });
     const row = screen.getByRole("link", { name: "lark-server online" });
     await act(async () => fireEvent.drop(row, { dataTransfer: filesDrag() }));
-    await act(async () => fireEvent.drop(row, { dataTransfer: cardDrag("01JFAKEITEM0000000000000000") }));
+    await act(async () => fireEvent.drop(row, { dataTransfer: cardDrag(CARD) }));
     expect(composer.sendDropped).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(screen.getByRole("alert")).toHaveTextContent(
@@ -289,10 +299,59 @@ describe("on desktop, machines are drop targets while a drag is in progress", ()
     vi.stubGlobal("fetch", vi.fn(async () => json(404, { error: { code: "not_found", message: "No such item." } })));
     dropList();
     await act(async () =>
-      fireEvent.drop(screen.getByRole("link", { name: "thinkpad offline" }), { dataTransfer: cardDrag("01JFAKEITEM0000000000000000") }),
+      fireEvent.drop(screen.getByRole("link", { name: "thinkpad offline" }), { dataTransfer: cardDrag(CARD) }),
     );
     expect(screen.getByRole("alert")).toBeVisible();
     fireEvent.dragEnter(window, { dataTransfer: filesDrag() });
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("security: a dropped card id is used only when it is this tab's dragged card, and a ULID", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    fetchMock = vi.fn(async () => json(201, { delivery: {}, item: {} }));
+    vi.stubGlobal("fetch", fetchMock);
+  });
+  afterEach(() => {
+    endCardDrag();
+    vi.unstubAllGlobals();
+  });
+  const dropOn = async (dataTransfer: object) =>
+    act(async () => fireEvent.drop(screen.getByRole("link", { name: "thinkpad offline" }), { dataTransfer }));
+
+  test("a drop from another page carrying ../../devices under the card type makes no request and says nothing", async () => {
+    const { composer } = dropList();
+    await dropOn(carrying("../../devices"));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(composer.sendDropped).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  test("a path-like value is refused even if it is what this tab says it dragged", async () => {
+    dropList();
+    await dropOn(cardDrag("../../devices"));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test("a valid-looking id that is not the card being dragged makes no request", async () => {
+    dropList();
+    startCardDrag(CARD);
+    await dropOn(carrying("01JF8Z3Q4X5Y6Z7A8B9C0D1E2G"));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test("a card drop ends the recorded drag: the same value dropped again makes no request", async () => {
+    dropList();
+    await dropOn(cardDrag(CARD));
+    expect(fetchMock).toHaveBeenCalledOnce();
+    await dropOn(carrying(CARD));
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  test("a drag with the card type that did not start in this tab does not light the rows", () => {
+    dropList();
+    fireEvent.dragEnter(window, { dataTransfer: carrying(CARD) });
+    expect(screen.queryByText(HINT)).toBeNull();
   });
 });

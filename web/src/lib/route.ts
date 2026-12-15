@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isUlid } from "./ids";
 
 /** The views that list items; an open preview draws over the last one. */
 export type ListRoute = { view: "feed" } | { view: "pinned" };
@@ -7,8 +8,6 @@ export type Route = ListRoute | { view: "settings" } | { view: "item"; id: strin
 /** Who made the last change of view: the app (`navigate`, `back`) or the address (a link, the browser's Back). */
 export type RouteOrigin = "app" | "address";
 
-/** 26 Crockford base-32 characters, as the server writes them. */
-const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 /** A machine name as the server enrols it (lowercase); one typed in capitals is read in its spelling. */
 const MACHINE_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
@@ -18,7 +17,7 @@ export function parseHash(hash: string): Route {
   if (path === "/pinned") return { view: "pinned" };
   if (path === "/settings") return { view: "settings" };
   const item = /^\/item\/([^/]+)$/.exec(path);
-  if (item && ULID.test(item[1])) return { view: "item", id: item[1] };
+  if (item && isUlid(item[1])) return { view: "item", id: item[1] };
   const machine = /^\/machine\/([^/]+)$/.exec(path);
   if (machine && MACHINE_NAME.test(machine[1])) return { view: "machine", name: machine[1].toLowerCase() };
   return { view: "feed" };
