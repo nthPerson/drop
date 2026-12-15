@@ -18,7 +18,7 @@ from pathlib import Path, PurePath
 from typing import Any
 
 from drop.common import deny
-from drop.common.fsops import is_link_like, mark_of_the_web, no_replace_rename
+from drop.common.fsops import PartialMove, is_link_like, mark_of_the_web, no_replace_rename
 from drop.common.ids import is_id, new_id, ulid_ms
 from drop.common.names import (
     WINDOWS_MAX_DIR,
@@ -69,16 +69,19 @@ class WriteRefused(Exception):
 
     `placed` and `renames` say what this call had already put in place when it was refused; only
     a refusal while placing the top-level names (`too_many_clashes`, `place_failed` on a later
-    name) can carry entries.
+    name) can carry entries. `partial` names, relative to the target folder, a top-level folder
+    whose move was cut short (`place_failed` after the name was claimed): it is left there,
+    holding part of the item, and is not in `placed`.
     """
 
     def __init__(self, code: str, detail: str = "", *, placed: list[Path] | None = None,
-                 renames: list[Rename] | None = None):
+                 renames: list[Rename] | None = None, partial: str | None = None):
         super().__init__(f"{code}: {detail}" if detail else code)
         self.code = code
         self.detail = detail
         self.placed = list(placed or [])
         self.renames = list(renames or [])
+        self.partial = partial
 
 
 @dataclass(frozen=True)
@@ -138,7 +141,7 @@ def write_item(root: Path, files: list[ManifestFile], empty_dirs: list[str], fet
     target = base.joinpath(*segments)
     deny.check(target, planned, _with_real_paths(denied_paths), allow_tool_files=allow_tool_files)
     if vet is not None:
-        vet(target, planned)
+        vet(target, list(planned))  # a copy: nothing a vet does to it changes what is placed
 
     created: list[Path] = []
     staging: Path | None = None
@@ -152,6 +155,8 @@ def write_item(root: Path, files: list[ManifestFile], empty_dirs: list[str], fet
                         restore_exec=restore_exec, vet_head=vet_head)
         for rel in planned[len(files):]:
             os.makedirs(staging.joinpath(*rel.split("/")), exist_ok=True)
+        # The download may have taken long: check the folder chain again just before placing.
+        _check_sub_chain(base, segments)
         result = _place_all(staging, target, planned, plan_renames)
         if sys.platform != "win32":
             _fsync_dir(target)
@@ -236,6 +241,14 @@ def _check_existing_sub(base: Path, segments: list[str]) -> None:
         _check_folder(cur, segment, base)
 
 
+def _check_sub_chain(base: Path, segments: list[str]) -> None:
+    """Check every `sub` folder again, all of which exist by now."""
+    cur = base
+    for segment in segments:
+        cur = cur / segment
+        _check_folder(cur, segment, base)
+
+
 def _make_sub(base: Path, segments: list[str], created: list[Path]) -> None:
     """Create the missing `sub` folders one by one, each checked again once it is there; append
     each folder this call made to `created`."""
@@ -286,8 +299,11 @@ def _stage_file(staging: Path, rel: str, f: ManifestFile, fetch: Fetch, *, host_
     digest = hashlib.sha256()
     head = bytearray()
     count = 0
-    # Created fresh with the default mode, so no executable bit unless added below.
-    with open(staged, "xb") as fh:
+    exe = restore_exec and f.mode_exec and sys.platform != "win32"
+    # Created fresh, never over anything; the kernel applies the umask to this mode atomically
+    # (never read with os.umask, which would change it for every thread of the process).
+    mode = 0o777 if exe else 0o666
+    with open(staged, "xb", opener=lambda path, flags: os.open(path, flags, mode)) as fh:
         def sink(chunk: bytes) -> None:
             nonlocal count
             count += len(chunk)
@@ -312,21 +328,17 @@ def _stage_file(staging: Path, rel: str, f: ManifestFile, fetch: Fetch, *, host_
         mark_of_the_web(staged, host_url)
     except OSError:  # FAT32, exFAT, some SMB shares: the mark fails closed
         raise WriteRefused("no_mark_of_the_web", rel) from None
-    if restore_exec and f.mode_exec and sys.platform != "win32":
-        mode = os.stat(staged).st_mode
-        # u+x, and g+x / o+x only where that class may read, as the umask allows.
-        os.chmod(staged, mode | (((mode & 0o444) >> 2) & ~_umask()))
+    if exe:
+        # Keep x only where that class may also read: u+x, and g+x / o+x only with g+r / o+r.
+        st_mode = os.stat(staged).st_mode
+        kept = st_mode & ~(0o111 & ~((st_mode & 0o444) >> 2))
+        if kept != st_mode:
+            os.chmod(staged, kept)
     if mtime is not None:
         try:
             os.utime(staged, (time.time(), mtime))
         except (OSError, OverflowError):
             pass  # a time this system cannot set: the file is written without it
-
-
-def _umask() -> int:
-    mask = os.umask(0)
-    os.umask(mask)
-    return mask
 
 
 def _place_all(staging: Path, target: Path, planned: list[str],
@@ -348,8 +360,8 @@ def _place_all(staging: Path, target: Path, planned: list[str],
         try:
             name = _place(staging / top, target, top)
         except WriteRefused as refused:
-            raise WriteRefused(refused.code, refused.detail, placed=placed,
-                               renames=renames()) from None
+            raise WriteRefused(refused.code, refused.detail, placed=placed, renames=renames(),
+                               partial=refused.partial) from None
         except OSError:  # EXDEV, EACCES, a partial move: not a clash, so no other number
             raise WriteRefused("place_failed", top, placed=placed, renames=renames()) from None
         placed.append(target / name)
@@ -369,6 +381,8 @@ def _place(src: Path, target: Path, name: str) -> str:
             return candidate
         except FileExistsError:
             continue
+        except PartialMove:  # the name was claimed, then the move broke off: it is left there
+            raise WriteRefused("place_failed", name, partial=candidate) from None
     raise WriteRefused("too_many_clashes", name)
 
 

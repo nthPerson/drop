@@ -148,10 +148,20 @@ def _refusal(refused: WriteRefused, out: Path) -> CliError:
                         hint="Move the earlier copies away, or use another folder for --out.")
     text, hint = _REFUSED.get(refused.code, ("Drop refused to write this item", None))
     detail = f" ({refused.detail})" if refused.detail else ""
-    outcome = "only part of the item was written" if refused.placed else "nothing was written"
+    if refused.placed or refused.partial:
+        outcome = "only part of the item was written"
+    else:
+        outcome = "nothing was written"
+    if refused.partial:
+        outcome += f", and {_partial_path(refused, out)} was left there partly written"
     return CliError(refused.code, f"{text}{detail}; {outcome}.",
                     exit_code=EXIT_USAGE if refused.code == "not_a_directory" else EXIT_REFUSED,
                     hint=hint)
+
+
+def _partial_path(refused: WriteRefused, out: Path) -> str | None:
+    """The folder a cut-short move left in `out` (the writer's target for `drop get`), or None."""
+    return str(out.resolve() / refused.partial) if refused.partial else None
 
 
 def _denied_paths(ctx: Context) -> tuple[PurePath, ...]:
@@ -194,16 +204,17 @@ def get(args: argparse.Namespace, ctx: Context) -> Result:
                             allow_tool_files=args.allow_tool_files)
     except WriteRefused as refused:
         error = _refusal(refused, out)
-        if not refused.placed:
+        if not (refused.placed or refused.partial):
             raise error from None
-        # Some top-level names are in place: say which, in the shape doctor uses for a failure.
+        # Something is on disk: say what, in the shape doctor uses for a failure. A partly moved
+        # folder is named in the message and in `partial`, never listed as written.
         written, renames, lines = _outcome(refused.placed, refused.renames)
         lines.append(f"drop: {error.message}")
         if error.hint:
             lines.append(f"hint: {error.hint}")
         return Result({"ok": False, "item": item["id"], "kind": item["kind"], "written": written,
-                       "renames": renames, "error": error.as_json()}, lines,
-                      exit_code=EXIT_REFUSED)
+                       "renames": renames, "partial": _partial_path(refused, out),
+                       "error": error.as_json()}, lines, exit_code=EXIT_REFUSED)
     except OSError as error:  # disk full, permission denied: not a refusal by the rules
         raise CliError("write_failed",
                        f"Drop could not write to {out}: {error.strerror or type(error).__name__}.",

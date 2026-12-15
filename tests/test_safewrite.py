@@ -405,6 +405,43 @@ def test_exec_flag_never_without_mode_exec(root):
     assert (root / "a.sh").stat().st_mode & 0o111 == 0
 
 
+def test_write_item_never_touches_the_process_umask(root, monkeypatch):
+    # os.umask changes the mask for every thread: another thread's files would be world-writable
+    def forbidden(mask):
+        raise AssertionError("os.umask was called")
+    monkeypatch.setattr(os, "umask", forbidden)
+    write_item(root, [ManifestFile("run.sh", sha256(b"#!/bin/sh\n"), 10, mode_exec=True),
+                      ManifestFile("a.txt", sha256(b"a"), 1)], ["empty"],
+               fetcher({"run.sh": b"#!/bin/sh\n", "a.txt": b"a"}), sub="new", restore_exec=True)
+    assert after(root) == ["new", "new/a.txt", "new/empty", "new/run.sh"]
+
+
+def test_vet_gets_a_copy_of_the_planned_names(root):
+    def vet(target, rels):
+        rels[0] = "evil.txt"
+        rels.append("more.txt")
+    write(root, {"a.txt": b"1"}, vet=vet)
+    assert after(root) == ["a.txt"]
+
+
+def test_a_sub_folder_swapped_for_a_link_during_the_download_is_refused(tmp_path, root):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / "inbox").mkdir()
+
+    def fetch(f, sink):
+        # while the file downloads, inbox is moved away and a link to outside put in its place
+        os.rename(root / "inbox", root / "was-inbox")
+        symlink(outside, root / "inbox", target_is_directory=True)
+        sink(b"1")
+
+    with pytest.raises(WriteRefused) as e:
+        write_item(root, manifest({"a.txt": b"1"}), [], fetch, sub="inbox")
+    assert (e.value.code, e.value.detail, e.value.placed) == ("symlink_in_path", "inbox", [])
+    assert after(outside) == []
+    assert after(root) == ["inbox", "was-inbox"]  # no staging folder left
+
+
 def test_vet_head_gets_the_first_bytes(root):
     heads = []
     write(root, {"a.bin": b"MZ\x90\x00rest"}, vet_head=lambda r, h: heads.append((r, h)))
@@ -524,6 +561,14 @@ def test_a_clash_inside_a_fallback_move_is_not_a_name_clash(root, monkeypatch):
         write(root, {"proj/a.txt": b"1"})
     assert (e.value.code, e.value.detail, e.value.placed) == ("place_failed", "proj", [])
     assert tried == ["proj"] and not (root / "proj (1)").exists()
+    # the claimed folder stays, holding what was moved before the break: the refusal names it
+    assert e.value.partial == "proj" and after(root) == ["proj"]
+
+
+def test_a_refusal_without_a_cut_short_move_has_no_partial(root, monkeypatch):
+    with pytest.raises(WriteRefused) as e:
+        write_item(root, manifest({"a.txt": b"1"}), [], fetcher({"a.txt": b"2"}))
+    assert e.value.partial is None
 
 
 def test_any_other_placement_error_is_place_failed(root, monkeypatch):

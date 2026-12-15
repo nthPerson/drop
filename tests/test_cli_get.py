@@ -208,11 +208,35 @@ def test_a_partial_placement_lists_what_was_written(enrolled_cli, mclient, uploa
     r = enrolled_cli("get", "latest", "--out", str(out), "--json")
     assert (r.code, r.out["ok"], r.out["error"]["code"]) == (5, False, "too_many_clashes")
     assert r.out["written"] == [str((out / "a.txt").resolve())] and r.out["renames"] == []
+    assert r.out["partial"] is None
     assert (out / "a.txt").read_bytes() == b"x"
     human = enrolled_cli("get", "latest", "--out", str(out))
     assert human.code == 5
     assert f"Wrote {(out / 'a (1).txt').resolve()}." in human.out
     assert "nothing was written" not in human.out + human.err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the link-and-move fallback is POSIX only")
+def test_a_partly_moved_folder_is_named(enrolled_cli, mclient, upload_bytes, monkeypatch, tmp_path):
+    from drop.common import fsops
+
+    _post_dir(mclient, upload_bytes, ["proj/a.txt"])
+    monkeypatch.setattr(fsops, "_renameat2_noreplace", lambda src, dst: False)
+
+    def broken(src, dst, *, follow_symlinks=True):
+        raise PermissionError(13, "refused")
+
+    monkeypatch.setattr(os, "link", broken)
+    out = tmp_path / "out"; out.mkdir()
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    partial = str((out / "proj").resolve())
+    assert (r.code, r.out["ok"], r.out["error"]["code"]) == (5, False, "place_failed")
+    assert (r.out["written"], r.out["partial"]) == ([], partial)
+    assert partial in r.out["error"]["message"]
+    assert "nothing was written" not in r.out["error"]["message"]
+    assert [p.name for p in out.iterdir()] == ["proj"]
+    human = enrolled_cli("get", "latest", "--out", str(out))
+    assert human.code == 5 and "partly written" in human.out
 
 
 def test_no_mark_of_the_web_has_its_hint(enrolled_cli, monkeypatch, tmp_path):
