@@ -1,7 +1,7 @@
-import { useContext, useEffectEvent, useLayoutEffect, useState, type DragEvent as ReactDragEvent } from "react";
+import { useContext, useEffectEvent, useLayoutEffect, useRef, useState, type DragEvent as ReactDragEvent } from "react";
 import { ACTION_TIMEOUT_MS, api } from "../api/client";
-import { DROP_HINT, noInboxText } from "../api/deliveries";
-import type { DeviceInfo } from "../api/types";
+import { DROP_HINT, droppedText, noInboxText } from "../api/deliveries";
+import type { Delivery, DeviceInfo, Item } from "../api/types";
 import type { RegisteredMe } from "../device/DeviceGate";
 import { ComposerContext, dragKind, takeDraggedCard } from "../feed/ComposerContext";
 import { byName } from "../lib/names";
@@ -78,9 +78,17 @@ function useDragInProgress(enabled: boolean, onStart: () => void): boolean {
  */
 export function MachineList({ id, me, devices, error, onRetry, onNavigate, current, onOpen, dropTargets = false }: Props) {
   const composer = useContext(ComposerContext);
-  // Why the last drop sent nothing; a new drag takes it away.
+  // What the last card drop became, or why the last drop sent nothing; a new drag takes either away.
+  const [sent, setSent] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const dragging = useDragInProgress(dropTargets, () => setFailure(null));
+  const dragging = useDragInProgress(dropTargets, () => {
+    setSent(null);
+    setFailure(null);
+  });
+  // The card drops whose request is in flight, as "item machine": the same drop again sends nothing
+  // until it is answered. The ref is set at once, before the re-render that marks the row busy.
+  const inFlight = useRef(new Set<string>());
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const machines = (devices ?? []).filter((d) => d.kind === "machine").sort(byName);
   const phones = (devices ?? []).filter((d) => d.kind === "phone").sort(byName);
   const thisDevice = (d: DeviceInfo) =>
@@ -91,17 +99,29 @@ export function MachineList({ id, me, devices, error, onRetry, onNavigate, curre
       </>
     );
 
-  /** A card: one delivery request, its refusal said in `deliveryErrorText`'s words. */
-  const sendItem = async (itemId: string, to: Target) => {
+  /**
+   * A card: one delivery request per drop, as the other posting actions (a second identical drop
+   * while it runs is ignored; one that never answers is given up after `ACTION_TIMEOUT_MS`). Its
+   * answer is said at once under the list (sent, or queued for an offline machine); the card's
+   * receipt follows with the `delivery.created` event. A refusal is said in `deliveryErrorText`'s words.
+   */
+  const sendItem = async (itemId: string, machine: DeviceInfo, to: Target) => {
+    const key = `${itemId} ${machine.id}`;
+    if (inFlight.current.has(key)) return;
+    inFlight.current.add(key);
+    setBusy(new Set(inFlight.current));
     try {
-      await api(`/items/${encodeURIComponent(itemId)}/deliveries`, {
+      const answer = await api<{ delivery: Delivery; item: Item }>(`/items/${encodeURIComponent(itemId)}/deliveries`, {
         method: "POST",
         body: deliverBody(to),
         timeoutMs: ACTION_TIMEOUT_MS,
       });
-      // The card's receipt arrives with the `delivery.created` event, as for "Send to…" elsewhere.
+      setSent(droppedText(answer.delivery, machine.online));
     } catch (e) {
       setFailure(deliverErrorText(e, to));
+    } finally {
+      inFlight.current.delete(key);
+      setBusy(new Set(inFlight.current));
     }
   };
 
@@ -120,12 +140,14 @@ export function MachineList({ id, me, devices, error, onRetry, onNavigate, curre
     const itemId = kind === "item" ? takeDraggedCard(e.dataTransfer) : null;
     if (kind === "item" && itemId === null) return;
     if (!rootsOf(machine).includes(DROP_ROOT)) {
+      setSent(null);
       setFailure(noInboxText(machine.name));
       return;
     }
     setFailure(null);
+    setSent(null);
     const to: Target = { kind: "machine", id: machine.id, name: machine.name, mode: "folder", root: DROP_ROOT };
-    if (itemId !== null) void sendItem(itemId, to);
+    if (itemId !== null) void sendItem(itemId, machine, to);
     else composer.sendDropped(e.dataTransfer, to);
   };
 
@@ -153,6 +175,7 @@ export function MachineList({ id, me, devices, error, onRetry, onNavigate, curre
           <ul className="device-list" aria-labelledby={`${id}-machines`}>
             {machines.map((d) => {
               const online = d.online === true;
+              const sending = [...busy].some((key) => key.endsWith(` ${d.id}`));
               return (
                 <li key={d.id}>
                   <RouteLink
@@ -161,6 +184,7 @@ export function MachineList({ id, me, devices, error, onRetry, onNavigate, curre
                     onNavigate={onNavigate}
                     onClick={onOpen}
                     aria-current={d.name === current ? "page" : undefined}
+                    aria-busy={sending || undefined}
                     {...dropProps(d)}
                   >
                     <ComputerIcon />
@@ -181,6 +205,19 @@ export function MachineList({ id, me, devices, error, onRetry, onNavigate, curre
           </ul>
         )}
         {dragging && machines.length > 0 && <p className="muted drop-hint">{DROP_HINT}</p>}
+        {/* Always there on desktop, so what it says is announced; empty, it takes no room. */}
+        {dropTargets && (
+          <div className={sent ? "drop-sent" : undefined}>
+            <p className="drop-sent-text" role="status">
+              {sent}
+            </p>
+            {sent && (
+              <button type="button" className="text-btn" onClick={() => setSent(null)}>
+                Dismiss
+              </button>
+            )}
+          </div>
+        )}
         {failure && (
           <div className="drop-failure">
             <p className="field-error" role="alert">

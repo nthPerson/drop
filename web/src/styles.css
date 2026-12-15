@@ -493,14 +493,21 @@ a.text-btn:hover,
   font-size: 13px;
 }
 
-/* Why the last drop on a machine sent nothing, with Dismiss. */
-.drop-failure {
+/* Why the last drop on a machine sent nothing, or what a card dropped on one became, with Dismiss. */
+.drop-failure,
+.drop-sent {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 4px;
   margin-top: 6px;
   padding: 0 10px;
+}
+
+/* "Sent to thinkpad:inbox." A live region, always in the page on desktop; empty, it has no height. */
+.drop-sent-text {
+  margin: 0;
+  font-size: 13px;
 }
 
 .device-note {
@@ -1710,6 +1717,17 @@ audio.preview-media {
   min-width: 0;
   color: var(--muted);
   font-size: 13px;
+}
+
+/* "thinkpad › inbox is no longer available…": a live region, so always in the page; empty, it
+   gives back the composer's 8px gap. Never display: none, which would hide it from screen readers. */
+.to-gone {
+  margin: 0;
+  font-size: 14px;
+}
+
+.to-gone:empty {
+  margin-bottom: -8px;
 }
 
 /* The composer is at the bottom of the view: its popover opens above the To: row whatever the room,

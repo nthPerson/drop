@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { RegisteredMe } from "../device/DeviceGate";
-import { ComposerContext, endCardDrag, startCardDrag, type ComposerApi } from "../feed/ComposerContext";
-import { makeDevice, makeMe } from "../test/factories";
+import { ComposerContext, draggedCard, endCardDrag, startCardDrag, type ComposerApi } from "../feed/ComposerContext";
+import { ItemCard } from "../feed/ItemCard";
+import { makeDelivery, makeDevice, makeItem, makeMe } from "../test/factories";
 import { PhoneIcon } from "../ui/icons";
 import { MachineList } from "./MachineList";
 
@@ -55,6 +56,9 @@ const cardDrag = (id: string) => {
 };
 const CARD = "01JF8Z3Q4X5Y6Z7A8B9C0D1E2F";
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+/** `POST /items/{id}/deliveries` answered: the delivery to thinkpad's inbox, just asked for. */
+const sentAnswer = (machine = THINKPAD) =>
+  json(201, { delivery: makeDelivery({ target: { id: machine.id, name: machine.name, kind: "machine" } }), item: makeItem({ id: CARD }) });
 
 test("machines are listed by name, each a link to its page with a presence dot", () => {
   list();
@@ -228,7 +232,7 @@ describe("on desktop, machines are drop targets while a drag is in progress", ()
   });
 
   test("a card dropped on thinkpad posts /items/<id>/deliveries to its inbox", async () => {
-    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => json(201, { delivery: {}, item: {} }));
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => sentAnswer());
     vi.stubGlobal("fetch", fetchMock);
     const { composer } = dropList();
     const row = screen.getByRole("link", { name: "thinkpad offline" });
@@ -242,8 +246,47 @@ describe("on desktop, machines are drop targets while a drag is in progress", ()
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  test("a card dropped on an offline machine says at once, from the answer, that it is queued; announced politely", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => sentAnswer()));
+    dropList();
+    await act(async () => fireEvent.drop(screen.getByRole("link", { name: "thinkpad offline" }), { dataTransfer: cardDrag(CARD) }));
+    const said = screen.getByText("Queued for thinkpad:inbox — thinkpad is offline");
+    expect(said).toHaveAttribute("role", "status");
+    expect(screen.getByRole("list", { name: "Machines" }).compareDocumentPosition(said) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Dismissed, or taken away by the next drag.
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(/Queued for/)).toBeNull();
+  });
+
+  test("a card dropped on an online machine says it was sent; the next drag takes that away", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => sentAnswer(LARK)));
+    dropList();
+    await act(async () => fireEvent.drop(screen.getByRole("link", { name: "lark-server online" }), { dataTransfer: cardDrag(CARD) }));
+    expect(screen.getByText("Sent to lark-server:inbox.")).toHaveAttribute("role", "status");
+    fireEvent.dragEnter(window, { dataTransfer: filesDrag() });
+    expect(screen.queryByText("Sent to lark-server:inbox.")).toBeNull();
+  });
+
+  test("the same card dropped on the same machine again while the first request runs sends nothing more", async () => {
+    let answer: (r: Response) => void = () => {};
+    const fetchMock = vi.fn(() => new Promise<Response>((done) => (answer = done)));
+    vi.stubGlobal("fetch", fetchMock);
+    dropList();
+    const row = () => screen.getByRole("link", { name: "thinkpad offline" });
+    await act(async () => fireEvent.drop(row(), { dataTransfer: cardDrag(CARD) }));
+    expect(row()).toHaveAttribute("aria-busy", "true");
+    await act(async () => fireEvent.drop(row(), { dataTransfer: cardDrag(CARD) }));
+    expect(fetchMock).toHaveBeenCalledOnce();
+    await act(async () => answer(sentAnswer()));
+    expect(row()).not.toHaveAttribute("aria-busy");
+    expect(screen.getAllByText("Queued for thinkpad:inbox — thinkpad is offline")).toHaveLength(1);
+    // Answered: dropping it again is a new request (a second copy, as asked).
+    await act(async () => fireEvent.drop(row(), { dataTransfer: cardDrag(CARD) }));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   test("a card dragged by its picture (Files as well) is still the card", async () => {
-    const fetchMock = vi.fn(async () => json(201, { delivery: {}, item: {} }));
+    const fetchMock = vi.fn(async () => sentAnswer());
     vi.stubGlobal("fetch", fetchMock);
     const { composer } = dropList();
     const dataTransfer = { ...cardDrag(CARD), types: ["application/x-drop-item", "Files"] };
@@ -310,7 +353,7 @@ describe("on desktop, machines are drop targets while a drag is in progress", ()
 describe("security: a dropped card id is used only when it is this tab's dragged card, and a ULID", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
   beforeEach(() => {
-    fetchMock = vi.fn(async () => json(201, { delivery: {}, item: {} }));
+    fetchMock = vi.fn(async () => sentAnswer());
     vi.stubGlobal("fetch", fetchMock);
   });
   afterEach(() => {
@@ -347,6 +390,30 @@ describe("security: a dropped card id is used only when it is this tab's dragged
     expect(fetchMock).toHaveBeenCalledOnce();
     await dropOn(carrying(CARD));
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  test("a card unmounted mid-drag leaves nothing recorded: a later drag with the card type lights no row and sends nothing", async () => {
+    const { composer } = dropList();
+    const card = render(<ItemCard item={makeItem({ id: CARD })} devices={DEVICES} thisDeviceId={MF_PC.id} wide onOpen={() => {}} />);
+    fireEvent.dragStart(card.getByTestId("item-card"), { dataTransfer: { setData: () => {}, effectAllowed: "all" } });
+    card.unmount();
+    for (const dataTransfer of [carrying(CARD), { ...carrying(CARD), types: ["application/x-drop-item", "Files"] }]) {
+      fireEvent.dragEnter(window, { dataTransfer });
+      expect(screen.queryByText(HINT)).toBeNull();
+      expect(machineRows().some((r) => r.classList.contains("drop-target"))).toBe(false);
+      await dropOn(dataTransfer);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(composer.sendDropped).not.toHaveBeenCalled();
+  });
+
+  test("a drop anywhere else on the page, or the drag's end reaching the window, clears the recorded card", () => {
+    startCardDrag(CARD);
+    fireEvent.drop(document.body, { dataTransfer: carrying(CARD) });
+    expect(draggedCard()).toBeNull();
+    startCardDrag(CARD);
+    fireEvent.dragEnd(document.body);
+    expect(draggedCard()).toBeNull();
   });
 
   test("a drag with the card type that did not start in this tab does not light the rows", () => {

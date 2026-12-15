@@ -3,6 +3,7 @@ import {
   deleteErrorText,
   deliveryErrorText,
   destinationText,
+  droppedText,
   moreText,
   noticeText,
   receiptText,
@@ -115,4 +116,12 @@ test("renames: a count, each pair, and the rest", () => {
     "build-output/CON.txt → build-output/_CON.txt",
   );
   expect(moreText(150)).toBe("and 150 more");
+});
+
+test("a card dropped on a machine says, from the request's own answer, that it was sent or queued", () => {
+  expect(droppedText(d(), true)).toBe("Sent to thinkpad:inbox.");
+  expect(droppedText(d(), null)).toBe("Sent to thinkpad:inbox.");
+  expect(droppedText(d(), false)).toBe("Queued for thinkpad:inbox — thinkpad is offline");
+  // Any other state the answer could hold is said as its receipt says it.
+  expect(droppedText(d({ status: "delivered", result: res(["a.txt"]) }), true)).toBe("Delivered to thinkpad:inbox/a.txt");
 });

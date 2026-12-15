@@ -60,28 +60,50 @@ export function saveTarget(t: Target): void {
 }
 
 /**
- * The kept choice, checked against the live `devices`: the feed when nothing is kept, the value is
- * damaged (an id that is not a ULID included), or its machine or folder is gone. The name shown is
- * the list's.
+ * `t` checked against a new device list: the feed stays the feed; a machine is kept while it is
+ * listed, is a machine and (for a folder) still has that folder, under the name the list gives now.
+ * `null` when it is gone.
  */
-export function loadTarget(devices: readonly DeviceInfo[]): Target {
+export function revalidate(t: Target, devices: readonly DeviceInfo[]): Target | null {
+  if (t.kind === "feed") return t;
+  const machine = devices.find((d) => d.id === t.id && d.kind === "machine");
+  if (!machine) return null;
+  if (t.mode === "notify") return { ...t, name: machine.name };
+  return rootsOf(machine).includes(t.root) ? { ...t, name: machine.name } : null;
+}
+
+/** The kept choice as stored, when it has the shape of one; nothing is checked against the devices. */
+function readStored(): Target | null {
   let stored: unknown;
   try {
     stored = JSON.parse(localStorage.getItem(TARGET_KEY) ?? "null");
   } catch {
-    return FEED;
+    return null;
   }
-  if (typeof stored !== "object" || stored === null) return FEED;
-  const { kind, id, mode, root } = stored as Record<string, unknown>;
-  // Storage is not the server: a kept id is used only when it is a ULID and a live machine's.
-  if (kind !== "machine" || !isUlid(id)) return FEED;
-  const machine = devices.find((d) => d.id === id && d.kind === "machine");
-  if (!machine) return FEED;
-  if (mode === "notify") return { kind: "machine", id, name: machine.name, mode };
-  if (mode === "folder" && typeof root === "string" && rootsOf(machine).includes(root)) {
-    return { kind: "machine", id, name: machine.name, mode, root };
-  }
-  return FEED;
+  if (typeof stored !== "object" || stored === null) return null;
+  const { kind, id, name, mode, root } = stored as Record<string, unknown>;
+  // Storage is not the server: a kept id is used only when it is a ULID (and, below, a live machine's).
+  if (kind !== "machine" || !isUlid(id)) return null;
+  const shown = typeof name === "string" ? name : "";
+  if (mode === "notify") return { kind: "machine", id, name: shown, mode };
+  if (mode === "folder" && typeof root === "string") return { kind: "machine", id, name: shown, mode, root };
+  return null;
+}
+
+/**
+ * The kept choice, checked against the live `devices`: the feed when nothing is kept, the value is
+ * damaged (an id that is not a ULID included), or its machine or folder is gone. The name shown is
+ * the list's. The composer reads it once; after that its choice lives in the page (`revalidate`).
+ */
+export function loadTarget(devices: readonly DeviceInfo[]): Target {
+  const stored = readStored();
+  return (stored && revalidate(stored, devices)) ?? FEED;
+}
+
+/** The composer's choice went away (its machine or folder is gone): said once, politely. */
+export function targetGoneText(t: Target): string {
+  const what = t.kind === "feed" ? "The feed" : t.mode === "folder" ? `${t.name} › ${t.root}` : t.name;
+  return `${what} is no longer available. Sending to the feed.`;
 }
 
 /** Why sending to `t` failed, as a sentence (`deliveryErrorText` for a send). */

@@ -5,9 +5,11 @@ import {
   deliverBody,
   deliverErrorText,
   loadTarget,
+  revalidate,
   rootsOf,
   saveTarget,
   TARGET_KEY,
+  targetGoneText,
   targetLabel,
   targetLine,
   type Target,
@@ -121,4 +123,29 @@ test("a kept id that is not a ULID is never used, even if a device answers to it
   const odd = { ...THINKPAD, id: "../../devices" };
   localStorage.setItem(TARGET_KEY, JSON.stringify({ kind: "machine", id: odd.id, name: "thinkpad", mode: "folder", root: "inbox" }));
   expect(loadTarget([odd])).toEqual({ kind: "feed" });
+});
+
+describe("revalidate: a choice held in memory, checked against a new device list", () => {
+  test("the feed stays the feed, whatever the list", () => {
+    expect(revalidate({ kind: "feed" }, [])).toEqual({ kind: "feed" });
+  });
+
+  test("a machine still listed with that folder is kept, under the name the list gives now", () => {
+    expect(revalidate(thinkpadInbox, [{ ...THINKPAD, name: "thinkpad-2" }])).toEqual({ ...thinkpadInbox, name: "thinkpad-2" });
+    const notify: Target = { kind: "machine", id: THINKPAD.id, name: "thinkpad", mode: "notify" };
+    expect(revalidate(notify, [THINKPAD])).toEqual(notify);
+  });
+
+  test("a machine no longer listed, or no longer a machine, or without that folder: gone (null)", () => {
+    expect(revalidate(thinkpadInbox, [MUSIC_BOX])).toBeNull();
+    expect(revalidate(thinkpadInbox, [{ ...THINKPAD, kind: "phone" }])).toBeNull();
+    expect(revalidate(music, [{ ...MUSIC_BOX, agent: { ...MUSIC_BOX.agent!, roots: MUSIC_BOX.agent!.roots.slice(0, 1) } }])).toBeNull();
+  });
+});
+
+test("a choice that is gone is said in a sentence that names it and says where a send goes now", () => {
+  expect(targetGoneText(music)).toBe("lark-dev › music is no longer available. Sending to the feed.");
+  expect(targetGoneText({ kind: "machine", id: "B", name: "mf-pc", mode: "notify" })).toBe(
+    "mf-pc is no longer available. Sending to the feed.",
+  );
 });

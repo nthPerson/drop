@@ -4,7 +4,7 @@ import { controls } from "../test/controls";
 import type { Delivery, Device, DeviceInfo, Item, ItemKind } from "../api/types";
 import { makeDevice, makeItem } from "../test/factories";
 import { Toast } from "../ui/Toast";
-import { draggedCard } from "./ComposerContext";
+import { draggedCard, endCardDrag } from "./ComposerContext";
 import { ItemCard } from "./ItemCard";
 
 const DAY_MS = 86_400_000;
@@ -549,6 +549,23 @@ describe("dragging a card onto a machine (desktop)", () => {
     expect(draggedCard()).toBe("01JF8Z3Q4X5Y6Z7A8B9C0D1E2F");
     fireEvent.dragEnd(card);
     expect(draggedCard()).toBeNull();
+  });
+
+  test("a card that goes away mid-drag (deleted, or its page left) clears the recorded id", () => {
+    const { unmount } = render(<ItemCard item={text({ id: "01JF8Z3Q4X5Y6Z7A8B9C0D1E2F" })} wide {...props} />);
+    fireEvent.dragStart(screen.getByTestId("item-card"), { dataTransfer: { setData: () => {}, effectAllowed: "all" } });
+    expect(draggedCard()).toBe("01JF8Z3Q4X5Y6Z7A8B9C0D1E2F");
+    unmount(); // its dragend now goes to a node outside the page, and reaches no listener here
+    expect(draggedCard()).toBeNull();
+  });
+
+  test("another card going away leaves the dragged one recorded", () => {
+    render(<ItemCard item={text({ id: "01JF8Z3Q4X5Y6Z7A8B9C0D1E2F" })} wide {...props} />);
+    const other = render(<ItemCard item={text({ id: "01JF8Z3Q4X5Y6Z7A8B9C0D1E2G" })} wide {...props} />);
+    fireEvent.dragStart(screen.getAllByTestId("item-card")[0], { dataTransfer: { setData: () => {}, effectAllowed: "all" } });
+    other.unmount();
+    expect(draggedCard()).toBe("01JF8Z3Q4X5Y6Z7A8B9C0D1E2F");
+    endCardDrag();
   });
 
   test("a phone card is not draggable", () => {

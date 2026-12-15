@@ -23,7 +23,7 @@ const WORDING = [
   /names? changed/, /Queued for/, /Sending to/, /Delivered to/, /Failed on/, /Cancelled —/, /Expired before/,
   /\band \{/, / more</, /→/,
   /Drop on a machine/, /no inbox folder/, /Every device sees it/, /Written into that folder/, /Shows on that device/,
-  /"To: /, /`To: /,
+  /"To: /, /`To: /, /no longer available/, /Sent to/,
 ];
 
 test.each(Object.entries(COMPONENTS))("%s writes no delivery sentence of its own", (_name, source) => {

@@ -6,14 +6,23 @@ import type { Target } from "../picker/target";
 export const ITEM_TYPE = "application/x-drop-item";
 
 /**
- * The card this tab is dragging, set by its `dragstart` and cleared by its `dragend` or a drop. A
- * drag that starts on another page can carry any string under `ITEM_TYPE`; a dropped value is used
- * only when it equals this one (`takeDraggedCard`).
+ * The card this tab is dragging, set by its `dragstart` and cleared by its `dragend`, by a drop on
+ * a machine (`takeDraggedCard`), by any other drop or `dragend` that reaches the window, and by the
+ * card's going away mid-drag (its `dragend` then fires on a node outside the page). A drag that
+ * starts on another page can carry any string under `ITEM_TYPE`; a dropped value is used only when
+ * it equals this one.
  */
 let dragged: string | null = null;
+let windowListening = false;
 
 export function startCardDrag(id: string): void {
   dragged = id;
+  // Once per page; bubbling, so a machine row's own drop handler takes the id first.
+  if (!windowListening && typeof window !== "undefined") {
+    windowListening = true;
+    window.addEventListener("dragend", endCardDrag);
+    window.addEventListener("drop", endCardDrag);
+  }
 }
 
 export function endCardDrag(): void {
@@ -38,13 +47,13 @@ export function takeDraggedCard(dt: DataTransfer): string | null {
 /**
  * What a drag carries that Drop can send: one of this tab's cards, or files from outside the page.
  * A card wins: Chrome adds `Files` to the drag of a picture, and a card's thumbnail is one. A drag
- * with the card type that this tab did not start is not a card. `types` is readable during the
- * whole drag, the data only on the drop.
+ * with the card type that this tab did not start (or no longer records) is neither: not a card,
+ * and not its picture as files. `types` is readable during the whole drag, the data only on the drop.
  */
 export function dragKind(dt: DataTransfer | null | undefined): "item" | "files" | null {
   if (!dt) return null;
   const types = Array.from(dt.types ?? []);
-  if (types.includes(ITEM_TYPE) && dragged !== null) return "item";
+  if (types.includes(ITEM_TYPE)) return dragged !== null ? "item" : null;
   if (types.includes("Files")) return "files";
   return null;
 }

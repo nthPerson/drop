@@ -205,3 +205,21 @@ test("a busy or empty Send (aria-disabled) looks disabled and takes no hover fil
   expect(css).toMatch(/\.primary-btn:hover:enabled:not\(\[aria-disabled="true"\]\)/);
   expect(css).not.toMatch(/\.primary-btn:hover:enabled\s*[,{]/);
 });
+
+// ---- Task 13, fix round 1 -------------------------------------------------------------------
+
+test("the composer's 'no longer available' line is always there (so it is announced) and takes no room when empty", () => {
+  // `.composer` is a column with an 8px gap: the empty line gives that gap back.
+  expect(ruleFor(css, ".composer")).toContain("gap: 8px");
+  expect(ruleFor(css, ".to-gone")).toContain("margin: 0");
+  expect(ruleFor(css, ".to-gone:empty")).toContain("margin-bottom: -8px");
+  expect(css).not.toMatch(/\.to-gone[^{]*{[^}]*display: none/);
+});
+
+test("what a card drop became sits under the machines as the failure does, its line taking no room when empty", () => {
+  expect(css).toMatch(/\.drop-failure,\s*\.drop-sent\s*{[^}]*margin-top: 6px/);
+  const line = ruleFor(css, ".drop-sent-text");
+  expect(line).toContain("margin: 0");
+  expect(line).toContain("font-size: 13px");
+  expect(line).not.toMatch(/var\(--(online|offline|connecting|transferring|completed|failed)\)/);
+});

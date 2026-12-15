@@ -1,4 +1,4 @@
-import type { DeviceInfo, Item, Me, ServerLimits } from "../api/types";
+import type { Delivery, DeviceInfo, Item, Me, ServerLimits } from "../api/types";
 
 /** The server's limits as the tests' server answers them; override single figures with a spread. */
 export const LIMITS: ServerLimits = {
@@ -50,6 +50,29 @@ export function makeDevice(over: Partial<DeviceInfo> = {}): DeviceInfo {
     aliases: [],
     online: false,
     agent: null,
+    ...over,
+  };
+}
+
+/** A delivery as the server sends it: just asked for, to thinkpad's inbox, unless overridden. */
+export function makeDelivery(over: Partial<Delivery> = {}): Delivery {
+  return {
+    id: "01JF8Z3Q4X5Y6Z7A8B9C0DELV0",
+    item_id: "01JF8Z3Q4X5Y6Z7A8B9C0D1E2F",
+    item_label: "report.pdf",
+    target: { id: "01JF0000000000000000THNKPD", name: "thinkpad", kind: "machine" },
+    mode: "folder",
+    root: "inbox",
+    sub: "",
+    status: "pending",
+    attempt: 1,
+    requested_via: "web",
+    requested_by: null,
+    created_at: "2026-12-14T10:40:00Z",
+    updated_at: "2026-12-14T10:40:00Z",
+    result: null,
+    error: null,
+    dismissed: false,
     ...over,
   };
 }

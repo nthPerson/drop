@@ -1,10 +1,10 @@
-import { Fragment, useState, type DragEvent, type PointerEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type DragEvent, type PointerEvent, type ReactNode } from "react";
 import { api, SignedOutError } from "../api/client";
 import { ApiError, type DeviceInfo, type Entry, type Item } from "../api/types";
 import { expiryLabel, splitName, timeLabel } from "../lib/format";
 import { ClockIcon, FileIcon, FilesIcon, FolderIcon, ImageIcon, LinkIcon, StarIcon } from "../ui/icons";
 import { FileTree } from "./FileTree";
-import { endCardDrag, ITEM_TYPE, startCardDrag } from "./ComposerContext";
+import { draggedCard, endCardDrag, ITEM_TYPE, startCardDrag } from "./ComposerContext";
 import { ActionRow } from "./ItemActions";
 import { Receipts } from "./Receipts";
 import { baseName, fileUrl, INLINE_TYPES, itemName, singleFile, thumbUrl, typeParts } from "./itemInfo";
@@ -103,6 +103,13 @@ export function ItemCard({
   // but on a text's words. Its "Send to…" does the same from the keyboard.
   const onPointerDown = (e: PointerEvent<HTMLElement>) =>
     setGrabbable(!(e.target instanceof Element && e.target.closest(".card-text")));
+  // Gone mid-drag (deleted, or the view left): its `dragend` would fire outside the page.
+  useEffect(
+    () => () => {
+      if (draggedCard() === item.id) endCardDrag();
+    },
+    [item.id],
+  );
   const onDragStart = (e: DragEvent<HTMLElement>) => {
     e.dataTransfer.setData(ITEM_TYPE, item.id);
     e.dataTransfer.effectAllowed = "copy";

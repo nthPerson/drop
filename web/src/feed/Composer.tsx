@@ -23,7 +23,17 @@ import {
   type SelectionGroup,
 } from "../lib/folder";
 import { formatBytes } from "../lib/format";
-import { deliverBody, deliverErrorText, loadTarget, saveTarget, targetLabel, targetLine, type Target } from "../picker/target";
+import {
+  deliverBody,
+  deliverErrorText,
+  loadTarget,
+  revalidate,
+  saveTarget,
+  targetGoneText,
+  targetLabel,
+  targetLine,
+  type Target,
+} from "../picker/target";
 import { ignoreRepeatedPress, ToPicker } from "../picker/ToPicker";
 import { ChevronDownIcon } from "../ui/icons";
 import { dragKind, type ComposerApi } from "./ComposerContext";
@@ -123,6 +133,10 @@ export function Composer({
   // Set at once, before the re-render that shows `sending`: a second press in the same frame sees it.
   const inFlight = useRef(false);
   const [target, setTargetState] = useState<Target>(FEED);
+  // Storage is read once, for the first device list; from then on the choice is this page's.
+  const loaded = useRef(false);
+  // The choice went away and the composer fell back to the feed: said once, until the next pick or send.
+  const [gone, setGone] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const toRef = useRef<HTMLButtonElement>(null);
   const refocusTo = useRef(false);
@@ -142,16 +156,34 @@ export function Composer({
   const update = (key: number, patch: Partial<Pending>) =>
     setPending((list) => list.map((x) => (x.key === key ? { ...x, ...patch } : x)));
 
-  // The kept choice, checked against the devices each time they change: a machine or folder that is
-  // gone falls back to the feed. Until they are known the button says Feed, which is where a send
-  // made then goes.
+  // The choice changes only by an action in this tab. The kept one is read once, when the first
+  // device list comes (until then the button says Feed, which is where a send made then goes); a
+  // later list is checked against the choice in memory, never against storage, which another tab
+  // may have written. A machine or folder that is gone falls back to the feed, and says so.
+  const onDevices = useEffectEvent((list: DeviceInfo[]) => {
+    if (!loaded.current) {
+      loaded.current = true;
+      setTargetState(loadTarget(list));
+      return;
+    }
+    const next = revalidate(target, list);
+    if (next === null) {
+      setTargetState(FEED);
+      setGone(targetGoneText(target));
+    } else if (next.kind === "machine" && target.kind === "machine" && next.name !== target.name) {
+      setTargetState(next);
+    }
+  });
   useEffect(() => {
-    if (devices !== null) setTargetState(loadTarget(devices));
+    if (devices !== null) onDevices(devices);
   }, [devices]);
 
+  // Kept for the next page as well, if storage takes it; this page's choice does not depend on that.
   const choose = (t: Target) => {
-    saveTarget(t);
+    loaded.current = true;
     setTargetState(t);
+    setGone(null);
+    saveTarget(t);
   };
 
   // When the picker closes and the focus went with it, it comes back to the "To:" button.
@@ -177,6 +209,7 @@ export function Composer({
     const groups = groupSelection(entries, emptyDirs, [...walkSkipped, ...skipped]);
     if (groups.length === 0) return;
     onFiles?.();
+    setGone(null);
     const refusals = groups.map((g) => refusal(g, limits));
     setError(refusals.find((r) => r !== null) ?? null);
     groups.forEach((group, i) => {
@@ -239,6 +272,7 @@ export function Composer({
     inFlight.current = true;
     setSending(true);
     setError(null);
+    setGone(null);
     const to = target;
     const deliver = deliverBody(to);
     try {
@@ -414,6 +448,10 @@ export function Composer({
           {error}
         </p>
       )}
+      {/* Always there, so what it says is announced; empty, it takes no room. */}
+      <p className="to-gone" role="status">
+        {gone}
+      </p>
       {/* The "To:" row (UI §5.3); the popover opens above it, the composer being at the bottom. */}
       <div className="composer-to">
         <button

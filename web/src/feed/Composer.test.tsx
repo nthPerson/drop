@@ -195,12 +195,13 @@ test("a folder's skipped files are named on its card and after it is sent", asyn
   release();
   await vi.waitFor(() => expect(onSent).toHaveBeenCalled());
   expect(posted[0].entries.map((x) => x.path)).toEqual(["p/a.txt"]);
-  const notice = screen.getByRole("status");
+  const notice = screen.getByText("Sent p").closest(".composer-notice")!;
+  expect(notice).toHaveAttribute("role", "status");
   expect(notice).toHaveTextContent("Sent p");
   expect(notice).toHaveTextContent("2 skipped");
   expect(notice).toHaveTextContent("p/.DS_Store");
   fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.queryByText("Sent p")).toBeNull();
 });
 
 test("only the first five skipped names are listed", () => {
@@ -264,7 +265,9 @@ describe("the To: row", () => {
   function composer(over: Partial<Parameters<typeof Composer>[0]> = {}) {
     const props = { limits: LIMITS, signedOut: false, onSent: vi.fn(), devices: DEVICES, wide: true, ...over };
     const view = render(<Composer {...props} />);
-    return { ...props, ...view };
+    /** The devices fetched again: the same composer, a new list. */
+    const refetch = (devices: typeof DEVICES) => view.rerender(<Composer {...props} devices={devices} />);
+    return { ...props, ...view, refetch };
   }
   const toButton = () => screen.getByRole("button", { name: /^To: / });
   const box = () => screen.getByPlaceholderText("Type, paste or drop anything…");
@@ -534,6 +537,108 @@ describe("the To: row", () => {
       fireEvent.drop(window, { dataTransfer });
       await vi.waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
       expect(posted).toEqual([expect.objectContaining({ deliver: TO_INBOX })]);
+    });
+  });
+
+  describe("the choice belongs to this tab: storage is read once, then the choice lives in the page", () => {
+    const LARK_INBOX: Target = { kind: "machine", id: LARK.id, name: "lark-server", mode: "folder", root: "inbox" };
+    const status = () => screen.queryByText(/is no longer available/);
+
+    async function sendHi(f: ReturnType<typeof serve>) {
+      fireEvent.change(box(), { target: { value: "hi" } });
+      fireEvent.keyDown(box(), { key: "Enter" });
+      await vi.waitFor(() => expect(f).toHaveBeenCalledTimes(1));
+      return JSON.parse(f.mock.calls[0][1]?.body as string) as { deliver?: unknown };
+    }
+
+    test("another tab's choice, written after this composer loaded, changes neither its label nor what it sends", async () => {
+      const f = serve(async () => json(201, item()));
+      const { refetch } = composer();
+      pick("thinkpad", "inbox");
+      act(() => {
+        localStorage.setItem("drop.to", JSON.stringify(LARK_INBOX));
+        window.dispatchEvent(new StorageEvent("storage", { key: "drop.to", newValue: JSON.stringify(LARK_INBOX) }));
+      });
+      refetch([...DEVICES]);
+      expect(toButton()).toHaveTextContent(/^To: thinkpad › inbox$/);
+      expect((await sendHi(f)).deliver).toEqual(TO_INBOX);
+    });
+
+    test("a pick whose storage write throws stays for the life of the page", () => {
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("Full.", "QuotaExceededError");
+      });
+      const { refetch } = composer();
+      pick("thinkpad", "inbox");
+      refetch([...DEVICES]);
+      refetch([LARK, THINKPAD]);
+      expect(toButton()).toHaveTextContent(/^To: thinkpad › inbox$/);
+    });
+
+    test("the devices fetched again with the same machine keep the pick, under the name they give now", () => {
+      const { refetch } = composer();
+      pick("thinkpad", "inbox");
+      refetch([{ ...THINKPAD, name: "thinkpad-2" }, LARK]);
+      expect(toButton()).toHaveTextContent(/^To: thinkpad-2 › inbox$/);
+      expect(status()).toBeNull();
+    });
+
+    test("a choice made before the devices are known is not replaced by what storage holds when they arrive", () => {
+      const handle: { current: ComposerApi | null } = { current: null };
+      const { refetch } = composer({ devices: null, handle });
+      act(() => handle.current?.setTarget({ kind: "machine", id: THINKPAD.id, name: "thinkpad", mode: "folder", root: "inbox" }));
+      localStorage.setItem("drop.to", JSON.stringify(LARK_INBOX)); // another tab, meanwhile
+      refetch(DEVICES);
+      expect(toButton()).toHaveTextContent(/^To: thinkpad › inbox$/);
+    });
+
+    test("what is sent is what the label said at the press, even when the choice changes in that same moment", async () => {
+      const f = serve(async () => json(201, item()));
+      const handle: { current: ComposerApi | null } = { current: null };
+      composer({ handle });
+      pick("thinkpad", "inbox");
+      fireEvent.change(box(), { target: { value: "hi" } });
+      expect(toButton()).toHaveTextContent(/^To: thinkpad › inbox$/);
+      act(() => {
+        handle.current?.setTarget(LARK_INBOX);
+        fireEvent.keyDown(box(), { key: "Enter" });
+      });
+      await vi.waitFor(() => expect(f).toHaveBeenCalledTimes(1));
+      expect(JSON.parse(f.mock.calls[0][1]?.body as string).deliver).toEqual(TO_INBOX);
+      expect(toButton()).toHaveTextContent(/^To: lark-server › inbox$/);
+    });
+
+    test("the machine gone from a later list: back to the feed, said once and politely", async () => {
+      const f = serve(async () => json(201, item()));
+      const { refetch } = composer();
+      pick("thinkpad", "inbox");
+      refetch([LARK]);
+      expect(toButton()).toHaveTextContent(/^To: Feed$/);
+      const said = screen.getByText("thinkpad › inbox is no longer available. Sending to the feed.");
+      expect(said).toHaveAttribute("role", "status");
+      refetch([LARK]);
+      expect(screen.getAllByText(/is no longer available/)).toHaveLength(1);
+      // The next send clears it, and goes to the feed.
+      expect((await sendHi(f)).deliver).toBeUndefined();
+      expect(status()).toBeNull();
+    });
+
+    test("the folder gone from the machine's agent: back to the feed, said; the next pick clears it", () => {
+      const { refetch } = composer();
+      pick("thinkpad", "inbox");
+      const agent = { version: "0.3.0", platform: "linux", runs_as: "systemd" as const, home: "/h", roots: [{ alias: "music", path: "/h/M", configured: "~/M" }] };
+      refetch([{ ...THINKPAD, agent }, LARK]);
+      expect(toButton()).toHaveTextContent(/^To: Feed$/);
+      expect(screen.getByText("thinkpad › inbox is no longer available. Sending to the feed.")).toHaveAttribute("role", "status");
+      pick("lark-server", "inbox");
+      expect(status()).toBeNull();
+    });
+
+    test("a kept choice already gone when the page loads says nothing: the label never showed it", () => {
+      localStorage.setItem("drop.to", JSON.stringify(LARK_INBOX));
+      composer({ devices: [THINKPAD] });
+      expect(toButton()).toHaveTextContent(/^To: Feed$/);
+      expect(status()).toBeNull();
     });
   });
 });

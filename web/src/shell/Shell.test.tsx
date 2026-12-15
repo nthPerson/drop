@@ -226,6 +226,8 @@ describe("wide", () => {
   test("an address typed or a Back of the browser's own moves no focus", async () => {
     render(<App />);
     await screen.findByRole("complementary");
+    // Every fetch answered first: a late answer must not be what decides where the focus is.
+    await settle();
     act(() => {
       history.pushState(null, "", "#/settings");
       window.dispatchEvent(new HashChangeEvent("hashchange"));
@@ -338,6 +340,7 @@ describe("wide", () => {
   test("a storage event for another key fetches nothing", async () => {
     render(<App />);
     await screen.findByRole("complementary");
+    await settle(); // the start's own fetches answered, so none is counted as the event's
     const before = calls("/api/v1/me");
     otherTabWrites("drop.to", "x");
     await settle();
@@ -674,5 +677,37 @@ describe("deleting from the preview", () => {
     await deleteInPreview("a.pdf");
     expect(screen.queryByTestId("item-card")).toBeNull();
     expect(screen.getByRole("heading", { level: 1, name: "Feed" })).toHaveFocus();
+  });
+
+  test("on the phone, dismissing the feed's last notice puts focus on the top bar's h1, not on the page", async () => {
+    narrow();
+    const notice = {
+      id: "01JF8Z3Q4X5Y6Z7A8B9C0DEL01", item_id: null, item_label: "report.pdf",
+      target: { id: THINKPAD.id, name: "thinkpad", kind: "machine" },
+      mode: "folder", root: "inbox", sub: "", status: "expired", attempt: 1, requested_via: "web", requested_by: null,
+      created_at: "2026-12-14T10:40:00Z", updated_at: "2027-01-13T10:40:00Z", result: null,
+      error: { code: "expired", message: "Expired." }, dismissed: false,
+    };
+    let dismissed = false;
+    serveItems(fileItem(A, "a.pdf"));
+    const routes = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.startsWith("/api/v1/deliveries?")) return json({ deliveries: dismissed ? [] : [notice], next_before: null });
+      if (url === `/api/v1/deliveries/${notice.id}/dismissed` && init?.method === "PUT") {
+        dismissed = true;
+        return json({ ...notice, dismissed: true });
+      }
+      return routes(url, init);
+    });
+    render(<App />);
+    const dismiss = await screen.findByRole("button", { name: "Dismiss" });
+    await screen.findByRole("button", { name: "a.pdf" });
+    dismiss.focus();
+    await act(async () => dismiss.click());
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    const title = screen.getByRole("heading", { level: 1, name: "Drop" });
+    expect(title).toHaveAttribute("tabindex", "-1");
+    expect(title).toHaveFocus();
+    expect(document.activeElement).not.toBe(document.body);
   });
 });
