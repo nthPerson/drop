@@ -129,7 +129,8 @@ def test_connector_rules(real_agent, conn, events, dclient, policy_files, post_f
 
 @pytest.mark.parametrize("files", [{"proj/.git/config": b"[core]\n", "proj/a.txt": b"a"},
                                    {"proj/repo/HEAD": b"x", "proj/repo/objects/o": b"x",
-                                    "proj/repo/refs/r": b"x"}])
+                                    "proj/repo/refs/r": b"x"},
+                                   {"proj/.hg/hgrc": b"[hooks]\n", "proj/a.txt": b"a"}])
 def test_an_owners_delivery_holding_a_repository_is_refused(real_agent, send_dir, dclient,
                                                             policy_files, files):
     d = send_dir(files)
@@ -138,6 +139,17 @@ def test_an_owners_delivery_holding_a_repository_is_refused(real_agent, send_dir
     assert got["status"] == "failed" and got["error"]["code"] == "denied"
     assert got["error"]["message"] == MESSAGES["denied"]
     assert list(policy_files.inbox.iterdir()) == []
+
+
+def test_an_owners_delivery_into_an_hg_folder_is_refused(real_agent, send_dir, dclient,
+                                                        policy_files):
+    (policy_files.inbox / "proj" / ".hg").mkdir(parents=True)
+    d = send_dir({"hgrc": b"[hooks]\npre-status = x\n"}, sub="proj/.hg")
+    real_agent.drain()
+    got = _got(dclient, d)
+    assert got["status"] == "failed" and got["error"]["code"] == "denied"
+    assert got["error"]["message"] == MESSAGES["denied"]
+    assert os.listdir(policy_files.inbox / "proj" / ".hg") == []
 
 
 def test_a_repository_assembled_over_three_deliveries_is_refused_at_the_third(

@@ -20,7 +20,7 @@ from drop.cli.errors import EXIT_NOT_FOUND, EXIT_REFUSED, EXIT_USAGE, CliError
 from drop.common.paths import PathError, normalize_rel_path, validate_manifest
 from drop.common.timeutil import to_iso
 
-DEFAULT_EXCLUDES = (".git", "node_modules", ".venv", "__pycache__", ".DS_Store", "Thumbs.db")
+DEFAULT_EXCLUDES = (".git", ".hg", "node_modules", ".venv", "__pycache__", ".DS_Store", "Thumbs.db")
 
 
 @dataclass(frozen=True)
@@ -145,7 +145,7 @@ def plan_send(
 ) -> tuple[list[PlannedItem], list[Skipped]]:
     """The items to send for `paths`, loose files first, and what was left out. A path named on
     the line is matched against `excludes` by its own name, like anything found in a folder, so
-    `drop send *` leaves out `.git` and `node_modules` too."""
+    `drop send *` leaves out `.git`, `.hg` and `node_modules` too."""
     walk = _Walk(excludes)
     loose: list[LocalFile] = []
     folders: list[PlannedItem] = []

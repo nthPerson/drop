@@ -16,6 +16,7 @@ from drop.agent.policy import (
     connector_vet_head,
     default_config,
     expand_text,
+    git_vet,
     load_policy,
     read_config,
     save_config,
@@ -208,6 +209,43 @@ def test_connector_vet_head(head, blocked):
     with pytest.raises(WriteRefused) as e:
         connector_vet_head("a.bin", head)
     assert (e.value.code, e.value.detail) == ("blocked_type", "a.bin")
+
+
+@pytest.mark.parametrize("vet", [git_vet, connector_vet])
+@pytest.mark.parametrize("rel", [".hg/hgrc", "proj/.hg/hgrc", "a/b/.HG/hgrc", "proj/.Hg",
+                                 "x/.hg/requires"])
+def test_git_vet_refuses_hg_at_any_depth(tmp_path, vet, rel):
+    with pytest.raises(WriteRefused) as e:
+        vet(tmp_path, [rel])
+    assert (e.value.code, e.value.detail) == ("denied", "tool_name")
+
+
+@pytest.mark.parametrize("vet", [git_vet, connector_vet])
+def test_git_vet_refuses_a_target_inside_hg(tmp_path, vet, monkeypatch):
+    for target in (tmp_path / "proj" / ".hg", tmp_path / "proj" / ".HG" / "store"):
+        with pytest.raises(WriteRefused) as e:
+            vet(target, ["hgrc"])
+        assert (e.value.code, e.value.detail) == ("denied", "tool_folder")
+    # An 8.3 alias of an existing .hg (Windows resolves `HG~1`): a folder whose real path the
+    # patched realpath reports as the .hg stands in, as test_safewrite's short-name test does.
+    (tmp_path / "proj" / ".hg").mkdir(parents=True)
+    (tmp_path / "proj" / "HgAlias").mkdir()
+    real_realpath = os.path.realpath
+
+    def realpath(path, *args, **kwargs):
+        if os.fspath(path).endswith("HgAlias"):
+            return str(tmp_path / "proj" / ".hg")
+        return real_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+    with pytest.raises(WriteRefused) as e:
+        vet(tmp_path / "proj" / "HgAlias", ["hgrc"])
+    assert (e.value.code, e.value.detail) == ("denied", "tool_folder")
+
+
+@pytest.mark.parametrize("vet", [git_vet, connector_vet])
+def test_hg_lookalikes_pass(tmp_path, vet):
+    assert vet(tmp_path / "proj", ["a/.hgignore", "a/.hgtags", "a/hg/x.txt"]) is None
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows folders")

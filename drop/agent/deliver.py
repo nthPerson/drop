@@ -66,8 +66,8 @@ def perform(c: Claimed, policy: Policy, api: AgentApi, *, host_url: str,
         rules: dict[str, Any] = {"vet": connector_vet, "vet_head": connector_vet_head,
                                  "restore_exec": False}
     else:
-        # A `.git` is refused at any depth whoever asked (`git_vet`); the connector's vet
-        # refuses that and more.
+        # A `.git` or `.hg` is refused at any depth whoever asked (`git_vet`); the connector's
+        # vet refuses that and more.
         rules = {"vet": git_vet, "vet_head": None, "restore_exec": platform != "win32"}
     total = sum(f.size for f in files)
     # The deny list applies whoever asked; tool files are never allowed into a root.

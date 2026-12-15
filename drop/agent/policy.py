@@ -355,15 +355,28 @@ def check_target(policy: Policy) -> Vet:
 
 
 def git_vet(target: Path, rels: list[str]) -> None:
-    """A `vet` for every agent delivery, whoever asked: no `.git` at any depth, and no folder
-    inside the item laid out as a git repository. git runs what a repository's `config` names
+    """A `vet` for every agent delivery, whoever asked: no `.git` or `.hg` at any depth, no
+    target inside a `.hg` (one inside a `.git` is `deny.check`'s), and no folder inside the item
+    laid out as a git repository. git runs what a repository's `config` names
     (`core.fsmonitor`) as soon as a prompt or an editor looks at the folder, and a pushed
-    delivery arrives with nobody at the destination to look first. (`drop get` keeps only the
-    top-level rule: the owner is there and chooses.)"""
-    if any(deny.is_git_name(s) for rel in rels for s in rel.split("/")):
+    delivery arrives with nobody at the destination to look first. Mercurial runs what
+    `.hg/hgrc` names on any `hg` command, and finds a repository only by a folder named `.hg`,
+    so the name is the whole rule. (`drop get` keeps only the top-level rule: the owner is there
+    and chooses.)"""
+    if _in_hg_folder(target):
+        raise WriteRefused("denied", "tool_folder")
+    if any(deny.is_git_name(s) or deny.is_hg_name(s) for rel in rels for s in rel.split("/")):
         raise WriteRefused("denied", "tool_name")
     if _holds_git_layout(rels):
         raise WriteRefused("denied", "git_layout")
+
+
+def _in_hg_folder(target: Path) -> bool:
+    """Whether `target` lies in a `.hg` folder, as given or where it really is (non-strict
+    `realpath`: an existing 8.3 alias such as `HG~1` on Windows becomes the `.hg` it names).
+    `.hg` is not in `deny.TOOL_NAMES`, so `deny.check`'s `tool_folder` rule does not see it."""
+    real = Path(os.path.realpath(target))
+    return any(deny.is_hg_name(part) for part in (*target.parts, *real.parts))
 
 
 def _holds_git_layout(rels: list[str]) -> bool:
@@ -379,12 +392,14 @@ def _holds_git_layout(rels: list[str]) -> bool:
 
 def connector_vet(target: Path, rels: list[str]) -> None:
     """A `vet` for connector-requested deliveries: no tool name (`.git`, `.claude`, `.vscode`,
-    `CLAUDE.md`, ...) at any depth, no folder inside the item laid out as a git repository, and
-    no shortcut, script or executable type. (The target's own top level, with the names already
-    there, is `deny.check`'s.)"""
+    `CLAUDE.md`, ...) or `.hg` at any depth, no target inside a `.hg`, no folder inside the item
+    laid out as a git repository, and no shortcut, script or executable type. (The target's own
+    top level, with the names already there, is `deny.check`'s.)"""
+    if _in_hg_folder(target):
+        raise WriteRefused("denied", "tool_folder")
     for rel in rels:
         segments = rel.split("/")
-        if any(deny.is_tool_name(s) for s in segments):
+        if any(deny.is_tool_name(s) or deny.is_hg_name(s) for s in segments):
             raise WriteRefused("denied", "tool_name")
         if windows_extension(segments[-1]) in CONNECTOR_BLOCKED_SUFFIXES:
             raise WriteRefused("blocked_type", rel)

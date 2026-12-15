@@ -56,9 +56,9 @@ the text, exactly as given
 ```
 
 - Report each `id` in `items`, and every entry in `skipped` with its reason (`excluded`,
-  `symlink`, `special`, `unreadable`). The default excludes (`.git`, `node_modules`, `.venv`,
-  `__pycache__`, `.DS_Store`, `Thumbs.db`) apply to a path named on the command line too. Add
-  `--no-default-excludes` only when the user asks for the excluded thing by name.
+  `symlink`, `special`, `unreadable`). The default excludes (`.git`, `.hg`, `node_modules`,
+  `.venv`, `__pycache__`, `.DS_Store`, `Thumbs.db`) apply to a path named on the command line
+  too. Add `--no-default-excludes` only when the user asks for the excluded thing by name.
 - `nothing_to_send`: everything was left out; say why, from `error.message` and `error.hint`.
 - `file_changed`: a file changed or vanished while it was being sent; say so and offer to send
   it again once it is finished.

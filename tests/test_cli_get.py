@@ -375,6 +375,16 @@ def test_get_still_writes_a_repository_inside_a_folder(enrolled_cli, mclient, up
     assert (out / "myproject" / ".git" / "config").read_bytes() == b"x"
 
 
+def test_get_still_writes_an_hg_folder_inside_a_folder(enrolled_cli, mclient, upload_bytes,
+                                                       tmp_path):
+    # Agent deliveries refuse a `.hg` at any depth; `drop get` does not: the owner is here.
+    _post_dir(mclient, upload_bytes, ["myproject/.hg/hgrc", "myproject/a.txt"])
+    out = tmp_path / "out"; out.mkdir()
+    r = enrolled_cli("get", "latest", "--out", str(out), "--json")
+    assert r.code == 0, r
+    assert (out / "myproject" / ".hg" / "hgrc").read_bytes() == b"x"
+
+
 def test_allow_tool_files_writes_it(enrolled_cli, mclient, upload_bytes, tmp_path):
     _post_dir(mclient, upload_bytes, ["CLAUDE.md"], kind="file")
     out = tmp_path / "out"; out.mkdir()

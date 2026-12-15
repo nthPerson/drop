@@ -221,3 +221,12 @@ def test_an_unreadable_folder_or_file_is_skipped(tmp_path):
     assert [f.rel for f in items[0].files] == ["proj/a.txt"] and items[0].empty_dirs == []
     assert sorted((s.rel, s.reason) for s in skipped) == [
         ("proj/locked", "unreadable"), ("proj/secret.txt", "unreadable")]
+
+
+def test_hg_is_left_out_by_default_like_git(tmp_path):
+    p = tmp_path / "proj"; (p / ".hg").mkdir(parents=True)
+    (p / "a.txt").write_text("a"); (p / ".hg" / "hgrc").write_text("x"); (p / ".hgignore").write_text("i")
+    items, skipped = plan_send([p], excludes=DEFAULT_EXCLUDES)
+    assert sorted(f.rel for f in items[0].files) == ["proj/.hgignore", "proj/a.txt"]
+    assert [(s.rel, s.reason) for s in skipped] == [("proj/.hg", "excluded")]
+    assert DEFAULT_EXCLUDES[:2] == (".git", ".hg")

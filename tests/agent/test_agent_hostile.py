@@ -83,6 +83,25 @@ def _files_under(folder):
                                           reason="refused by its 8.3 shape off Windows")),
     ({"paths": ["proj/.github/ci.yml", "proj/.gitignore", "proj/git/x"]}, None,
          ["proj/.github/ci.yml", "proj/.gitignore", "proj/git/x"]),
+    # M3 Task 0: a `.hg` is refused exactly as a `.git` is, for every origin, in the item and
+    # in the target.
+    ({"paths": ["proj/.hg/hgrc", "proj/a.txt"]}, "denied", []),
+    ({"via": "web", "paths": ["proj/sub/.hg/hgrc", "proj/a.txt"]}, "denied", []),
+    ({"paths": ["proj/.HG/hgrc", "proj/a.txt"]}, "denied", []),
+    ({"paths": ["proj/.Hg", "proj/a.txt"]}, "denied", []),  # a `.hg` file
+    ({"paths": ["proj/.hg./hgrc", "proj/a.txt"]}, "denied", []),  # planned as `.hg`
+    ({"paths": [".hg/hgrc"]}, "denied", []),  # the item's own top level
+    ({"sub": "proj/.hg", "paths": ["hgrc"]}, "denied", []),  # the target, through `sub`
+    ({"sub": "proj/.HG/store", "paths": ["x"]}, "denied", []),
+    ({"via": "connector", "paths": ["proj/.hg/hgrc", "proj/a.txt"]}, "denied", []),
+    pytest.param({"paths": ["proj/HG~1/hgrc", "proj/a.txt"]}, "denied", [],
+                 marks=pytest.mark.skipif(sys.platform == "win32",
+                                          reason="refused by its 8.3 shape off Windows")),
+    pytest.param({"sub": "proj/HG~1", "paths": ["hgrc"]}, "denied", [],
+                 marks=pytest.mark.skipif(sys.platform == "win32",
+                                          reason="refused by its 8.3 shape off Windows")),
+    ({"paths": ["proj/.hgignore", "proj/.hgtags", "proj/hg/x"]}, None,
+         ["proj/.hgignore", "proj/.hgtags", "proj/hg/x"]),
 ])
 def test_hostile_server_suite(agent_home, home_policy, fake_api, fake_agent, case, code,
                               written):

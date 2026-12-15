@@ -660,3 +660,10 @@ def test_drops_windows_config_stays_refused_inside_an_appdata_root(tmp_path):
 def test_appdata_in_a_linux_home_is_an_ordinary_name(tmp_path):
     home = tmp_path / "home"
     allowed(home, ["AppData/Local/x.txt"], homes=[home], root=home, platform="linux")
+
+
+@pytest.mark.parametrize("name,hg", [(".hg", True), (".HG", True), (".Hg", True), ("hg", False),
+                                     (".hgignore", False), (".hgtags", False), (".git", False)])
+def test_is_hg_name(name, hg):
+    assert deny.is_hg_name(name) is hg
+    assert deny.is_tool_name(name) is (name == ".git")  # `drop get`'s list is unchanged

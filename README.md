@@ -62,8 +62,8 @@ The box is in the feed. A file dropped or pasted in another view is sent all the
 app switches to the feed to show it going up.
 
 A folder keeps its structure, including empty sub-folders. These are left out on purpose, and
-the feed tells you what it skipped: `.git`, `node_modules`, `.venv`, `__pycache__`, `.DS_Store`
-and `Thumbs.db`.
+the feed tells you what it skipped: `.git`, `.hg`, `node_modules`, `.venv`, `__pycache__`,
+`.DS_Store` and `Thumbs.db`.
 
 Large uploads go up in pieces and show their progress. If the connection drops, the upload
 carries on from where it stopped rather than starting again. Sending something the server
@@ -179,8 +179,8 @@ reached over SSH, Windows sessions where Credential Manager is not available
 
 `REF` is an item id, `latest`, or `latest:KIND` such as `latest:image`.
 
-- **What `send` leaves out.** `.git`, `node_modules`, `.venv`, `__pycache__`, `.DS_Store` and
-  `Thumbs.db`, inside folders and also when you name one on the command line;
+- **What `send` leaves out.** `.git`, `.hg`, `node_modules`, `.venv`, `__pycache__`, `.DS_Store`
+  and `Thumbs.db`, inside folders and also when you name one on the command line;
   `--no-default-excludes` sends them. Symlinks and special files are never sent. It tells you
   what it skipped. Files the server already holds are not uploaded again.
 - **What `get` will not do.** It never overwrites: a name that is taken gets a number, such as
@@ -277,11 +277,11 @@ deliveries; ID is a delivery id, an item id, `latest` or `latest:KIND`.
 - **It never overwrites.** A name already there gets a number (`report (1).pdf`,
   `build-output (1)`), and the receipt lists every rename.
 - **A project folder arrives whole,** `CLAUDE.md`, `.vscode/` and the like inside it included,
-  but never a `.git`: a delivery holding a `.git` at any depth, or a git repository's
-  own layout (`HEAD` with `objects` and `refs`), is refused, because a repository runs its own
-  settings and hooks once a tool opens it. `drop send` leaves `.git` out anyway, unless you add
-  `--no-default-excludes`; to move a repository, fetch it on that machine with `drop get` (or
-  push and clone it). What else is refused (`denied`): anything that would land in a protected
+  but never a `.git` or a Mercurial `.hg`: a delivery holding either at any depth, or a git
+  repository's own layout (`HEAD` with `objects` and `refs`), is refused, and so is one into a
+  `.hg` folder, because a repository runs its own settings and hooks once a tool opens it.
+  `drop send` leaves `.git` and `.hg` out anyway, unless you add `--no-default-excludes`; to
+  move a repository, fetch it on that machine with `drop get` (or push and clone it). What else is refused (`denied`): anything that would land in a protected
   folder (`drop get`'s list plus the paths the machine's `agent.toml` adds, in
   [docs/SETUP.md](docs/SETUP.md), Part H), and an item that is itself named like a file tools
   load on their own (`CLAUDE.md`, `.claude`, `.mcp.json`, `.vscode`, `.envrc`). Send the folder

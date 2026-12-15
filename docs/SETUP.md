@@ -756,9 +756,10 @@ usable).
   **The agent adds one rule for git:** it never writes a `.git` at any depth of a delivery, nor
   a folder holding a repository's layout anywhere inside it, nor into a sub-folder that already
   is one; and the git-layout rule also applies to each folder of a delivery's sub-folder path,
-  so a repository cannot be assembled across several deliveries. To move a repository, fetch it
-  with `drop get` on that machine (it writes a `.git` inside a folder item), or push and clone
-  it. The agent never lifts any of these rules. `drop get --allow-tool-files` lifts the first
+  so a repository cannot be assembled across several deliveries. **And one for Mercurial:** it
+  never writes a `.hg` at any depth of a delivery, nor into a target inside a `.hg` folder. To
+  move a repository, fetch it with `drop get` on that machine (it writes a `.git` or `.hg`
+  inside a folder item), or push and clone it. The agent never lifts any of these rules. `drop get --allow-tool-files` lifts the first
   two, for you only; it never lifts the third, a protected folder or the dot-name rule.
 
 **Off Windows**, on every Linux machine (the host and WSL included), the agent and `drop get`

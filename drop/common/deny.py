@@ -9,8 +9,8 @@ tool loads or runs on its own when it opens a folder (`TOOL_NAMES`) are refused 
 only: as an item's own top-level name landing directly in the destination, and anywhere in the
 destination folder itself (except the `.claude/worktrees/<name>` run of a Claude Code worktree,
 which the caller vouches for). The same names deeper inside a folder item are written: that is a
-project being moved, inert until someone opens it (the agent refuses a `.git` at any depth on
-top of this list: `drop.agent.policy.git_vet`). Top-level names that would give the
+project being moved, inert until someone opens it (the agent refuses a `.git` or a `.hg` at any
+depth on top of this list: `drop.agent.policy.git_vet`). Top-level names that would give the
 destination a git repository (`HEAD` with `objects` and `refs`, or `HEAD` with `commondir`) are
 refused as well.
 
@@ -38,6 +38,10 @@ _GIT_LAYOUTS = [[name_keys(name) for name in layout]
                 for layout in (("HEAD", "objects", "refs"), ("HEAD", "commondir"))]
 _CLAUDE_KEYS, _WORKTREES_KEYS = name_keys(".claude"), name_keys("worktrees")
 _GIT_KEYS = name_keys(".git")
+# Mercurial's repository folder: `hg` runs the hooks and loads the extensions `.hg/hgrc` names on
+# any command. Not a TOOL_NAMES name, so `drop get` writes it as before; the agent refuses it at
+# any depth and as its target (`drop.agent.policy.git_vet`, `connector_vet`).
+_HG_KEYS = name_keys(".hg")
 
 # The `detail` of a `denied` refusal.
 REASONS = frozenset({"protected", "tool_folder", "tool_name", "home_dotfile", "git_layout"})
@@ -161,6 +165,11 @@ def is_tool_name(segment: str) -> bool:
 def is_git_name(segment: str) -> bool:
     """Whether `segment` names `.git`, as `is_tool_name` compares names."""
     return _same(segment, _GIT_KEYS)
+
+
+def is_hg_name(segment: str) -> bool:
+    """Whether `segment` names `.hg`, as `is_tool_name` compares names."""
+    return _same(segment, _HG_KEYS)
 
 
 def worktree_root(base: PurePath) -> PurePath | None:
