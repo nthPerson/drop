@@ -1,7 +1,9 @@
 """Where a delivery may go: machine names, root aliases and the sub-folder rule. Pure, no I/O.
 
 Shared by the server (which checks a destination before storing it) and the agent (which checks
-it again before writing), so the two can never disagree about what is acceptable.
+it again before writing), so the two can never disagree about what is acceptable. `is_queued`
+is shared by `drop status --json` and the connector's `drop_status`, so both say "queued" for
+the same deliveries.
 """
 
 import re
@@ -35,3 +37,11 @@ def normalize_sub(raw: str) -> str:
     if any(safe_segment(s) != s for s in path.split("/")):
         raise ValueError("unsafe_name")
     return path
+
+
+def is_queued(d: dict, target_online: bool | None) -> bool:
+    """C9's queued state: `pending` while its machine is offline. It decides both the `--json`
+    word and the "Queued for …" sentence, so the two never disagree. (A claimed delivery is in
+    progress whatever the presence; after a wait, any open delivery to an offline machine is
+    still exit 0.)"""
+    return d["status"] == "pending" and target_online is False

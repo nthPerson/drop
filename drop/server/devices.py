@@ -27,14 +27,14 @@ Conn = Annotated[sqlite3.Connection, Depends(db.get_conn)]
 JsonObject = Annotated[dict[str, Any], Body()]
 
 _KINDS = frozenset({"browser", "phone"})
-_MAX_NAME = 64
+MAX_NAME = 64
 _MAX_PLATFORM = 64
 
 
 def _name(value: Any) -> str:
     name = value.strip() if isinstance(value, str) else ""
-    if not 1 <= len(name) <= _MAX_NAME:
-        raise ApiError(422, "bad_name", f"A device name has 1 to {_MAX_NAME} characters.")
+    if not 1 <= len(name) <= MAX_NAME:
+        raise ApiError(422, "bad_name", f"A device name has 1 to {MAX_NAME} characters.")
     return name
 
 

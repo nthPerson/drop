@@ -30,7 +30,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from drop.common.timeutil import from_iso, now_utc, to_iso
-from drop.server import connector, db, mcp_protocol, mcp_tools
+from drop.server import connector, db, mcp_protocol, mcp_registry, mcp_tools
 from drop.server.access import Identity
 from drop.server.blobs import BlobStore
 from drop.server.config import Settings
@@ -244,7 +244,7 @@ def build_mcp_app(
     app.state.blobs = blobs
     app.state.broker = broker
     app.state.presence = presence
-    app.state.tools_factory = lambda ctx: mcp_tools.registry(ctx)
+    app.state.tools_factory = lambda ctx: mcp_tools.registry(ctx, mcp_registry.TOOLS)
     app.add_exception_handler(_BadToken, _bad_token_response)
     app.add_exception_handler(Exception, _internal)
     app.add_exception_handler(ApiError, api_error_response)

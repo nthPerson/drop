@@ -28,7 +28,7 @@ LIST_ENTRIES_MAX = 50
 LIST_RENAMES_MAX = 100  # per delivery result in a list page; the item and delivery routes give all
 UNPIN_GRACE = timedelta(days=7)
 _KINDS = frozenset({"text", "file", "files", "dir"})
-_LIST_KINDS = frozenset({"text", "link", "file", "files", "dir", "image"})
+LIST_KINDS = frozenset({"text", "link", "file", "files", "dir", "image"})
 _ORIGINS = frozenset({"web", "share", "cli", "connector", "shortcut"})  # the schema's CHECK
 _DEFAULT_MIME = "application/octet-stream"
 _MIME = re.compile(r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}")
@@ -56,15 +56,24 @@ class ListFilters:
     """What `list_items` narrows the feed to; every field set is ANDed. Values are validated."""
 
     pinned: bool | None = None
-    kinds: frozenset[str] = frozenset()  # any of `_LIST_KINDS`; empty means every kind
+    kinds: frozenset[str] = frozenset()  # any of `LIST_KINDS`; empty means every kind
     sender_id: str | None = None
     since: str | None = None  # a `to_iso` timestamp; items created at or after it
+    # Characters the title, the text or an entry's path contains, taken literally (`%`, `_` and
+    # `\` included); SQLite's LIKE ignores the case of A-Z only.
+    text: str | None = None
+
+
+def _like(text: str) -> str:
+    """`text` as a LIKE pattern for "contains", its wildcards escaped with `\\`."""
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
 
 
 def parse_kinds(raw: str) -> frozenset[str]:
     """`text,link,...,image` as a set; 422 `bad_kind` for an empty or unknown member."""
     kinds = raw.split(",")
-    if not all(k in _LIST_KINDS for k in kinds):
+    if not all(k in LIST_KINDS for k in kinds):
         raise ApiError(422, "bad_kind", "kind is a comma list of text, link, file, files, dir "
                                         "and image.")
     return frozenset(kinds)
@@ -430,6 +439,12 @@ def _where(before: str | None, filters: ListFilters) -> tuple[str, list[Any]]:
     if filters.since is not None:
         clauses.append("i.created_at >= ?")
         params.append(filters.since)
+    if filters.text is not None:
+        clauses.append(
+            "(i.title LIKE ? ESCAPE '\\' OR i.body_text LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1"
+            " FROM item_entries e WHERE e.item_id = i.id AND e.rel_path LIKE ? ESCAPE '\\'))"
+        )
+        params += [_like(filters.text)] * 3
     return " AND ".join(clauses), params
 
 

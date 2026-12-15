@@ -24,7 +24,7 @@ from drop.cli.errors import (
     CliError,
 )
 from drop.cli.output import Result, terminal_safe
-from drop.common.destinations import DEFAULT_ROOTS, normalize_sub
+from drop.common.destinations import DEFAULT_ROOTS, is_queued, normalize_sub
 from drop.common.version import MIN_DELIVERY_SERVER_VERSION, parse_version
 
 DEFAULT_TIMEOUT_S = 30.0
@@ -314,14 +314,6 @@ def outcome(deliveries: list[dict], online: dict[str, bool | None]) -> CliError 
                             f"{destination_text(d)} has not confirmed the delivery yet.",
                             exit_code=EXIT_TIMEOUT, hint=status_hint([d["id"]]))
     return None
-
-
-def is_queued(d: dict, target_online: bool | None) -> bool:
-    """C9's queued state: `pending` while its machine is offline. It decides both the `--json`
-    word and the "Queued for …" sentence, so the two never disagree. (A claimed delivery is in
-    progress whatever the presence; after a wait, any open delivery to an offline machine is
-    still exit 0.)"""
-    return d["status"] == "pending" and target_online is False
 
 
 def _online(d: dict, online: dict[str, bool | None]) -> bool | None:

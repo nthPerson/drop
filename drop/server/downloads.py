@@ -52,26 +52,29 @@ Conn = Annotated[sqlite3.Connection, Depends(db.get_conn)]
 
 
 @dataclass(frozen=True)
-class _Entry:
+class Entry:
     path: str
     sha256: str
     thumb_sha256: str | None
     mime: str
+    size: int  # as stored with the item, so a caller can refuse a large file before opening it
 
 
-def _file_entry(conn: sqlite3.Connection, item_id: str, idx: str) -> _Entry:
-    """The file entry `idx` of a live item; 404 for anything else (also a folder entry)."""
+def file_entry(conn: sqlite3.Connection, item_id: str, idx: str) -> Entry:
+    """The file entry `idx` of a live item; 404 for anything else (also a folder entry). Used by
+    the download routes and the connector's `drop_read`."""
     row = None
     if is_id(item_id) and _INDEX.fullmatch(idx):
         row = conn.execute(
-            "SELECT e.rel_path, e.blob_sha256, e.thumb_sha256, e.mime FROM item_entries e"
+            "SELECT e.rel_path, e.blob_sha256, e.thumb_sha256, e.mime, e.size FROM item_entries e"
             " JOIN items i ON i.id = e.item_id"
             " WHERE e.item_id = ? AND e.idx = ? AND e.type = 'file' AND i.deleted_at IS NULL",
             (item_id, int(idx)),
         ).fetchone()
     if row is None:
         raise not_found()
-    return _Entry(row["rel_path"], row["blob_sha256"], row["thumb_sha256"], row["mime"])
+    return Entry(row["rel_path"], row["blob_sha256"], row["thumb_sha256"], row["mime"],
+                 row["size"])
 
 
 def _open_blob(blobs: BlobStore, sha256: str) -> BinaryIO:
@@ -164,7 +167,7 @@ def _file_response(
 @router.get("/items/{item_id}/files/{idx}")
 def download_file(item_id: str, idx: str, request: Request, conn: Conn,
                   download: str | None = None) -> Response:
-    entry = _file_entry(conn, item_id, idx)
+    entry = file_entry(conn, item_id, idx)
     file = _open_blob(request.app.state.blobs, entry.sha256)
     mime = entry.mime.split(";", 1)[0].strip().lower()
     inline = mime in INLINE_TYPES and download != "1"
@@ -175,7 +178,7 @@ def download_file(item_id: str, idx: str, request: Request, conn: Conn,
 
 @router.get("/items/{item_id}/files/{idx}/thumb")
 def download_thumb(item_id: str, idx: str, request: Request, conn: Conn) -> Response:
-    entry = _file_entry(conn, item_id, idx)
+    entry = file_entry(conn, item_id, idx)
     if entry.thumb_sha256 is None:
         raise not_found()
     file = _open_blob(request.app.state.blobs, entry.thumb_sha256)

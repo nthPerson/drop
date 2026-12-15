@@ -13,7 +13,7 @@ from starlette.testclient import TestClient
 from drop.common.timeutil import from_iso, now_utc, to_iso
 from drop.common.version import VERSION
 from drop.server import connector as connector_module
-from drop.server import db
+from drop.server import db, mcp_registry
 from drop.server.events import EventLog
 
 PING = {"jsonrpc": "2.0", "id": 1, "method": "ping"}  # legacy era (no version header)
@@ -222,13 +222,14 @@ def test_body_limit_and_content_type(mcp_client, mcp_anon):
 
 
 def test_the_body_bound_admits_the_largest_post():
-    # C4: drop_post takes text of at most 20,000 characters and a title of at most
+    # C4: drop_post takes text of at most POST_MAX_CHARS characters and a title of at most
     # items.MAX_TITLE_CHARS; each character is at most 12 bytes once JSON-escaped (a surrogate
     # pair, \uXXXX\uXXXX). The rest of the message (ids, _meta, names) fits in 64 KiB.
     from drop.server.app_mcp import MAX_MCP_BODY_BYTES
     from drop.server.items import MAX_TITLE_CHARS
+    from drop.server.mcp_tools import POST_MAX_CHARS
 
-    assert MAX_MCP_BODY_BYTES >= (20_000 + MAX_TITLE_CHARS) * 12 + 65_536
+    assert MAX_MCP_BODY_BYTES >= (POST_MAX_CHARS + MAX_TITLE_CHARS) * 12 + 65_536
 
 
 def test_headers_on_every_answer(mcp_client, mcp_anon, mcp_app, monkeypatch):
@@ -329,11 +330,12 @@ def test_initialize_and_discover_through_the_app(mcp, connector):
     assert legacy["serverInfo"] == {"name": "drop", "title": "Drop", "version": VERSION}
     assert legacy["capabilities"] == {"tools": {"listChanged": False}}
     assert legacy["instructions"].startswith("Drop is the owner's private feed")
-    assert mcp.result("tools/list", era="legacy") == {"tools": []}
+    names = [t.name for t in mcp_registry.TOOLS]
+    assert [t["name"] for t in mcp.result("tools/list", era="legacy")["tools"]] == names
     modern = mcp.result("server/discover")
     assert "2026-07-28" in modern["supportedVersions"] and modern["resultType"] == "complete"
     assert modern["_meta"]["io.modelcontextprotocol/serverInfo"]["version"] == VERSION
-    assert mcp.call_list() == []
+    assert [t["name"] for t in mcp.call_list()] == names
     r = mcp.request("tools/list")
     assert r.status_code == 200 and r.headers["content-type"] == "application/json"
 
