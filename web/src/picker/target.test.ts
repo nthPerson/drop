@@ -149,3 +149,38 @@ test("a choice that is gone is said in a sentence that names it and says where a
     "mf-pc is no longer available. Sending to the feed.",
   );
 });
+
+// ---- M4: phones and tablets as notify targets ----------------------------------------------------
+
+const PIXEL = makeDevice({ id: "01JF0000000000000000PHXNE7", name: "Pixel", kind: "phone", online: null });
+
+test("phone_target_round_trips_storage", () => {
+  const phone: Target = { kind: "phone", id: PIXEL.id, name: "old name" };
+  saveTarget(phone);
+  expect(JSON.parse(localStorage.getItem(TARGET_KEY)!)).toEqual(phone);
+  // Read back under the name the list gives now.
+  expect(loadTarget([THINKPAD, PIXEL])).toEqual({ kind: "phone", id: PIXEL.id, name: "Pixel" });
+  expect(targetLabel(loadTarget([PIXEL]))).toBe("To: Pixel");
+  expect(targetLine(loadTarget([PIXEL]))).toBe("Shows on that device with a notification. Nothing is written to disk.");
+  // A stored phone whose id is not a ULID is never used.
+  localStorage.setItem(TARGET_KEY, JSON.stringify({ kind: "phone", id: "PIXEL", name: "Pixel" }));
+  expect(loadTarget([{ ...PIXEL, id: "PIXEL" }])).toEqual({ kind: "feed" });
+});
+
+test("phone_gone_falls_back_to_feed", () => {
+  const phone: Target = { kind: "phone", id: PIXEL.id, name: "Pixel" };
+  saveTarget(phone);
+  expect(loadTarget([THINKPAD])).toEqual({ kind: "feed" });
+  // Listed, but no longer a phone; or a machine target that names a phone.
+  expect(revalidate(phone, [{ ...PIXEL, kind: "browser" }])).toBeNull();
+  expect(revalidate({ kind: "machine", id: PIXEL.id, name: "Pixel", mode: "notify" }, [PIXEL])).toBeNull();
+  expect(revalidate(phone, [PIXEL])).toEqual(phone);
+  expect(targetGoneText(phone)).toBe("Pixel is no longer available. Sending to the feed.");
+});
+
+test("deliverBody_phone_is_notify", () => {
+  expect(deliverBody({ kind: "phone", id: PIXEL.id, name: "Pixel" })).toEqual({ to: PIXEL.id, mode: "notify", root: null, sub: "" });
+  expect(deliverErrorText(new ApiError(422, { code: "bad_target", message: "" }), { kind: "phone", id: PIXEL.id, name: "Pixel" })).toContain(
+    "Pixel",
+  );
+});

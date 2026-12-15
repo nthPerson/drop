@@ -46,7 +46,7 @@ const rows = () =>
   screen.getAllByRole("group").map((g) => [g.querySelector(".device-name")?.textContent, controls(g).map((b) => b.textContent)]);
 const group = (name: string) => screen.getByRole("group", { name: new RegExp(`^${name}\\b`) });
 
-test("Feed first, then each machine by name with notify and its folders; phones and browsers are not listed", () => {
+test("Feed first, then each machine by name with notify and its folders, then the phones; browsers are not listed", () => {
   picker();
   const dialog = screen.getByRole("dialog", { name: "Send to" });
   expect(controls(dialog)[0]).toHaveTextContent("Feed");
@@ -54,8 +54,8 @@ test("Feed first, then each machine by name with notify and its folders; phones 
     ["lark-server", ["notify", "inbox", "downloads"]],
     ["MF-PC", ["notify", "inbox", "music"]],
     ["thinkpad", ["notify", "inbox", "downloads"]],
+    ["iPhone", ["notify"]],
   ]);
-  expect(screen.queryByText("iPhone")).toBeNull();
   expect(screen.queryByText("mf-pc – Firefox")).toBeNull();
 });
 
@@ -64,12 +64,25 @@ test("a connector device is never offered as a target", () => {
   const { unmount } = render(
     <ToPicker title="Send to" includeFeed devices={[...DEVICES, connector]} value={{ kind: "feed" }} wide onPick={vi.fn()} onClose={vi.fn()} />,
   );
-  expect(rows().map(([name]) => name)).toEqual(["lark-server", "MF-PC", "thinkpad"]);
+  expect(rows().map(([name]) => name)).toEqual(["lark-server", "MF-PC", "thinkpad", "iPhone"]);
   expect(screen.queryByText("Claude (claude.ai)")).toBeNull();
   unmount();
   picker({ devices: [connector] });
   expect(screen.getByText("No machines yet. Add one in Settings.")).toBeVisible();
   expect(screen.queryByText("Claude (claude.ai)")).toBeNull();
+});
+
+test("the iPhone Shortcut is never offered as a target", () => {
+  const shortcut = makeDevice({ id: "01JF0000000000000000SHRTCT", kind: "shortcut", name: "iPhone Shortcut", online: null });
+  const { unmount } = render(
+    <ToPicker title="Send this item to" includeFeed={false} devices={[...DEVICES, shortcut]} value={{ kind: "feed" }} wide onPick={vi.fn()} onClose={vi.fn()} />,
+  );
+  expect(rows().map(([name]) => name)).toEqual(["lark-server", "MF-PC", "thinkpad", "iPhone"]);
+  expect(screen.queryByText("iPhone Shortcut")).toBeNull();
+  unmount();
+  picker({ devices: [shortcut] });
+  expect(screen.getByText("No machines yet. Add one in Settings.")).toBeVisible();
+  expect(screen.queryByText("iPhone Shortcut")).toBeNull();
 });
 
 test("an offline machine says so, keeps a hollow dot, and can still be chosen", () => {
@@ -106,7 +119,7 @@ test("without the Feed row, titled for an item", () => {
   picker({ title: "Send this item to", includeFeed: false, value: null });
   expect(screen.getByRole("dialog", { name: "Send this item to" })).toBeVisible();
   expect(screen.queryByRole("button", { name: "Feed" })).toBeNull();
-  expect(rows().map(([name]) => name)).toEqual(["lark-server", "MF-PC", "thinkpad"]);
+  expect(rows().map(([name]) => name)).toEqual(["lark-server", "MF-PC", "thinkpad", "iPhone"]);
 });
 
 test("loading, and no machines yet", () => {
@@ -115,7 +128,7 @@ test("loading, and no machines yet", () => {
   );
   expect(screen.getByText("Loading…")).toBeVisible();
   unmount();
-  picker({ devices: [PHONE, BROWSER] });
+  picker({ devices: [BROWSER] });
   expect(screen.getByText("No machines yet. Add one in Settings.")).toBeVisible();
 });
 
@@ -234,4 +247,46 @@ test("each choice is described by its machine's name, so a list of buttons tells
   picker();
   expect(within(group("thinkpad")).getByRole("button", { name: "inbox" })).toHaveAccessibleDescription("thinkpad");
   expect(within(group("MF-PC")).getByRole("button", { name: "notify" })).toHaveAccessibleDescription("MF-PC");
+});
+
+// ---- M4: phones and tablets ---------------------------------------------------------------------
+
+const PIXEL = makeDevice({ id: "01JF0000000000000000PIXEL7", name: "Pixel", kind: "phone", online: null, push: true });
+
+test("phones_listed_after_machines_notify_only", () => {
+  const props = picker({ devices: [PIXEL, ...DEVICES], value: { kind: "phone", id: PHONE.id, name: "iPhone" } });
+  const dialog = screen.getByRole("dialog", { name: "Send to" });
+  // Under their own heading, after every machine, by name.
+  const heading = within(dialog).getByRole("heading", { name: "Phones and tablets" });
+  expect(heading.compareDocumentPosition(group("thinkpad")) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+  expect(rows().slice(-2)).toEqual([
+    ["iPhone", ["notify"]],
+    ["Pixel", ["notify"]],
+  ]);
+  // No presence: a phone has no dot and no "offline".
+  const pixel = group("Pixel");
+  expect(pixel.querySelector(".dot")).toBeNull();
+  expect(within(pixel).queryByText("offline")).toBeNull();
+  // The current choice is marked; a press picks the phone.
+  expect(within(group("iPhone")).getByRole("button", { name: "notify" })).toHaveAttribute("aria-current", "true");
+  const notify = within(pixel).getByRole("button", { name: "notify" });
+  expect(notify).toHaveAccessibleDescription("Pixel");
+  fireEvent.click(notify);
+  expect(props.onPick).toHaveBeenCalledWith({ kind: "phone", id: PIXEL.id, name: "Pixel" });
+});
+
+test("phones are listed for an item too, and with no machine at all", () => {
+  picker({ title: "Send this item to", includeFeed: false, devices: [PIXEL, BROWSER] });
+  expect(screen.getByText("No machines yet. Add one in Settings.")).toBeVisible();
+  expect(rows()).toEqual([["Pixel", ["notify"]]]);
+});
+
+test("phone_without_push_says_notifications_off", () => {
+  const props = picker({ devices: [PIXEL, makeDevice({ ...PHONE, push: false })] });
+  expect(within(group("iPhone")).getByText("Notifications are off on this device")).toBeVisible();
+  expect(group("iPhone")).toHaveAccessibleName("iPhone Notifications are off on this device");
+  expect(within(group("Pixel")).queryByText("Notifications are off on this device")).toBeNull();
+  // It can still be chosen: the item is marked for it in the feed.
+  fireEvent.click(within(group("iPhone")).getByRole("button", { name: "notify" }));
+  expect(props.onPick).toHaveBeenCalledWith({ kind: "phone", id: PHONE.id, name: "iPhone" });
 });

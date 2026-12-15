@@ -4,5 +4,5 @@
     "types": ["vite/client", "vitest/globals"]
   },
   "include": ["src"],
-  "exclude": []
+  "exclude": ["src/sw/sw.ts"]
 }

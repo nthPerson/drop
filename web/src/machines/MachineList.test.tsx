@@ -34,7 +34,7 @@ function list(over: Partial<Parameters<typeof MachineList>[0]> = {}) {
 
 /** The desktop sidebar's list: drop targets, inside a composer that records what it is given. */
 function dropList(over: Partial<Parameters<typeof MachineList>[0]> = {}) {
-  const composer: ComposerApi = { sendDropped: vi.fn(), setTarget: vi.fn() };
+  const composer: ComposerApi = { sendDropped: vi.fn(), setTarget: vi.fn(), sendFiles: vi.fn() };
   const props = { id: "test", me: ME, devices: DEVICES, error: false, onRetry: vi.fn(), onNavigate: vi.fn(), dropTargets: true, ...over };
   render(
     <ComposerContext value={composer}>
@@ -120,6 +120,14 @@ test("a connector device is not a machine", () => {
     "#/machine/thinkpad",
   ]);
   expect(screen.queryByText("Claude (claude.ai)")).toBeNull();
+  expect(within(screen.getByRole("list", { name: "Phones and tablets" })).getAllByRole("listitem")).toHaveLength(1);
+});
+
+test("the iPhone Shortcut is neither a machine nor a phone", () => {
+  const shortcut = makeDevice({ id: "01JF0000000000000000SHRTCT", kind: "shortcut", name: "iPhone Shortcut", online: null });
+  list({ devices: [...DEVICES, shortcut] });
+  expect(machineRows()).toHaveLength(3);
+  expect(screen.queryByText("iPhone Shortcut")).toBeNull();
   expect(within(screen.getByRole("list", { name: "Phones and tablets" })).getAllByRole("listitem")).toHaveLength(1);
 });
 

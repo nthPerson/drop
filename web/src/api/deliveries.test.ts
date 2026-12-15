@@ -212,3 +212,17 @@ test("fix round 1: Replace's no-answer sentences say the old token may have stop
     expect(connectorErrorText(new NoTokenError(), action)).not.toMatch(/connection dropped/);
   }
 });
+
+test("a notify delivery to a phone says it was sent as a notification, never that it was shown (A1)", () => {
+  const phone = d({
+    mode: "notify",
+    root: null,
+    status: "delivered",
+    target: { id: "01JF0000000000000000PHXNE7", name: "Pixel", kind: "phone" },
+  });
+  expect(receiptText(phone, null)).toEqual({ state: "notified", text: "Sent to Pixel as a notification." });
+  // A machine keeps the sentence its agent earns by showing it.
+  expect(receiptText({ ...phone, target: { ...phone.target, name: "mf-pc", kind: "machine" } }, true).text).toBe(
+    "Shown on mf-pc with a notification",
+  );
+});

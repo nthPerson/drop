@@ -1,5 +1,5 @@
 """Devices: registering browsers and phones, the device list with machines' presence, and
-revoking a machine (`/api/v1/devices`)."""
+removing a machine, phone or browser (`/api/v1/devices`)."""
 
 import json
 import logging
@@ -11,12 +11,13 @@ from fastapi import APIRouter, Body, Depends, Request, Response
 
 from drop.common.ids import is_id, new_id
 from drop.common.timeutil import now_utc, to_iso
-from drop.server import db, deliveries
+from drop.server import db, deliveries, push
 from drop.server.access import Identity, require_owner
 from drop.server.connector import CONNECTOR_NAME
 from drop.server.errors import ApiError, not_found
 from drop.server.events import EventLog
 from drop.server.presence import Presence
+from drop.server.shortcut import SHORTCUT_NAME
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +28,11 @@ Conn = Annotated[sqlite3.Connection, Depends(db.get_conn)]
 JsonObject = Annotated[dict[str, Any], Body()]
 
 _KINDS = frozenset({"browser", "phone"})
+_REMOVABLE = frozenset({"machine", "browser", "phone"})
+_NOT_REMOVABLE = {
+    "connector": "The Claude connector is turned off in Settings, not removed.",
+    "shortcut": "The iPhone Shortcut is turned off in Settings, not removed.",
+}
 MAX_NAME = 64
 _MAX_PLATFORM = 64
 
@@ -39,14 +45,38 @@ def _name(value: Any) -> str:
 
 
 def _refuse_reserved(name: str) -> None:
-    """The connector's name belongs to the connector alone, whatever the case. Checked before
-    any write, so a refusal appends nothing."""
+    """The connector's and the Shortcut's names belong to them alone, whatever the case.
+    Checked before any write, so a refusal appends nothing."""
     if name.casefold() == CONNECTOR_NAME.casefold():
         raise ApiError(409, "name_reserved", "This name is reserved for the Claude connector.")
+    if name.casefold() == SHORTCUT_NAME.casefold():
+        raise ApiError(409, "name_reserved", "This name is reserved for the iPhone Shortcut.")
 
 
 def _name_taken() -> ApiError:
     return ApiError(409, "name_taken", "Another device already has this name.")
+
+
+def _free_name_tx(conn: sqlite3.Connection, name: str) -> None:
+    """A removed browser or phone frees its name: when a live browser or phone takes it, the
+    removed row that holds it (ignoring case) takes a suffix, as migration 0004 renames: " (" ||
+    its id's last 4 characters || ")", or the whole id when that is taken too. Until then its
+    items keep the sender's name unchanged. A removed machine keeps its name, since enrolling
+    again revives it by that name. No row is deleted; ids and receipts stay."""
+    row = conn.execute(
+        "SELECT id, name FROM devices WHERE name = ? COLLATE NOCASE"
+        " AND revoked_at IS NOT NULL AND kind IN ('browser', 'phone')", (name,)
+    ).fetchone()
+    if row is None:
+        return
+    for candidate in (f"{row['name']} ({row['id'][-4:]})", f"{row['name']} ({row['id']})"):
+        taken = conn.execute(
+            "SELECT 1 FROM devices WHERE name = ? COLLATE NOCASE", (candidate,)
+        ).fetchone()
+        if taken is None:
+            conn.execute("UPDATE devices SET name = ? WHERE id = ?", (candidate, row["id"]))
+            log.info("removed device's name freed: id=%s", row["id"])
+            return
 
 
 def _events(request: Request, conn: sqlite3.Connection) -> EventLog:
@@ -68,6 +98,7 @@ def create_device(body: JsonObject, request: Request, conn: Conn) -> dict[str, s
     events = _events(request, conn)
     try:
         with events.tx():
+            _free_name_tx(conn, name)
             conn.execute(
                 "INSERT INTO devices (id, name, kind, platform, created_at) VALUES (?, ?, ?, ?, ?)",
                 (device_id, name, kind, platform.strip(), to_iso(now_utc())),
@@ -90,6 +121,14 @@ def _json_or(raw: str | None, default: Any) -> Any:
 
 
 def _device_json(row: sqlite3.Row, presence: Presence) -> dict[str, Any]:
+    out = _device_fields(row, presence)
+    if "push" in row.keys():  # noqa: SIM118 -- `in` on a Row looks at values, not names
+        # Notifications can reach it: it has at least one push subscription.
+        out["push"] = bool(row["push"])
+    return out
+
+
+def _device_fields(row: sqlite3.Row, presence: Presence) -> dict[str, Any]:
     aliases = _json_or(row["aliases"], [])
     state = _json_or(row["agent_state"], None)
     machine = row["kind"] == "machine"
@@ -107,18 +146,23 @@ def _device_json(row: sqlite3.Row, presence: Presence) -> dict[str, Any]:
     }
 
 
-def list_all(conn: sqlite3.Connection, presence: Presence) -> list[dict[str, Any]]:
-    """Every live device, browsers, phones and machines alike, oldest first (C7)."""
+def list_all(conn: sqlite3.Connection, presence: Presence, *,
+             push: bool = False) -> list[dict[str, Any]]:
+    """Every live device, browsers, phones and machines alike, oldest first (C7). With `push`
+    (the web app's list only), each says whether it has a push subscription: a machine's token
+    on T, and the connector, have no business knowing which devices have notifications on."""
+    extra = (", EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.device_id = devices.id)"
+             " AS push" if push else "")
     rows = conn.execute(
         "SELECT id, name, kind, platform, created_at, last_seen_at, aliases, agent_state"
-        " FROM devices WHERE revoked_at IS NULL ORDER BY id"
+        f"{extra} FROM devices WHERE revoked_at IS NULL ORDER BY id"
     ).fetchall()
     return [_device_json(r, presence) for r in rows]
 
 
 @router.get("/devices")
 def list_devices(request: Request, conn: Conn) -> dict[str, list[dict[str, Any]]]:
-    return {"devices": list_all(conn, request.app.state.presence)}
+    return {"devices": list_all(conn, request.app.state.presence, push=True)}
 
 
 def revoke(
@@ -130,10 +174,12 @@ def revoke(
     *,
     actor: str | None,
 ) -> None:
-    """Remove a machine: its token stops working, its open deliveries are cancelled (`revoked`),
-    `device.updated` is appended and every stream opened for it is closed. Its row stays, so
-    its items keep their sender's name. 404 for no live device; 409 `not_a_machine` for a
-    browser or a phone."""
+    """Remove a machine, a phone or a browser: a machine's token stops working, its open
+    deliveries are cancelled (`revoked`), its push subscriptions are deleted, `device.updated`
+    is appended and every stream opened for it is closed. Its row stays, so its items keep
+    their sender; a browser or phone that names it in `X-Drop-Device` counts as naming no device
+    and registers again, under the same name if it likes (`_free_name_tx`). 404 for no live device; 409 `not_removable` for the Claude
+    connector and the iPhone Shortcut, which are turned off through their own routes."""
     with events.tx():
         row = None
         if is_id(device_id):
@@ -142,12 +188,17 @@ def revoke(
             ).fetchone()
         if row is None:
             raise not_found()
-        if row["kind"] != "machine":
-            raise ApiError(409, "not_a_machine", "Only a machine can be removed this way.")
+        kind = row["kind"]
+        if kind not in _REMOVABLE:
+            raise ApiError(409, "not_removable", _NOT_REMOVABLE.get(
+                kind, "This device cannot be removed this way."))
         deliveries.end_open_tx(
             conn, events, target_id=device_id, status="cancelled", code="revoked",
-            message="The machine was removed.", now=now, actor=actor or "",
+            message="The machine was removed." if kind == "machine" else
+            "The device was removed.", now=now, actor=actor or "",
         )
+        # Notified no more, and the list says so (also a browser that adopted a machine).
+        push.delete_for_device_tx(conn, device_id)
         conn.execute(
             "UPDATE devices SET revoked_at = ?, token_hash = NULL WHERE id = ?",
             (to_iso(now), device_id),
@@ -155,7 +206,7 @@ def revoke(
         # so every open tab refetches the device list, open deliveries or not
         events.append("device.updated", device_id=device_id, actor=actor or "")
     presence.kick(device_id)
-    log.info("machine revoked: id=%s", device_id)
+    log.info("device revoked: id=%s kind=%s", device_id, kind)
 
 
 @router.delete("/devices/{device_id}", status_code=204)
@@ -199,6 +250,9 @@ def rename_device(
             if row["kind"] == "connector":
                 raise ApiError(409, "connector_name_fixed",
                                "The Claude connector keeps its name.")
+            if row["kind"] == "shortcut":
+                raise ApiError(409, "shortcut_name_fixed", "The iPhone Shortcut keeps its name.")
+            _free_name_tx(conn, name)
             # fetchall, not fetchone: an unfinished RETURNING statement would block the COMMIT.
             rows = conn.execute(
                 "UPDATE devices SET name = ? WHERE id = ? RETURNING id, name, kind",

@@ -13,6 +13,7 @@ const THINKPAD: DeviceInfo = {
   aliases: [],
   online: true,
   agent: null,
+  push: false,
 };
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });

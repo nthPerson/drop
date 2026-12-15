@@ -33,8 +33,11 @@ const BUSY_WORDS: Record<ConnectorAction, string> = {
   "turn off": "Turning off…",
 };
 
-/** "On since 14 Dec 2026. Last used 5 minutes ago." (or "never": a new token has not been used). */
-function onText(c: ConnectorStatus): string {
+/**
+ * "On since 14 Dec 2026. Last used 5 minutes ago." (or "never": a new token has not been used).
+ * The iPhone Shortcut's status reads the same.
+ */
+export function onText(c: Pick<ConnectorStatus, "token_created_at" | "last_used_at">): string {
   const since = c.token_created_at
     ? `On since ${new Date(c.token_created_at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}.`
     : "On.";

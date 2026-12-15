@@ -62,6 +62,27 @@ Windows desktop. Each milestone adds its own here as it lands.
       client the same day; until Part I is done, listener M runs inside the container,
       unreachable from outside, and each deploy shows a warning that its hostname is not
       checked.
+- [ ] Deploy M4 (0.5.0), then follow `docs/SETUP.md` Part J. M4 has never run on a real phone:
+      each item below is the first real test of that step.
+- [ ] Cloudflare (J4): create the service token `drop-shortcut`, add a `Service Auth` policy that
+      includes it to the existing Drop application (no new application, no Bypass), save the
+      Client ID and Secret in Drop's **Settings**, **Share from other apps**, and run J4's `curl`.
+      It should answer 401 `bad_token`. A `signed_out` instead means the Access sign-in token's
+      Client ID claim is not `common_name` (taken from Cloudflare's documentation, never seen
+      live; J6's table says what to report).
+- [ ] Android tablet, Chrome (J1, J3, J8): install the app; turn on notifications and send a
+      test notification; set Chrome's battery use to Unrestricted; share a photo from Gallery
+      (**Shared to Drop**, then **Add to feed**; its size should match Gallery's) and a video of
+      about 100 MB; send a text **To:** the tablet and tap the notification.
+- [ ] iPhone (J2, J3, J8): Add to Home Screen, open it from there, sign in and name it; turn on
+      notifications and send a test notification; send a photo **To:** the iPhone, then
+      **Save**, **Save Image** to Photos; after the Access session has expired, **Sign in again**
+      should sign in inside the app.
+- [ ] iPhone Shortcut (J5, J6, J8): build **Send to Drop**; copy the Client ID, Client Secret and
+      Drop token from the app on the iPhone; share a photo (its size should match Photos' info, or
+      Shortcuts converted it), a Safari page (a link item) and a video over 99 MB (an alert).
+      Check that Shortcuts' actions, the `error.message` key and the headers are as J5 says;
+      correct J5 where they are not.
 
 ## Decisions made during M1 that the owner may want to revisit
 
@@ -276,18 +297,15 @@ Tests (`tests/`):
     server, and a delete or a removal in it also leaves the files.
   - A root that is itself a bare git repository still accepts a delivery into `hooks`.
 
-For later milestones' plans:
-
-- M4: the `not_connector_safe` sentence says "Requests from Claude…" and is shown for the
-  phone's Shortcut deliveries too, which get the connector's rules until M4 decides.
-
 ## Deferred from M3
 
 - Check whether claude.ai sends an `Origin` header. If it sends one not in `ALLOWED_ORIGINS`
   (`drop/server/app_mcp.py`), every call fails with 403 `bad_origin`, logged as a count.
 - Per-connector byte caps (cut by C8 in `docs/research/00-cross-check.md`).
 - `drop_read` for PDFs: the spec gives metadata only.
-- Phones as `drop_post` targets (M4).
+- Phones as `drop_post` targets: still deferred after M4 (decision 10 of M4's plan). A phone's
+  name ("iPhone – app") fails the connector's `OUTSIDE_NAME` check, so the connector refuses it;
+  it needs a phone naming rule for the connector first. The web app can notify a phone.
 - `drop_deliver`'s precheck does not apply the off-Windows rules (8.3-shaped names such as
   `REPORT~1.PDF`, a Windows run such as `Documents/PowerShell`): the agent refuses them later as
   `protected`. Apply `deny.SHORT_NAME` and the run check when the target's platform is not `win32`.
@@ -335,6 +353,56 @@ For later milestones' plans:
   `denied` (both refuse; only the code differs); README's "Lint the deploy scripts" row does
   not pin shellcheck as `CLAUDE.md` does.
 
+## Deferred from M4
+
+- Not run on a real device (the owner's checklist above): Android's share sheet and
+  `beforeinstallprompt`, iOS standalone sign-in through Access, real push on iOS and Android, the
+  Shortcuts app's requests (headers, bodies, `error.message`), Safari's clipboard rules for the
+  phone layout's Copy buttons. In headless Chromium `canShareFiles()` is false, so the share-sheet
+  Save (`ShareSave`) is covered by unit tests only; the phone layout of Settings → Share from other
+  apps has no end-to-end test and no 44 px check.
+- An ingest request without `Content-Length` reserves the full 99 MB, so it fails 507 when less
+  than that is free.
+- A share that is confirmed with text and files posts its text again on the next tap if the app
+  closes between the text's 201 and the rewrite of its waiting entry (`share/outbox.ts`).
+- Composer uploads still running are lost when the installed app leaves the page to sign in
+  (waiting shares stay).
+- The notifier's cursor is in memory, starting at the newest event: an event just before a
+  restart is never pushed (decision 6).
+- A machine that runs an agent and whose browser has notifications on gets two notifications for
+  one notify delivery. M5's item 5 turns browser push off by default there.
+- A receipt for a phone says "Sent to <name> as a notification." It cannot say the phone showed it:
+  a notify delivery to a phone is stored `delivered` at once and the push is best-effort.
+- The sender list has no filter by sender yet (the Shortcut's items are "iPhone Shortcut"); M6.
+- From M4's final review, deferred:
+  - The notifications switch cannot recover from a subscription made with an old key (after a
+    restore without `push_keys`): `turnOn` must `unsubscribe()` the browser's old subscription
+    first, or on `InvalidStateError` (`web/src/push/push.ts`).
+  - Turning off unsubscribes the browser before telling the server; if that request fails, the
+    server keeps the endpoint until a send answers 404/410. The worker has no
+    `pushsubscriptionchange` handler either.
+  - The worker drops the payload's `renotify` (`sw/handlers.ts`), so the same item sent to an
+    Android phone twice replaces its first notification silently.
+  - Save on an iPhone reports a sign-out as a fetch failure (no banner), and holds the file twice
+    (`arrayBuffer()` then `new File`): build it from `res.blob()`.
+  - The switch's lines ("Items sent to this device raise a notification.") are wrong on a desktop
+    browser, which is never a delivery target: a line per kind.
+  - Turning on waits for ever when the worker never registered (`serviceWorker.ready`): race it
+    with `ACTION_TIMEOUT_MS`.
+  - After J4 the service token passes Access for the whole hostname (the static app, `/healthz`,
+    `/readyz`; every owner route refuses it): J4 should say so, and Day-two's "`/readyz` is behind
+    the login like every other path" no longer holds for it.
+  - Push endpoints and their `aud` are taken from the raw netloc, not a canonical form (vendor
+    hosts only, no SSRF).
+  - One event can be pushed twice when a later batch raises (needs a backlog over 500 events).
+  - Shutdown can wait on the notifier's network calls (bounded by timeouts).
+  - The lifespan's notifier wiring has no test.
+  - Test hygiene: `Stub` and `Sub` imported across test modules; a test reads `_waiters`.
+  - Ingest's `_discard` runs synchronous SQLite on the event loop (up to `busy_timeout`), and a
+    cancellation inside `_reserve` leaves the row and temp file until the sweeper's 24 h pass.
+  - `test_token_compared_in_constant_time` cannot fail on what it claims: spy on the arguments.
+  - The worker's `install` precaches nothing: the app opens offline only from the second launch.
+
 ## Small things, no plan yet
 
 - The Mark of the Web an agent writes on Windows records the server's address as `HostUrl`,
@@ -363,7 +431,6 @@ For later milestones' plans:
 
 ## Not started
 
-- M4 Phone app
 - M5 Windows desktop
 - M6 Search and filters
 - After M6: small extras from the spec's deferred list (§14)

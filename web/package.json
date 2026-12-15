@@ -5,8 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && tsc -p tsconfig.e2e.json",
-    "build": "pnpm typecheck && vite build",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && tsc -p tsconfig.e2e.json && tsc -p tsconfig.sw.json",
+    "build": "pnpm typecheck && vite build && vite build -c vite.sw.config.ts",
+    "icons": "node --input-type=module -e \"await (await import('vite')).runnerImport('./scripts/make-icons.ts')\"",
     "test": "vitest run",
     "e2e": "playwright test"
   },

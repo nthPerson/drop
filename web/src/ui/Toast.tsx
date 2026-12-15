@@ -12,11 +12,11 @@ function set(text: string) {
   for (const cb of listeners) cb();
 }
 
-/** Shows a short message in the toast above the composer (the phone's feedback for Copy). */
-export function showToast(text: string) {
+/** Shows a short message in the toast above the composer (the phone's feedback for Copy), for `ms`. */
+export function showToast(text: string, ms = SHOW_MS) {
   clearTimeout(timer);
   set(text);
-  timer = setTimeout(() => set(""), SHOW_MS);
+  timer = setTimeout(() => set(""), ms);
 }
 
 function subscribe(cb: () => void): () => void {

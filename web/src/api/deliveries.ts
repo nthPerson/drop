@@ -26,7 +26,11 @@ export function receiptText(d: Delivery, targetOnline: boolean | null): { state:
     case "claimed":
       return { state: "progress", text: `Sending to ${where}…` };
     case "delivered": {
-      if (d.mode === "notify") return { state: "notified", text: `Shown on ${machine} with a notification` };
+      if (d.mode === "notify") {
+        // A phone's push is best-effort and never confirmed: its receipt cannot say it was shown.
+        if (d.target.kind === "phone") return { state: "notified", text: phoneNotifiedText(machine) };
+        return { state: "notified", text: `Shown on ${machine} with a notification` };
+      }
       const placed = d.result?.placed ?? [];
       if (placed.length === 1) return { state: "delivered", text: `Delivered to ${machine}:${d.root}/${placed[0]}` };
       if (placed.length > 1) return { state: "delivered", text: `Delivered to ${where} (${placed.length} items)` };
@@ -46,6 +50,11 @@ export function receiptText(d: Delivery, targetOnline: boolean | null): { state:
   }
 }
 
+/** The receipt of a notify delivery to a phone or tablet (amendment A1). */
+export function phoneNotifiedText(phone: string): string {
+  return `Sent to ${phone} as a notification.`;
+}
+
 /** A request given up after `ACTION_TIMEOUT_MS`; the server may have acted on it all the same. */
 const TOO_LONG = "The Drop server took too long to answer.";
 
@@ -59,7 +68,7 @@ export type DeliveryAction = "send" | "retry" | "cancel" | "dismiss";
 export function deliveryErrorText(
   e: unknown,
   action: DeliveryAction,
-  to?: { machine: string; root: string | null },
+  to?: { machine: string; root: string | null; phone?: boolean },
 ): string {
   const failed = `Couldn't ${action}`;
   // The server may have acted on it after all: the receipt or the notice will say so.
@@ -74,7 +83,7 @@ export function deliveryErrorText(
   const machine = to?.machine ?? "that machine";
   switch (e.code) {
     case "bad_target":
-      return `${failed}: ${machine} is no longer one of your machines.`;
+      return `${failed}: ${machine} is no longer one of your ${to?.phone ? "devices" : "machines"}.`;
     case "unknown_root":
       return to?.root
         ? `${failed}: ${machine} no longer has a folder called ${to.root}.`
@@ -276,4 +285,163 @@ export function connectorErrorText(e: unknown, action: ConnectorAction): string 
   // A server failure, or an answer without Drop's error body (a proxy's page): nothing to quote.
   if (e.status >= 500 || e.code.startsWith("http_")) return `${failed}: the server had a problem. Try again.`;
   return e.message ? `${failed}: ${e.message}` : `${failed}. Try again.`;
+}
+
+/** Settings → Share from other apps, on Android: the whole section (the system share sheet lists Drop). */
+export const ANDROID_SHARE = "Android needs none of this: share to Drop from any app.";
+
+/** Settings → Share from other apps: what the section is for. */
+export const SHORTCUT_INTRO =
+  "The iPhone Shortcut sends what you share on the iPhone to the feed. It needs the Cloudflare service token's Client ID and Client Secret, and a Drop token.";
+
+/** Where the Shortcut's Drop token is made, and what is done with it. */
+export const SHORTCUT_TOKEN_HINT = "Create it on the iPhone, then paste it into the Shortcut.";
+
+/** Said beside "Copy Drop token" while it can be copied. */
+export const SHORTCUT_TOKEN_ONCE = "This token can be copied only now. Drop keeps only a fingerprint of it.";
+
+/** What "Replace token" asks before it acts. */
+export const SHORTCUT_REPLACE_TEXT = "The old token stops working at once. You will need to paste the new one into the Shortcut.";
+
+/** What "Turn off" asks before it acts. */
+export const SHORTCUT_OFF_TEXT = "The Shortcut stops working at once. Shares already in the feed stay.";
+
+/** What "Forget" asks before the Cloudflare values go. */
+export const CLOUDFLARE_FORGET_TEXT = "The Shortcut stops working until the values are saved again.";
+
+/** Save pressed with a field empty: nothing is sent. */
+export const CLOUDFLARE_BOTH_NEEDED = "Paste both the Client ID and the Client Secret.";
+
+/** The Shortcut's status could not be fetched. */
+export const SHORTCUT_LOAD_FAILED = "Couldn't load the iPhone Shortcut's settings.";
+
+/** The saved values could not be read for the phone's Copy buttons. */
+export const CLOUDFLARE_VALUES_FAILED = "Couldn't load the saved values to copy them.";
+
+/** The browser refused to copy the Drop token. It is never shown, so Copy is the only way. */
+export const SHORTCUT_COPY_FAILED =
+  "Copying did not work in this browser. Try Copy Drop token again, or open Drop in Safari on the iPhone and use Replace token there.";
+
+/** The browser refused to copy a Cloudflare value. */
+export const CLOUDFLARE_COPY_FAILED =
+  "Copying did not work in this browser. Copy the value from the Cloudflare dashboard instead.";
+
+/** The owner's requests about the iPhone Shortcut. */
+export type ShortcutAction = ConnectorAction | "save" | "forget";
+
+const SHORTCUT_FAILED: Record<ShortcutAction, string> = {
+  create: "Couldn't create the token",
+  replace: "Couldn't replace the token",
+  "turn off": "Couldn't turn off the Shortcut",
+  save: "Couldn't save the values",
+  forget: "Couldn't forget the values",
+};
+
+/**
+ * Why a request about the Shortcut failed, as a sentence; `null` when signed out (the app-wide
+ * banner says so). The same rules as `connectorErrorText`: without an answer the server may have
+ * acted, and a token made but never copied can only be replaced. A Client ID or Secret of the
+ * wrong shape is said in the server's own sentence, under the field.
+ */
+export function shortcutErrorText(e: unknown, action: ShortcutAction): string | null {
+  if (e instanceof SignedOutError) return null;
+  const failed = SHORTCUT_FAILED[action];
+  const createAgain = "If the Shortcut's token shows as on, use Replace token to get one you can copy.";
+  const replaceAgain = "Replace it again to get one you can copy.";
+  const again = action === "save" || action === "forget" || action === "turn off";
+  if (e instanceof RequestTimeoutError || e instanceof AnswerLostError) {
+    const why = e instanceof RequestTimeoutError ? "the Drop server took too long to answer" : "the connection dropped before the Drop server answered";
+    if (action === "create") return `${failed}: ${why}. It may have made one all the same. ${createAgain}`;
+    if (action === "replace") return `${failed}: ${why}, so the old token may have stopped working already. ${replaceAgain}`;
+    if (again) return `${failed}: ${why}. Check what the section shows now, and try again if it is not what you asked for.`;
+  }
+  if (e instanceof NoTokenError) {
+    if (action === "replace") {
+      return `${failed}: the Drop server answered without the new one, and the old token may have stopped working already. ${replaceAgain}`;
+    }
+    return `${failed}: the Drop server answered without one, but it may have made one all the same. ${createAgain}`;
+  }
+  if (!(e instanceof ApiError)) return `${failed}: can't reach the Drop server.`;
+  if (e.code === "bad_client_id" || e.code === "bad_client_secret") return e.message;
+  if (e.status >= 500 || e.code.startsWith("http_")) return `${failed}: the server had a problem. Try again.`;
+  return e.message ? `${failed}: ${e.message}` : `${failed}. Try again.`;
+}
+
+/**
+ * Settings → Phones, tablets and browsers: what "Remove" asks before it acts. A browser or phone has
+ * no token and nothing on its way to it (a phone's notice is delivered at once); it is simply asked
+ * for a name again the next time it opens Drop, and removing it freed its name.
+ */
+export function removeDeviceQuestion(name: string, thisDevice: boolean): string {
+  const after = thisDevice
+    ? "This browser then asks for a name, as on its first visit; it can take the same name again."
+    : "Opening Drop there again asks for a name, as on its first visit; it can take the same name again.";
+  return `Remove ${name}? It gets no more notifications. ${after}`;
+}
+
+/** A share from another app that the worker could not read or keep (Android's share target). */
+export const SHARE_FAILED = "Drop could not take that share. Open Drop and send it with +.";
+
+/** Settings → This device, when the browser offers no install button of its own. */
+export const INSTALL_HINT = "On iPhone: Share → Add to Home Screen. On Android: Chrome's menu → Install app.";
+
+/** The card for a share from another app, waiting for the owner's tap (nothing is sent before it). */
+export const SHARE_HEADING = "Shared to Drop";
+export const SHARE_ADD = "Add to feed";
+export const SHARE_DISCARD = "Discard";
+export const SHARE_ADDING = "Adding to the feed…";
+export const SHARE_NOT_SENT = "Not added yet. Try again in a moment.";
+
+/** The signed-out banner in the installed app, which leaves the page to sign in. */
+export const SIGNED_OUT_STANDALONE = "You're signed out. Waiting shares stay; an upload that was running stops and must be sent again.";
+
+/** In the "To:" picker, under a phone or tablet without a push subscription (amendment A2). */
+export const PHONE_PUSH_OFF = "Notifications are off on this device";
+
+/** Settings → This device → Notifications: what each state of the switch means, in one line. */
+export const PUSH_STATE_TEXT = {
+  unsupported: "This browser cannot show notifications from Drop. Items sent to this device wait in the feed.",
+  "needs-home-screen": "On iPhone and iPad, notifications work once Drop is on the Home Screen: Share → Add to Home Screen, then open Drop from there.",
+  denied: "Notifications are blocked for Drop. Allow them in this browser's site settings, then come back here.",
+  off: "Off. Items sent to this device wait in the feed.",
+  on: "On. Items sent to this device raise a notification.",
+} as const;
+
+/** The owner's requests about this device's notifications. */
+export type PushAction = "load" | "turn on" | "turn off" | "test";
+
+const PUSH_FAILED: Record<PushAction, string> = {
+  load: "Couldn't check notifications",
+  "turn on": "Couldn't turn on notifications",
+  "turn off": "Couldn't turn off notifications",
+  test: "Couldn't send a test notification",
+};
+
+/** Why a request about notifications failed, as a sentence; `null` when signed out (the banner says so). */
+export function pushErrorText(e: unknown, action: PushAction): string | null {
+  if (e instanceof SignedOutError) return null;
+  const failed = PUSH_FAILED[action];
+  if (e instanceof RequestTimeoutError) return `${failed}: the Drop server took too long to answer. Try again.`;
+  if (e instanceof ApiError) {
+    if (e.status >= 500 || e.code.startsWith("http_")) return `${failed}: the server had a problem. Try again.`;
+    return e.message ? `${failed}: ${e.message}` : `${failed}. Try again.`;
+  }
+  // The browser's own refusal (its push service unreachable, a blocked subscription).
+  if (e instanceof DOMException) return `${failed}: this browser refused. Try again later.`;
+  return `${failed}: can't reach the Drop server.`;
+}
+
+/** What became of "Send a test notification", one count per outcome that happened. */
+export function pushTestText(r: { sent: number; failed: number; removed: number }): string {
+  const parts = [
+    r.sent ? `${r.sent} sent` : "",
+    r.failed ? `${r.failed} failed` : "",
+    r.removed ? `${r.removed} no longer known to the push service and removed` : "",
+  ].filter(Boolean);
+  return parts.length ? `Test notification: ${parts.join(", ")}.` : "Test notification: this device has no subscription.";
+}
+
+/** Save on the phone (the share sheet) could not fetch the file to hand over. */
+export function saveFailedText(name: string): string {
+  return `Couldn't save ${name}: can't fetch it from the Drop server. Try again.`;
 }

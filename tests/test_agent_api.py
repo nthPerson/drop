@@ -56,12 +56,14 @@ def test_state_report_is_stored_and_listed(mclient, client, conn):
 def test_device_list_shape(mclient, client, machine, device):
     devices = {d["name"]: d for d in client.get("/api/v1/devices").json()["devices"]}
     keys = {"id", "name", "kind", "platform", "created_at", "last_seen_at", "aliases", "online", "agent"}
-    assert set(devices["lark-dev"]) == set(devices[device["name"]]) == keys
+    # W's list says which devices have notifications on (M4 amendment A2); T's never does.
+    assert set(devices["lark-dev"]) == set(devices[device["name"]]) == keys | {"push"}
     assert devices["lark-dev"]["agent"] is None and devices["lark-dev"]["aliases"] == []
     assert devices[device["name"]]["online"] is None  # only machines have presence
     mclient.put("/api/v1/agent/state", json=STATE)
     listed = mclient.get("/api/v1/devices").json()["devices"]  # T lists the same
     lark = next(d for d in listed if d["name"] == "lark-dev")
+    assert all(set(d) == keys for d in listed)
     assert lark["agent"] == {k: STATE[k] for k in ("version", "platform", "runs_as", "home", "roots")}
 
 

@@ -49,6 +49,14 @@ test("a kept id that names the Claude connector never becomes this browser's dev
   expect(localStorage.getItem(BROWSER_DEVICE_KEY)).toBeNull();
 });
 
+test("a kept id that names the iPhone Shortcut never becomes this browser's device", () => {
+  const shortcut: Device = { id: "01JF0000000000000000SHRTCT", name: "iPhone Shortcut", kind: "shortcut" };
+  localStorage.setItem(BROWSER_DEVICE_KEY, shortcut.id);
+  expect(leaveMachine([shortcut])).toBeNull();
+  expect(localStorage.getItem(DEVICE_KEY)).toBeNull();
+  expect(localStorage.getItem(BROWSER_DEVICE_KEY)).toBeNull();
+});
+
 test("when the kept browser is gone too, the device key goes first and then the kept id", () => {
   const writes = recordWrites();
   expect(leaveMachine([])).toBeNull();

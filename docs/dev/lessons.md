@@ -153,6 +153,26 @@ lives here.
   artifact.
 - `--repeat-each` reuses one server, and device names are unique: name a test's device with
   `test.info().repeatEachIndex` in it.
+- A controlled `<input type="password">` writes its value into the `value` attribute, so
+  `innerHTML` holds the secret: keep secret fields uncontrolled (`settings/ShareFromApps.tsx`).
+- Code the service worker imports is typechecked against the WebWorker lib: nothing in its import
+  graph may touch `localStorage` or `window` (`share/idb.ts` exists for that). A page cannot build
+  a navigation `Request` or an opaque-redirect `Response` in a test: use
+  `Object.defineProperty(request, "mode", …)` and a plain object.
+- Node 20 cannot run `.ts`: `node -e "await (await import('vite')).runnerImport('./x.ts')"` runs a
+  script with no new dependency (`pnpm -C web icons`). `pnpm -C web build --logLevel warn` now
+  passes the flag only to the last command of the script, the worker build.
+- Web Share Target and the service worker's referrer check: a hostile page's POST to
+  `/share-target` is a same-origin URL to the worker, so a share waits for the owner's tap and is
+  dropped when its referrer is another http(s) origin. A hostile https page posting to the
+  http test server sends no referrer, so the e2e's foreign page is plain http.
+- Headless Chromium reports `Notification.permission` as "denied" whatever is granted: stub it
+  (`web/e2e/phone.spec.ts`). jsdom's `new File([nodeBlob])` holds the text "[object Blob]": build
+  from an `ArrayBuffer`. Test ULIDs must avoid I, L, O and U, or `isUlid` fails and a kept target
+  quietly falls back to the feed.
+- In the e2e, `browser.newContext()` inherits the file's user agent (so a second "desk" in
+  `phone.spec.ts` registers as a phone), and the "To:" picker has no Close button on the desktop
+  layout: Escape closes it.
 
 ## Server
 
@@ -228,6 +248,16 @@ lives here.
   shown loses that item.
 - `deliveries.item_id` is `ON DELETE SET NULL`: after a purge a delivery's item is gone. Code
   that shows a delivery to anyone but the owner checks its item; `delivery_json` does not.
+- `base64.urlsafe_b64decode` silently drops characters outside its alphabet: check keys with a
+  regex before decoding (`push._b64`). `asyncio.to_thread` cannot be cancelled: give the blocking
+  pass a `threading.Event` so shutdown is quick (`push.run_notifier`).
+- `"x" in row` on a `sqlite3.Row` tests values, not column names: use `row.keys()`.
+- A route that must read no byte before its checks pass cannot sit behind `JsonBodyLimit`'s
+  buffering: that middleware reads first. Ingest bounds its own body after `require_shortcut`
+  (`shortcut.py`, `MAX_TEXT_BODY_BYTES`). A test of read order calls the ASGI app directly with a
+  `receive` that counts its calls; `TestClient` cannot show it.
+- Starlette's `TestClient(app)` without `with` skips the lifespan: use it for a second client on a
+  running app, or for a prod-env app whose lifespan would start the notifier and sweeper.
 
 ## Hosts
 
@@ -372,6 +402,8 @@ lives here.
   so such rows pass in a RED run already.
 - A backticked `drop …` in `SKILL.md` is a command `tests/test_skill.py` parses, and it must
   carry `--json`; name a subcommand in prose in plain words.
+- A migration test that needs two clashing device names uses two databases: names are already
+  unique without regard to case at schema 4 (as the 0005 test does).
 
 ## Agent and deliveries
 

@@ -1,4 +1,5 @@
-"""Deliveries: an item sent to one of the owner's machines, into a folder or as a notice.
+"""Deliveries: an item sent to one of the owner's machines, into a folder or as a notice, or
+to a phone as a notice (stored `delivered` at once; the push is best-effort).
 
 A delivery is `pending` until the machine's agent claims it; a claim lasts `CLAIM_TTL` unless
 the agent renews it, and a stale claim returns to `pending` (attempt unchanged) the next time
@@ -6,8 +7,8 @@ anyone lists or claims for that machine, or at the next sweep. The agent ends a 
 `delivered` or `failed`; the owner may cancel an open delivery, retry a failed one and dismiss a
 finished one; an item that expires takes its open deliveries with it (`expired`).
 
-Every status change appends a `delivery.*` event whose `device_id` is the target machine, so a
-machine's agent can follow its own deliveries. Functions named `*_tx` run inside the caller's
+Every status change appends a `delivery.*` event whose `device_id` is the target device (a
+machine, or a phone for its notice), so a machine's agent can follow its own deliveries. Functions named `*_tx` run inside the caller's
 `EventLog.tx()`; the others open their own. Logs carry ids and counts only.
 """
 
@@ -98,21 +99,27 @@ def _roots(agent_state: str | None) -> list[str]:
     return [r["alias"] for r in roots if isinstance(r, dict) and is_root_alias(r.get("alias"))]
 
 
+def _bad_target(conn: sqlite3.Connection) -> ApiError:
+    return ApiError(422, "bad_target", "Deliveries go to an enrolled machine.",
+                    machines=device_names.live_machine_names(conn))
+
+
 def validate_tx(conn: sqlite3.Connection, dest: Destination, requested_via: str) -> Destination:
     """Check `dest` in C2's order and return it normalised (the sub-folder in NFC; a notice
     without root or sub-folder). Raises 422 with the first failing condition's code."""
     if requested_via not in VIA:
         raise ValueError(f"unknown requested_via {requested_via!r}")
     target = conn.execute(
-        "SELECT id, agent_state FROM devices WHERE id = ? AND kind = 'machine'"
+        "SELECT id, kind, agent_state FROM devices WHERE id = ? AND kind IN ('machine', 'phone')"
         " AND revoked_at IS NULL",
         (dest.target_id,),
     ).fetchone()
     if target is None:
-        raise ApiError(422, "bad_target", "Deliveries go to an enrolled machine.",
-                       machines=device_names.live_machine_names(conn))
+        raise _bad_target(conn)
     if dest.mode not in MODES:
         raise _bad_destination()
+    if target["kind"] == "phone" and dest.mode != "notify":  # a phone takes notices only
+        raise _bad_target(conn)
     if dest.mode == "notify":
         if dest.root is not None or dest.sub != "":
             raise _bad_destination()
@@ -169,20 +176,24 @@ def insert_tx(
     requested_via: str,
     now: datetime,
 ) -> str:
-    """Validate `dest` and store a `pending` delivery of `item_id` (which must exist); returns
-    its id."""
+    """Validate `dest` and store a delivery of `item_id` (which must exist); returns its id.
+    It is `pending` for a machine's agent to claim; a notice to a phone is `delivered` at once,
+    because nothing there claims it: the push the notifier sends is best-effort, and nothing
+    here waits for it."""
     dest = validate_tx(conn, dest, requested_via)
     label = _label(conn, item_id)
     delivery_id, at = new_id(), to_iso(now)
+    kind = conn.execute("SELECT kind FROM devices WHERE id = ?", (dest.target_id,)).fetchone()[0]
+    status = "delivered" if kind == "phone" else "pending"
     conn.execute(
         "INSERT INTO deliveries (id, item_id, item_label, target_device_id, mode, root, sub,"
-        " status, requested_by_device_id, requested_via, created_at, updated_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
-        (delivery_id, item_id, label, dest.target_id, dest.mode, dest.root, dest.sub,
-         requested_by, requested_via, at, at),
+        " status, requested_by_device_id, requested_via, created_at, updated_at, finished_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (delivery_id, item_id, label, dest.target_id, dest.mode, dest.root, dest.sub, status,
+         requested_by, requested_via, at, at, at if status == "delivered" else None),
     )
     events.append("delivery.created", item_id=item_id, device_id=dest.target_id,
-                  actor=requested_by or "", detail={"delivery": delivery_id, "status": "pending"})
+                  actor=requested_by or "", detail={"delivery": delivery_id, "status": status})
     log.info("delivery created: id=%s item=%s target=%s", delivery_id, item_id, dest.target_id)
     return delivery_id
 

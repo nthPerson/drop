@@ -15,6 +15,15 @@ STATIC_ROUTE_PATH = "/{path:path}"
 _IMMUTABLE = "public, max-age=31536000, immutable"
 _NO_CACHE = "no-cache"
 
+# Files at the site root that a browser must check on every use: the service worker (so an update,
+# and a fix to its rules, is picked up) and the manifest. Each with its media type, set here rather
+# than guessed: the platform's table may not know `.webmanifest`, and Windows' registry can map
+# `.js` to text/plain, which a browser refuses for a worker.
+_ROOT_FILES = {
+    "sw.js": "text/javascript; charset=utf-8",
+    "manifest.webmanifest": "application/manifest+json",
+}
+
 
 def _not_found(message: str) -> JSONResponse:
     return JSONResponse({"error": {"code": "not_found", "message": message}}, status_code=404)
@@ -49,8 +58,9 @@ def mount_web(app: FastAPI, web_dist: Path | None) -> None:
             if is_asset:
                 return Response(status_code=404)
             file = index
-        cache = _IMMUTABLE if is_asset else _NO_CACHE if file == index else None
-        response = FileResponse(file)
+        root_file = path in _ROOT_FILES and file != index
+        cache = _IMMUTABLE if is_asset else _NO_CACHE if file == index or root_file else None
+        response = FileResponse(file, media_type=_ROOT_FILES[path] if root_file else None)
         if cache:
             response.headers["Cache-Control"] = cache
         return response

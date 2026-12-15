@@ -48,10 +48,11 @@ def test_revoke_leaves_finished_deliveries_and_other_machines_alone(client, mcli
     assert client.get(f"/api/v1/deliveries/{other['id']}").json()["status"] == "pending"
 
 
-def test_only_machines_are_revocable(client, device):
+def test_browsers_are_revocable_too(client, device):
+    # Since M4 (amendment A6) a browser or phone is removed through the same route.
     r = client.delete(f"/api/v1/devices/{device['id']}")
-    assert (r.status_code, r.json()["error"]["code"]) == (409, "not_a_machine")
-    assert device["id"] in {d["id"] for d in client.get("/api/v1/devices").json()["devices"]}
+    assert r.status_code == 204
+    assert device["id"] not in {d["id"] for d in client.get("/api/v1/devices").json()["devices"]}
 
 
 def test_revoking_nothing_is_404(client):

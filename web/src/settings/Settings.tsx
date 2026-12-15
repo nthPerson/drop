@@ -1,13 +1,17 @@
 import { useState, type FormEvent } from "react";
 import { api, SignedOutError } from "../api/client";
-import { BROWSER_ON_HINT, DEVICES_LOAD_FAILED } from "../api/deliveries";
+import { BROWSER_ON_HINT, DEVICES_LOAD_FAILED, INSTALL_HINT } from "../api/deliveries";
 import { ApiError, type Device, type DeviceInfo } from "../api/types";
 import type { RegisteredMe } from "../device/DeviceGate";
 import { byName } from "../lib/names";
+import { isStandalone, useInstall } from "../lib/standalone";
 import { adoptMachine, leaveMachine } from "../machines/browserOn";
 import { StorageMeter } from "../ui/StorageMeter";
 import { AddMachine } from "./AddMachine";
 import { Connector } from "./Connector";
+import { Devices } from "./Devices";
+import { Notifications } from "./Notifications";
+import { ShareFromApps } from "./ShareFromApps";
 
 interface Props {
   me: RegisteredMe;
@@ -22,7 +26,10 @@ interface Props {
   onDeviceChanged: (device: Device | null) => void;
 }
 
-/** Settings: the sections whose milestones have landed (This device, Add a machine, Claude connector, Storage). */
+/**
+ * Settings: the sections whose milestones have landed (This device, Add a machine, Phones, tablets
+ * and browsers, Claude connector, Share from other apps, Storage).
+ */
 export function Settings({ me, devices, devicesError, onRetryDevices, onRenamed, onDeviceChanged }: Props) {
   const kind = me.device.kind;
   return (
@@ -46,9 +53,13 @@ export function Settings({ me, devices, devicesError, onRetryDevices, onRenamed,
               onDeviceChanged={onDeviceChanged}
             />
           )}
+          <Notifications />
+          {!isStandalone() && <Install />}
         </section>
         <AddMachine />
+        <Devices me={me} devices={devices} onChanged={onRetryDevices} onDeviceChanged={onDeviceChanged} />
         <Connector />
+        <ShareFromApps />
         <section className="settings-section" aria-labelledby="settings-storage">
           <h2 id="settings-storage" className="settings-heading">
             Storage
@@ -58,6 +69,25 @@ export function Settings({ me, devices, devicesError, onRetryDevices, onRenamed,
         </section>
       </div>
     </main>
+  );
+}
+
+/** Installing Drop as an app: the browser's own dialog when it offers one, else how to. */
+function Install() {
+  const install = useInstall();
+  return (
+    <div className="settings-form">
+      <p className="settings-label">Install as an app</p>
+      {install ? (
+        <div className="field-row">
+          <button type="button" className="primary-btn" onClick={install}>
+            Install Drop
+          </button>
+        </div>
+      ) : (
+        <p className="muted settings-note">{INSTALL_HINT}</p>
+      )}
+    </div>
   );
 }
 

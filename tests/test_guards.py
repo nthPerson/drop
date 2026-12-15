@@ -188,3 +188,48 @@ def test_chunk_uploads_are_not_held_to_the_json_bound(client, monkeypatch):
     r = client.put(f"/api/v1/uploads/{uid}?offset=0", content=b"x" * 100,
                    headers={"Content-Type": "application/octet-stream"})
     assert r.status_code == 200 and r.json() == {"received": 100}
+
+
+def test_only_ingest_skips_the_origin_check(app):
+    # Every mutating API route refuses a request without Origin, except exactly one POST.
+    import re
+
+    from fastapi.routing import iter_route_contexts
+    from starlette.testclient import TestClient
+
+    exempt = []
+    with TestClient(app) as c:  # no Origin
+        for context in iter_route_contexts(app.routes):
+            methods = getattr(context.route, "methods", None) or set()
+            for method in sorted(methods - {"GET", "HEAD", "OPTIONS"}):
+                url = re.sub(r"\{[^}]+\}", "X", context.path)
+                r = c.request(method, url, json={})
+                if r.status_code != 403:
+                    exempt.append((method, context.path))
+        # matched exactly: a neighbouring path keeps the check
+        near = [c.post(p, json={}).status_code for p in
+                ("/api/v1/ingest/", "/api/v1/ingestx", "/api/v1//ingest", "/API/v1/ingest")]
+    assert exempt == [("POST", "/api/v1/ingest")] and near[:2] == [403, 403]
+
+
+@pytest.mark.parametrize(("headers", "code"), [
+    ({"Sec-Fetch-Site": "cross-site"}, "cross_site"),
+    ({"Sec-Fetch-Site": "same-site"}, "cross_site"),
+    ({"Origin": "https://evil.example"}, "bad_origin"),
+    ({"Origin": "null"}, "bad_origin"),
+])
+def test_ingest_refuses_browser_cross_site_headers(app, headers, code):
+    from starlette.testclient import TestClient
+
+    with TestClient(app) as c:
+        r = c.post("/api/v1/ingest", json={"text": "x"}, headers=headers)
+    assert (r.status_code, r.json()["error"]["code"]) == (403, code)
+
+
+def test_ingest_refuses_two_content_types(app):
+    from starlette.testclient import TestClient
+
+    with TestClient(app) as c:
+        r = c.post("/api/v1/ingest", content=b"x",
+                   headers=[("Content-Type", "image/jpeg"), ("Content-Type", "text/plain")])
+    assert (r.status_code, r.json()["error"]["code"]) == (415, "bad_content_type")

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Drop's mark: a drop with a downward arrow, in Harbor Blue's light --primary and --on-primary.
+       The mark stays inside the central circle a maskable icon keeps (radius 40%). The corner radius
+       is set by scripts/make-icons.ts for each icon. -->
+  <rect width="512" height="512" rx="0" fill="#426990"/>
+  <path d="M256 112 C256 112 146 236 146 302 A110 110 0 0 0 366 302 C366 236 256 112 256 112 Z" fill="#FFFFFF"/>
+  <path d="M256 236 V348 M214 306 L256 348 L298 306" fill="none" stroke="#426990" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

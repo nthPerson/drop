@@ -14,7 +14,8 @@ publishes it on the host's loopback address only, and `tailscale serve` makes it
 your tailnet (Part G). M, on port 8762, serves the Claude connector: Compose does not publish it,
 the tunnel reaches it on the Compose network through a hostname of its own with no Access login
 in front, and a token checks every call (Part I). Parts A to F set up W; Part G adds T; Part H
-adds the agent that receives deliveries on each machine; Part I adds the connector.
+adds the agent that receives deliveries on each machine; Part I adds the connector; Part J
+adds the phone app.
 
 ## Part A: GitHub (once)
 
@@ -442,7 +443,7 @@ curl -s http://127.0.0.1:8761/client/
 ```
 
 The first shows `127.0.0.1:8761` and no other address; the second prints
-`{"version":"0.4.0","wheel":"nth_drop-0.4.0-py3-none-any.whl"}` (with the current version).
+`{"version":"0.5.0","wheel":"nth_drop-0.5.0-py3-none-any.whl"}` (with the current version).
 
 A port published on `127.0.0.1` is reachable from the host alone only with Docker Engine 28.0
 or later; earlier versions let other machines on the same LAN reach it too. Check with
@@ -512,7 +513,7 @@ Expect the same `{"version":...,"wheel":...}` line as in G2, then `404`.
    ```bash
    command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh
    export PATH="$HOME/.local/bin:$PATH"
-   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.4.0-py3-none-any.whl"
+   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.5.0-py3-none-any.whl"
    drop enroll --server https://host.example.ts.net:8443 --name <name> <CODE>
    drop doctor
    ```
@@ -530,7 +531,7 @@ Expect the same `{"version":...,"wheel":...}` line as in G2, then `404`.
    ```powershell
    if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex" }
    $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
-   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.4.0-py3-none-any.whl"
+   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.5.0-py3-none-any.whl"
    drop enroll --server https://host.example.ts.net:8443 --name <name> <CODE>
    drop doctor
    ```
@@ -897,7 +898,7 @@ up with H1.
   a reinstall can move), then check:
 
   ```bash
-  uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.4.0-py3-none-any.whl"
+  uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.5.0-py3-none-any.whl"
   drop agent service install
   drop doctor
   ```
@@ -907,7 +908,7 @@ up with H1.
 
   ```powershell
   drop agent service stop
-  uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.4.0-py3-none-any.whl"
+  uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.5.0-py3-none-any.whl"
   drop agent service install
   drop doctor
   ```
@@ -1131,6 +1132,281 @@ I8 and I9 again). Items Claude posted keep their sender. The hostname stays reac
 still answers anyone, and `/mcp` refuses every call (401). To take the hostname off the
 internet too, delete its public hostname (I2) and the `Drop connector` application (I3), and
 remove the connector in claude.ai.
+
+## Part J: The phone app
+
+This part puts Drop on your Android tablet and your iPhone, turns on notifications, and sets up
+the iPhone Shortcut that sends what you share on the iPhone to the feed. The steps are
+numbered J1 to J8. Do J1 to J3 for each phone or tablet you want; J4 to J6 only if you want the
+Shortcut.
+
+- **The app** is the web app, installed: it opens from the Home Screen or launcher in a window of
+  its own. Once it has been opened online twice, it also opens when you are offline, from a copy
+  it keeps; the feed itself needs the network.
+- **Notifications** reach a phone when you choose it in the **To:** picker. Drop sends the
+  notification to the phone's own push service (Google's or Apple's, whichever the browser
+  uses); the item itself stays in the feed. A phone is only ever notified: nothing is written to
+  it as a file.
+- **Android** takes shares from other apps directly (J1). **The iPhone** does not: for that,
+  the Shortcut (J5) puts what you share into the feed. The Shortcut only adds to the feed; it
+  never sends to a machine, and it never reads anything back.
+- The Shortcut gets in through Cloudflare Access with a **service token** (J4), which is the one
+  Access login that is not you. Access then still stands in front of Drop's web address with its
+  one `Owner` policy (B2); J4 adds a second policy to that same application, for the service
+  token alone. There is no Bypass and no new application.
+
+Nobody could test the Shortcut on a real iPhone, or a share from a real Android app, while this
+was built. Where a step below says what your phone shows, that is what Drop's own
+screens say (its tests check them); what Android, iOS, Chrome and Shortcuts do is described as
+well as it is known, and J6 names what depends on your phone. The menu names in Cloudflare, Chrome, Safari and Shortcuts are those at the time of writing.
+
+Every step uses `drop.example.com`: put your own hostname in its place.
+
+### J1. Install on Android (every device)
+
+1. In Chrome on the tablet or phone, open `https://drop.example.com` and sign in. Name the device
+   if Drop asks. It is then listed in **Settings**, **Phones, tablets and browsers**, under
+   **Phones and tablets**; on a large tablet, where Chrome asks for the desktop site, too (Drop
+   suggests the name `Android tablet – Chrome` there). A Linux computer with a touch screen looks
+   the same to Drop: it is listed there too, and its **Share from other apps** shows only the
+   Android line, so save the Cloudflare values of J4 from another computer.
+   A tablet you named before version 0.5.0 may be under **Browsers** instead: **Remove** it there,
+   then open Drop on it again and name it.
+2. Chrome's menu, **Install app**. (If your browser offers its own button, **Settings**, **This
+   device**, **Install as an app**, **Install Drop** does the same. If it offers none, the page
+   says how: "On iPhone: Share → Add to Home Screen. On Android: Chrome's menu → Install app.")
+3. Open **Drop** from the launcher. It opens in a window of its own, without Chrome's address
+   bar. Open **Settings**: **This device** no longer offers to install it.
+
+To share into Drop from another app, for example a photo from Gallery:
+
+1. Share the photo and choose **Drop** in the share sheet. Android lists Drop only once it is
+   installed.
+2. Drop opens with a card, **Shared to Drop**, above the box at the bottom of the feed. It shows
+   the text and each file's name and size.
+3. Tap **Add to feed**. The card says "Adding to the feed…" and the item then appears in the
+   feed. Tap **Discard** instead to throw the share away; nothing was sent.
+
+The tap is on purpose. A web page can send a share to an installed app as well, so without it any
+website you visit could add things to your feed. A share always goes to the feed, whatever
+**To:** says: it starts in another app, so Drop does not guess where it should go.
+
+If the share does not go through, the card says "Not added yet. Try again in a moment." and
+stays; or Drop says "Drop could not take that share. Open Drop and send it with +." Then open
+Drop and send the file from the **+** button.
+
+### J2. Install on the iPhone (every device)
+
+1. In **Safari** on the iPhone, open `https://drop.example.com` and sign in once.
+2. **Share**, **Add to Home Screen**, **Add**.
+3. Open **Drop** from the Home Screen, not from Safari. The Home Screen app has its own cookies,
+   so it asks you to sign in again: do so there. Name it when Drop asks, for example
+   `iPhone – app`. (Safari's own tab is another device with its own name.)
+
+An installed Drop that has been signed out for a while (your Access session ends after the
+session duration you set in B2) shows the banner "You're signed out. Waiting shares stay; an
+upload that was running stops and must be sent again." with **Sign in again**. The button signs
+in inside the app.
+
+### J3. Notifications (every device)
+
+1. In Drop on the phone, **Settings**, **This device**, **Notifications**: tap the switch. The
+   phone asks to allow notifications: allow them. On an iPhone this works only from the Home
+   Screen app (J2); in Safari's own tab the line under the switch says "On iPhone and iPad,
+   notifications work once Drop is on the Home Screen: Share → Add to Home Screen, then open
+   Drop from there."
+2. The line under the switch now reads "On. Items sent to this device raise a notification."
+3. **Send a test notification**. A notification titled "Drop" arrives, with the text
+   "Notifications are on for this device.", and under the button Drop says "Test notification:
+   1 sent."
+4. **Samsung (and other makers' battery savers):** if notifications arrive late or not at all while
+   the screen is off, open Android's settings, **Apps**, **Chrome**, **Battery**, and choose
+   **Unrestricted**. Where the setting is called something else on your device, look for Chrome's
+   battery use.
+5. From the desktop, choose the phone in **To:** (under **Phones and tablets**), then send
+   a text. A notification arrives. Tapping it opens Drop on that item. A photo sent the same way
+   can be saved from its card: on an iPhone, **Save** hands the file to the share sheet, and
+   **Save Image** puts it in Photos (if the share sheet refuses the file twice, **Save** becomes
+   an ordinary download); on Android, **Save** downloads it.
+
+In the picker a phone with notifications off shows "Notifications are off on this device" under
+its name. You can still choose it: the item is marked for it in the feed, and it waits there. The
+receipt on the card reads "Sent to <name> as a notification." That means Drop handed the
+notification to the push service; it cannot know that the phone showed it.
+
+**Turning notifications off:** the same switch. **Lost or replaced phone:** **Settings**,
+**Phones, tablets and browsers**, **Remove** next to its name, then **Remove** again to confirm. A
+removed phone gets no more notifications. Opening Drop there again asks for a name, as on its
+first visit, and it can take its old name again. What the removed phone sent stays in the feed;
+once another phone or browser takes its name, those items show it with the end of its id added,
+for example `iPhone – app (7QX2)`. The same list holds your browsers.
+
+### J4. The service token (once, only for the Shortcut)
+
+The Shortcut is not a person and cannot sign in, so it goes through Access with a service token.
+
+1. Cloudflare dashboard, **Zero Trust**, **Access**, **Service credentials** (in other
+   dashboards, **Service Auth** or **Service Tokens**), **Create service token**. **Name:**
+   `drop-shortcut`. Create it. Cloudflare shows the
+   **Client ID** (it ends in `.access`) and the **Client Secret** **once**. Keep the page open.
+2. **Access**, **Applications**, the existing `Drop` application (B2), **Policies**, add a policy:
+   **Policy name** `Shortcut`; **Action** `Service Auth`; **Include** rule: selector `Service
+   Token`, value `drop-shortcut`. Save. The `Owner` policy stays as it is.
+3. On the desktop, in Drop: **Settings**, **Share from other apps**, **Cloudflare service
+   token**. Paste the Client ID and the Client Secret into their fields and press **Save**.
+   The section then says "Saved on <date>." The values are checked for shape before they are kept:
+   a Client ID is 8 to 64 letters and digits followed by `.access`, and a Client Secret is 16 to
+   128 printable characters without spaces. **Forget** removes both; the Shortcut then stops
+   working until they are saved again.
+4. Check from any machine (with your own Client ID and Secret):
+
+   ```bash
+   curl -si -X POST -H "CF-Access-Client-Id: <Client ID>" -H "CF-Access-Client-Secret: <Client Secret>" https://drop.example.com/api/v1/ingest
+   ```
+
+   Expect `HTTP/2 401` and the body `{"error":{"code":"bad_token", ...}}`. That is the right
+   answer: Cloudflare let the service token in, and Drop accepted its Client ID, and only the Drop
+   token (J5) is missing. If you get `signed_out` ("Sign in through Cloudflare Access.") instead,
+   the Client ID Drop expects does not match the one Cloudflare put in its sign-in token: see the
+   table in J6. If you get a web page or a redirect instead of JSON, Cloudflare itself refused
+   the request: check the policy of step 2 and the two header values.
+
+The Client ID and Secret are kept in Drop's database, in the snapshots too, because the phone's
+**Copy** buttons (J5) read them from there. If you would rather not, **Forget** them after the
+Shortcut is built; you can save them again when you need a new copy.
+
+### J5. The Shortcut (once)
+
+On the iPhone, in the **Drop app** (from the Home Screen):
+
+1. **Settings**, **Share from other apps**. Under **Cloudflare service token** are **Copy Client
+   ID** and **Copy Client Secret**. Under **Drop token**, press **Create token**, then **Copy Drop
+   token**. The Drop token is shown (copyable) only once; its note says "This token can be copied
+   only now. Drop keeps only a fingerprint of it." Press **Done** when it is pasted. If it is lost, **Replace
+   token** makes another; the old one stops working at once.
+2. Open the **Shortcuts** app and make a new shortcut named `Send to Drop`. Paste a value
+   into a header by copying it in Drop and switching to Shortcuts, one value at a time (the
+   copy is replaced by the next).
+
+The actions, in order. The action names are those of Shortcuts at the time of writing.
+
+1. **Receive** input from the **Share Sheet**. Accept: Images, Media, Files, URLs, Text, Safari
+   web pages (that is, anything the share sheet can give it).
+2. **Repeat with Each** item in **Shortcut Input**. Everything below, up to the end of the
+   repeat, is inside it.
+3. **If** **Repeat Item** **is** a URL or Text (the Shortcuts' own "URL" and "Text" types):
+   1. **Get Contents of URL**. **URL:** `https://drop.example.com/api/v1/ingest`. Show **More**
+      (the arrow). **Method:** `POST`. **Headers:** the three below. **Request Body:** `JSON`,
+      with one field: type **Text**, key `text`, value **Repeat Item**. No other field: a second
+      key is refused.
+   2. **Otherwise**: **Get Name** of **Repeat Item**. **URL Encode** the name. **Get Contents of
+      URL**. **URL:** `https://drop.example.com/api/v1/ingest?name=` followed by the encoded name
+      (put the **URL Encoded Text** variable right after the `=`; the whole URL must be one
+      line). **Method:** `POST`. **Headers:** the three below. **Request Body:** `File`, with
+      **Repeat Item** as the file.
+4. The three headers, on **both** Get Contents of URL actions. Header names are as written:
+   - `CF-Access-Client-Id`: the Client ID
+   - `CF-Access-Client-Secret`: the Client Secret
+   - `Authorization`: `Bearer ` and then the Drop token (the word `Bearer`, one space, the token)
+5. After each Get Contents of URL (inside the If and inside the Otherwise): **Get Dictionary
+   from Input**, then **Get Dictionary Value** for the key `error.message`, then **If** that
+   **has any value**: **Show Alert** with the value, then **Stop This Shortcut**. (An answer that
+   went through has no `error`, so the value is empty and nothing shows. Without **Stop This
+   Shortcut**, the notification of the next step would say "Sent to Drop" after an alert said
+   it was not.)
+6. After the repeat ends: **Show Notification** with the text `Sent to Drop`.
+
+Then, in the shortcut's details, turn on **Show in Share Sheet**.
+
+Using it: in Photos, Safari or any app, **Share**, **Send to Drop**. The notification says
+"Sent to Drop", and the feed shows the item with the sender "iPhone Shortcut". A web page from
+Safari arrives as a link item. A photo or file arrives as a file named after what Shortcuts
+calls it. The item is in the feed only: to send it on to a machine, use **Send to…** on its card.
+
+The limit is 99 MB per item through the Shortcut (the app allows 100 MB). Over it, the alert says
+"This is over 99 MB, too large for the Shortcut. Send it from the Drop app."
+
+The iCloud sync of Shortcuts carries the headers with their values to your other Apple devices.
+That is the one reason the Shortcut can only add to the feed.
+
+**Turning it off:** **Settings**, **Share from other apps**, **Turn off**, then **Turn off**
+again. The Shortcut stops working at once, and items already in the feed stay.
+
+### J6. Check, and what the errors mean
+
+Check the Shortcut without the phone first. On a computer, with your Client ID, Client Secret
+and a Drop token (J5, step 1; make a second token with **Replace token** if you did not keep
+one, and paste it into the Shortcut afterwards):
+
+```bash
+read -rs DROP_TOKEN   # paste the Drop token, Enter; nothing is shown
+H=(-H "CF-Access-Client-Id: <Client ID>" -H "CF-Access-Client-Secret: <Client Secret>" -H "Authorization: Bearer $DROP_TOKEN")
+curl -si -X POST "${H[@]}" -H "Content-Type: application/json" --data '{"text":"hello from curl"}' https://drop.example.com/api/v1/ingest
+echo "a file" > /tmp/ingest-check.txt
+curl -si -X POST "${H[@]}" -H "Content-Type: text/plain" --data-binary @/tmp/ingest-check.txt "https://drop.example.com/api/v1/ingest?name=ingest-check.txt"
+```
+
+Each answers `HTTP/2 201` and `{"item":{"id":"…","kind":"text","created_at":"…"}}` (`"kind":"file"`
+for the second). Both items appear in the feed from "iPhone Shortcut". Delete them from their
+cards.
+
+What this proves: Cloudflare accepts the service token and policy (J4), Drop accepts the saved
+Client ID and the Drop token, and the route takes a JSON text and a raw file named by `?name=`.
+What it cannot prove, because no real iPhone was available: how the Shortcuts app builds the
+two requests (the headers, the `JSON` and `File` bodies, the name of the file); that the key
+`error.message` finds the error in the answer; whether Shortcuts converts a photo (its size in
+Photos' info may differ from the item's, for example a HEIC photo made a JPEG); and the exact
+words of Shortcuts' own menus. Run J5's actions once from Photos and once from Safari, and
+compare with the table below if something fails.
+
+| What you see | Code | What to do |
+| --- | --- | --- |
+| A web page, a redirect or an Access error, not a message from Drop | none (Cloudflare) | The `CF-Access-Client-Id` or `CF-Access-Client-Secret` header is missing or wrong, or J4 step 2 is missing. Copy both from Drop again (J5, step 1) into the Shortcut. |
+| "Sign in through Cloudflare Access." | `signed_out` (401) | Drop saved no Client ID, or the Client ID in the sign-in token is not the saved one. Check Drop's **Settings**, **Share from other apps**, **Cloudflare service token** says "Saved on …" and that it is `drop-shortcut`'s Client ID. If it matches and curl still answers this, Cloudflare's token carries the Client ID under another name than the one Drop reads (`common_name`); that was taken from Cloudflare's documentation and not seen live. Say so in an issue, with a decoded `Cf-Access-Jwt-Assertion` header's claim names (not its values). |
+| "The Shortcut's Drop token is not valid. Create a new one in Drop's Settings." | `bad_token` (401) | The `Authorization` header is not `Bearer <token>` with the current token. The token was replaced, or the Shortcut turned off. In Drop on the phone, **Replace token**, **Copy Drop token** and paste it again. |
+| "Cross-site requests are not accepted." | `cross_site` (403) | The request carried a `Sec-Fetch-Site` header other than `none` or `same-origin`, as a request from a web page does. Run the Shortcut from the share sheet; do not open its URL in a browser. |
+| "The request did not come from this site." | `bad_origin` (403) | An `Origin` header other than `https://drop.example.com` was sent. The Shortcut should send none; remove any header of that name you added. |
+| "This content type is not accepted here." | `bad_content_type` (415) | More than one `Content-Type` header was sent. Remove the one you added by hand. |
+| "A text is sent as JSON {"text": "…"} and nothing else." | `bad_body` (422) | The JSON body is not valid JSON, or has a field other than `text`. Remove any other field. |
+| "A text has 1 to 1048576 characters." or "A text has no control characters but tabs and newlines." | `bad_text` (422) | The text is empty, over 1,048,576 characters, or holds control characters. |
+| "The name is not an acceptable file name." | `bad_name` (422) | The `?name=` is not one acceptable file name (a path, a dot-name or a reserved name), or appears twice. URL Encode it (J5) and give it once. |
+| "Not all of the body arrived, so nothing was stored." | `incomplete` (400) | The upload broke off, often on a weak connection. Run the Shortcut again; nothing was stored. |
+| "This is over 99 MB, too large for the Shortcut. Send it from the Drop app." | `too_large` (413) | The file is over 99 MB. Send it from the Drop app. |
+| "This request is too large." | `body_too_large` (413) | The text is far over the limit. |
+| "The server has no room left for this item." | `quota_exceeded` (507) | Drop's 20 GB is full. Delete items, or wait for expiry. |
+| "Too many uploads are unfinished; finish or cancel some first." | `too_many_uploads` (429) | Unfinished uploads from other devices hold the limit; they clear after a while. Try again later. |
+| Nothing at all, or "Sent to Drop" with no item in the feed | none | Shortcuts did not reach Drop, or the error step of J5 (5) is missing. Run the curl lines above; if they work, the Shortcut's headers or URL differ from what is written in J5. |
+
+### J7. Replacing, turning off, forgetting
+
+- **A new Drop token:** J5, step 1 (**Replace token**), then paste it into both headers.
+- **New Cloudflare values** (you made a new service token): J4 steps 1 to 3, then copy the new
+  values into the Shortcut's headers.
+- **Turn the Shortcut off:** J5, last paragraph. To take its access away at Cloudflare too,
+  delete the `Shortcut` policy and the `drop-shortcut` token (J4).
+
+### J8. Check (once, after the deploy)
+
+Android tablet:
+
+1. After J1, Drop opens from the launcher in a window of its own.
+2. After J3, the test notification arrives.
+3. A photo shared from Gallery: Drop shows **Shared to Drop**; **Add to feed** puts it in the
+   feed, and its size is the one Gallery shows.
+4. A video of about 100 MB: it appears, or Drop says "Drop could not take that share. Open Drop and
+   send it with +."
+5. From the desktop, a text sent **To:** the tablet gives a notification, and tapping it opens
+   the item.
+
+iPhone:
+
+1. After J2 and J3, the test notification arrives.
+2. From the desktop, a photo sent **To:** the iPhone gives a notification. Open it in the app,
+   **Save**, **Save Image**: the photo is in Photos.
+3. After your Access session has ended, open the app: **Sign in again** signs in inside the app.
+4. J5: share a photo from Photos to **Send to Drop**. The feed shows it from "iPhone Shortcut", and
+   its size matches Photos' info, or Shortcuts converted it. Share a page from Safari: a link
+   item appears. Share a video over 99 MB: the alert says it is too large for the Shortcut.
 
 ## Day-two
 

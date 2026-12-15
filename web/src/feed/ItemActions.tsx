@@ -1,12 +1,14 @@
-import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { ACTION_TIMEOUT_MS, api } from "../api/client";
-import { deleteErrorText } from "../api/deliveries";
-import type { Delivery, DeviceInfo, Item } from "../api/types";
+import { deleteErrorText, saveFailedText } from "../api/deliveries";
+import type { Delivery, DeviceInfo, Entry, Item } from "../api/types";
+import { canShareFiles, fetchAsFile } from "../lib/shareFile";
+import { thisBrowser } from "../lib/userAgent";
 import { deliverBody, deliverErrorText, type Target } from "../picker/target";
 import { ignoreRepeatedPress, ToPicker } from "../picker/ToPicker";
 import { CheckIcon, MoreIcon, TrashIcon } from "../ui/icons";
 import { showToast } from "../ui/Toast";
-import { downloadUrl, safeHttpUrl, singleFile, zipUrl } from "./itemInfo";
+import { baseName, downloadUrl, safeHttpUrl, singleFile, zipUrl } from "./itemInfo";
 
 /** How long "Copied" shows after a copy. */
 export const COPIED_MS = 1500;
@@ -14,17 +16,21 @@ export const COPIED_MS = 1500;
 /**
  * Copy, with "Copied" beside it, or (on a phone card) in the toast above the composer. `onError`
  * hears of a copy the browser refused (an insecure context, no permission); without it nothing is
- * said. `buttonRef` reaches the button, to give it focus.
+ * said. `buttonRef` reaches the button, to give it focus. `text` may be a function, for a secret
+ * kept in memory and never put in the page: it is read inside the press, so the copy is too.
  */
 export function CopyButton({
   text,
+  label = "Copy",
   className,
   toast,
   onError,
   buttonRef,
   describedBy,
 }: {
-  text: string;
+  text: string | (() => string);
+  /** The button's words; "Copy" unless the page has several. */
+  label?: string;
   className: string;
   toast: boolean;
   onError?: () => void;
@@ -41,7 +47,8 @@ export function CopyButton({
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(text);
+      // Called before anything is awaited: a browser allows the copy only inside the press.
+      await navigator.clipboard.writeText(typeof text === "function" ? text() : text);
       if (toast) showToast("Copied");
       else setCopied(true);
     } catch {
@@ -59,7 +66,7 @@ export function CopyButton({
         aria-describedby={describedBy}
         onClick={() => void copy()}
       >
-        Copy
+        {label}
       </button>
       {!toast && (
         <span className="copy-status" role="status">
@@ -205,11 +212,16 @@ export function ActionRow({
       ));
     }
   } else if (entry) {
-    actions.push((c) => (
-      <a key="download" className={c} href={downloadUrl(item, entry.idx)} download>
-        {wide ? "Download" : "Save"}
-      </a>
-    ));
+    // The share sheet on iPhone and iPad only; everywhere else Save is the download link.
+    if (!wide && thisBrowser().saveMode === "share" && canShareFiles()) {
+      actions.push((c) => <ShareSave key="download" item={item} entry={entry} className={c} onError={onError} />);
+    } else {
+      actions.push((c) => (
+        <a key="download" className={c} href={downloadUrl(item, entry.idx)} download>
+          {wide ? "Download" : "Save"}
+        </a>
+      ));
+    }
   } else {
     if (!preview && files) {
       actions.push((c) => (
@@ -258,6 +270,110 @@ export function ActionRow({
       )}
       {trailing}
     </div>
+  );
+}
+
+const isDomError = (e: unknown, name: string) => e instanceof DOMException && e.name === name;
+
+/** Refusals of the share sheet (the owner's own cancel aside) after which Save is the download link. */
+const SHARE_REFUSALS = 2;
+
+/**
+ * Save on an iPhone or iPad where the browser can share files: the file goes to the system share
+ * sheet (Save to Files, Photos, another app). The first press fetches it and shares at once; when
+ * the fetch took the tap's permission (`NotAllowedError`) the button becomes "Share <name>", holding
+ * the file, and the next press shares it. Closing the sheet (`AbortError`) changes nothing. A file
+ * the browser will not share (`canShare` says no once it is fetched), or a second refusal, turns the
+ * button into the ordinary download link, so Save always ends in a saved file.
+ */
+function ShareSave({
+  item,
+  entry,
+  className,
+  onError,
+}: {
+  item: Item;
+  entry: Entry;
+  className: string;
+  onError: (message: string | null) => void;
+}) {
+  const [held, setHeld] = useState<File | null>(null);
+  const [asLink, setAsLink] = useState(false);
+  const refusals = useRef(0);
+  const inFlight = useRef(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const linkRef = useRef<HTMLAnchorElement>(null);
+  const focusLink = useRef(false);
+  const name = baseName(entry.path);
+
+  useLayoutEffect(() => {
+    if (!asLink || !focusLink.current) return;
+    focusLink.current = false;
+    linkRef.current?.focus();
+  }, [asLink]);
+
+  const toLink = () => {
+    focusLink.current = document.activeElement === buttonRef.current;
+    setHeld(null);
+    setAsLink(true);
+  };
+
+  const sharable = (file: File) => {
+    try {
+      return navigator.canShare({ files: [file] });
+    } catch {
+      return false;
+    }
+  };
+
+  // `navigator.share` is called before this function's first await: inside the press, when held.
+  const share = async (file: File) => {
+    try {
+      await navigator.share({ files: [file] });
+      refusals.current = 0;
+      setHeld(null);
+    } catch (e) {
+      if (isDomError(e, "AbortError")) return;
+      if (++refusals.current >= SHARE_REFUSALS) toLink();
+      else if (isDomError(e, "NotAllowedError")) setHeld(file);
+      else onError(saveFailedText(name));
+    }
+  };
+
+  const press = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    onError(null);
+    try {
+      if (held) {
+        await share(held);
+        return;
+      }
+      let file: File;
+      try {
+        file = await fetchAsFile(item, entry);
+      } catch {
+        onError(saveFailedText(name));
+        return;
+      }
+      if (sharable(file)) await share(file);
+      else toLink();
+    } finally {
+      inFlight.current = false;
+    }
+  };
+
+  if (asLink) {
+    return (
+      <a key="link" ref={linkRef} className={className} href={downloadUrl(item, entry.idx)} download>
+        Save
+      </a>
+    );
+  }
+  return (
+    <button key="share" ref={buttonRef} type="button" className={className} onKeyDown={ignoreRepeatedPress} onClick={() => void press()}>
+      {held ? `Share ${name}` : "Save"}
+    </button>
   );
 }
 

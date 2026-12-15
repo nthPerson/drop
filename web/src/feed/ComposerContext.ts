@@ -1,6 +1,7 @@
 import { createContext, useMemo, useRef, type RefObject } from "react";
 import { isUlid } from "../lib/ids";
 import type { Target } from "../picker/target";
+import type { SendOutcome } from "../share/outbox";
 
 /** The type a dragged card carries (desktop only); its value is the item's id. */
 export const ITEM_TYPE = "application/x-drop-item";
@@ -68,9 +69,14 @@ export interface ComposerApi {
   sendDropped(dt: DataTransfer, to: Target): void;
   /** Changes the composer's "To:" choice, which sticks. */
   setTarget(t: Target): void;
+  /**
+   * Sends loose files to `to` as the composer sends picked ones, with their pending cards, and says
+   * how it ended (`SendOutcome`); a send the owner cancels is `cancelled`. For the share outbox.
+   */
+  sendFiles(files: File[], to: Target): Promise<SendOutcome>;
 }
 
-const NOTHING: ComposerApi = { sendDropped: () => {}, setTarget: () => {} };
+const NOTHING: ComposerApi = { sendDropped: () => {}, setTarget: () => {}, sendFiles: async () => "retry" };
 
 /**
  * The composer's `ComposerApi`, for the machine list (a drop on a machine) and the machine page
@@ -88,6 +94,8 @@ export function useComposerBridge(): { api: ComposerApi; handle: RefObject<Compo
     () => ({
       sendDropped: (dt, to) => handle.current?.sendDropped(dt, to),
       setTarget: (t) => handle.current?.setTarget(t),
+      // No composer mounted: the files stay where they are, for a later try.
+      sendFiles: (files, to) => handle.current?.sendFiles(files, to) ?? Promise.resolve("retry"),
     }),
     [],
   );

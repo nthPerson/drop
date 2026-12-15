@@ -129,7 +129,7 @@ test('"Send something here" calls onSendHere with the machine', () => {
 });
 
 test('"Send something here" points the composer at the machine\'s inbox, else its first folder', () => {
-  const composer: ComposerApi = { sendDropped: vi.fn(), setTarget: vi.fn() };
+  const composer: ComposerApi = { sendDropped: vi.fn(), setTarget: vi.fn(), sendFiles: vi.fn() };
   const noInbox = makeDevice({ ...THINKPAD, agent: { ...THINKPAD.agent!, roots: [DOWNLOADS] } });
   for (const [machine, root] of [[THINKPAD, "inbox"], [noInbox, "downloads"]] as const) {
     const { unmount } = render(
