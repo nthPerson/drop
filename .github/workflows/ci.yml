@@ -64,7 +64,7 @@ jobs:
             web/playwright-report/
             web/test-results/
           retention-days: 14
-  deploy:
+  deploy-scripts:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -80,7 +80,7 @@ jobs:
           DROP_OWNER_EMAILS: owner@example.com
           TUNNEL_TOKEN: dummy-token
   image:
-    needs: [python, web, e2e, deploy]
+    needs: [python, web, e2e, deploy-scripts]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -104,3 +104,12 @@ jobs:
           tags: |
             ${{ env.IMAGE }}:${{ github.sha }}
             ${{ env.IMAGE }}:main
+  # Deploys the image just built. Off until the repository variable DEPLOY_ENABLED is "true"
+  # (docs/SETUP.md, Part F); set it to anything else to pause automatic deploys.
+  production:
+    needs: [image]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      sha: ${{ github.sha }}
+    secrets: inherit

@@ -117,11 +117,11 @@ Over Tailscale SSH, as the user that runs Docker. `sudo` is needed only in step 
    means what it says: an expired item must not live on in a backup. Drop's own nightly snapshots
    in `/srv/drop/snapshots` are separate (see Day-two). Check your restic configuration and
    confirm `/srv/drop` is neither a backup path nor under one that is not excluded.
-3. Copy the four stack files (`compose.yml`, `deploy.sh`, `restore.sh` and `.env.example`) into
-   `/srv/drop-stack`. From your development machine:
+3. Copy the five stack files (`compose.yml`, `deploy.sh`, `restore.sh`, `ci-deploy.sh` and
+   `.env.example`) into `/srv/drop-stack`. From your development machine:
 
    ```bash
-   scp deploy/compose.yml deploy/deploy.sh deploy/restore.sh deploy/.env.example lark-server:/srv/drop-stack/
+   scp deploy/compose.yml deploy/deploy.sh deploy/restore.sh deploy/ci-deploy.sh deploy/.env.example lark-server:/srv/drop-stack/
    ```
 
    Then on `lark-server`:
@@ -163,14 +163,17 @@ cd /srv/drop-stack
 ./deploy.sh <tag>
 ```
 
-Expect `app healthy on tag <tag> (previous tag: none)` on the first run. If compose.yml or
-deploy.sh changed in the repository, copy them again (step C3) before deploying. After the first
+Expect `app healthy on tag <tag> (previous tag: none)` on the first run. If a stack file changed
+in the repository, copy them again (step C3) before deploying. Once Part F is set up, every green
+push to `main` runs this for you. After the first
 deploy, the tunnel in the Cloudflare dashboard turns **Healthy**.
 
 ### D2. Smoke test (every deploy)
 
-Run it from a machine on the plain internet, not through the tailnet: a laptop on a phone hotspot,
-for example. It needs `bash` and `curl`.
+Run it from any machine with `bash` and `curl`, a tailnet member included. What matters is that
+`drop.nthperson.dev` resolves to Cloudflare there and not straight to the host, and the test
+proves that itself: only Cloudflare Access answers with a redirect to your team's login, so a
+request that went around Cloudflare fails its check.
 
 ```bash
 export DROP_ACCESS_TEAM_DOMAIN=<your-team>.cloudflareaccess.com
@@ -187,10 +190,21 @@ Four unauthenticated checks (`/`, `/api/v1/items`, `/healthz` and `/readyz` each
 is reachable without the login, or the tunnel or Access is misconfigured: do not use the service
 until it passes.
 
-For the authenticated check, sign in to `https://drop.nthperson.dev` in a browser, open the
-developer tools, **Application** (Chrome) or **Storage** (Firefox), **Cookies**, copy the value of
-`CF_Authorization`, and pass it as the second argument. Type it without leaving it in your shell
-history:
+The authenticated check needs your Access token for this application. The surest way is
+`cloudflared` on the machine running the test: the first command opens a browser to sign in, the
+second hands the token to the script without it ever appearing on screen or in your shell history.
+
+```bash
+cloudflared access login https://drop.nthperson.dev
+./deploy/smoke.sh https://drop.nthperson.dev "CF_Authorization=$(cloudflared access token -app=https://drop.nthperson.dev)"
+```
+
+Without `cloudflared`, copy the cookie from a browser: sign in to `https://drop.nthperson.dev`,
+open the developer tools, **Application** (Chrome) or **Storage** (Firefox), **Cookies**. The list
+has two sites that each hold a cookie named `CF_Authorization`: choose
+**`https://drop.nthperson.dev`**, not `https://<your-team>.cloudflareaccess.com` (that one is the
+team's own session and Access refuses it here). Copy the whole value and pass it as the second
+argument, typed so that it stays out of your shell history. Run both lines in the same terminal:
 
 ```bash
 read -rs -p 'CF_Authorization value: ' CFA && echo
@@ -199,7 +213,11 @@ unset CFA
 ```
 
 It then also checks that `GET /api/v1/me` answers 200 with `Cache-Control: private, no-store` and
-no `CF-Cache-Status: HIT`. The script never prints the cookie.
+no `CF-Cache-Status: HIT`. The script never prints the cookie. If this check fails with
+`expected 200, got 302`, Cloudflare Access refused the cookie before the request reached the host,
+and a `HINT` line says what is wrong with it: empty, cut short, the team site's cookie, expired, or
+another application's. `got 401` means the app refused it; `docker compose logs app` on the host
+then has a line `access denied: <reason>`.
 
 ## Part E: Acceptance checklist (once, after the first deploy)
 
@@ -230,6 +248,106 @@ no `CF-Cache-Status: HIT`. The script never prints the cookie.
 6. Open the zip of a downloaded folder in Windows Explorer, in macOS Finder and in the iOS Files
    app; each shows the same tree, names intact. Send a photo from the iPhone and check that its
    card shows a thumbnail.
+
+## Part F: Automatic deploys (once)
+
+After this, every push to `main` that passes CI is deployed: the `production` job joins your
+tailnet, makes one SSH request to `lark-server`, and runs the smoke test. The **Run workflow**
+button of the `deploy` workflow deploys a commit you choose, which is also how to roll back.
+
+What the automation may do is deliberately narrow:
+
+- The SSH key it uses can run one command on the host, `/srv/drop-stack/ci-deploy.sh`, and
+  nothing else: no shell, no file copy, no port forwarding.
+- That command accepts one request, "deploy this commit", and the commit must have an image.
+- It never changes the stack files. It compares the host's `compose.yml`, `deploy.sh`,
+  `restore.sh` and `ci-deploy.sh` with the commit being deployed, and if one differs it stops
+  before changing anything (exit 3). Copy the files by hand (step C3), then re-run the job.
+- If the new version is not healthy after 60 seconds, it deploys the version that was running
+  before and fails the job (exit 5), so GitHub emails you and Drop stays up.
+
+### F1. The deploy key (on `lark-server`)
+
+1. `ci-deploy.sh` must be in `/srv/drop-stack` (step C3 copies it).
+2. Make a key pair that is used for nothing else, with no passphrase:
+
+   ```bash
+   ssh-keygen -t ed25519 -N '' -C drop-ci-deploy -f ~/drop-ci-deploy
+   ```
+
+3. Allow the public half to run the one command, and only from tailnet addresses. This is one
+   line appended to `~/.ssh/authorized_keys`:
+
+   ```bash
+   printf 'command="/srv/drop-stack/ci-deploy.sh",restrict,from="100.64.0.0/10,fd7a:115c:a1e0::/48" %s\n' "$(cat ~/drop-ci-deploy.pub)" >> ~/.ssh/authorized_keys
+   ```
+
+4. Check the lock from another tailnet machine, with the private key copied there for the
+   moment: any command you send is refused by the script.
+
+   ```bash
+   ssh -i drop-ci-deploy -o IdentitiesOnly=yes robert@<lark-server tailnet IP> id
+   ```
+
+   Expect `ci-deploy: request not understood: ...` and no output of `id`.
+
+### F2. Tailscale
+
+The runner joins the tailnet as a short-lived device tagged `tag:ci`, the same tag LARK's deploy
+uses, so the existing access rule from `tag:ci` to `lark-server` port 22 covers it. It needs an
+OAuth client: **Tailscale admin console**, **Settings**, **OAuth clients**, **Generate OAuth
+client**, scope **Auth Keys: Write**, tag `tag:ci`. Note the client id and the secret (the secret
+is shown once). LARK's client works too if you still have its secret.
+
+### F3. GitHub
+
+1. **Settings**, **Environments**, **New environment**, name `production`. Under **Deployment
+   branches and tags** choose **Selected branches and tags** and add `main`. Only runs on `main`
+   can then read the secrets below, whatever a workflow file on another branch says.
+2. In that environment, add five **secrets**:
+
+   | Secret | Value |
+   | --- | --- |
+   | `TS_OAUTH_CLIENT_ID` | the OAuth client id from F2 |
+   | `TS_OAUTH_SECRET` | the OAuth client secret from F2 |
+   | `DEPLOY_SSH_KEY` | the whole private key file `~/drop-ci-deploy` from F1 |
+   | `DEPLOY_SSH_TARGET` | `robert@<lark-server tailnet IP>` |
+   | `DEPLOY_SSH_KNOWN_HOSTS` | the output of `ssh-keyscan -t ed25519 <lark-server tailnet IP>`, run on a tailnet machine |
+
+   Then delete the private key file from every disk it was on: GitHub holds the only copy.
+3. **Settings**, **Secrets and variables**, **Actions**, **Variables**, add three **repository
+   variables**:
+
+   | Variable | Value |
+   | --- | --- |
+   | `DROP_PUBLIC_ORIGIN` | `https://drop.nthperson.dev` |
+   | `DROP_ACCESS_TEAM_DOMAIN` | `<your-team>.cloudflareaccess.com` |
+   | `DEPLOY_ENABLED` | `true` |
+
+   `DEPLOY_ENABLED` is the switch: with any other value, or unset, pushes to `main` build the image
+   and deploy nothing.
+
+### F4. First run
+
+**Actions**, **deploy**, **Run workflow**, branch `main`, and for `sha` the commit that is running
+now (`git rev-parse origin/main`). Expect the `Deploy on the host` step to print
+`ci-deploy: stack files match commit ...`, `app healthy on tag ...` and `ci-deploy: deployed ...`,
+then four `PASS` lines from the smoke test.
+
+When the `Deploy on the host` step fails, its last `ci-deploy:` line says why. The exit status
+means:
+
+| Exit | Meaning | What to do |
+| --- | --- | --- |
+| 3 | a stack file on the host differs from the commit; nothing changed | copy the files (step C3), re-run the job |
+| 4 | no image for that commit; nothing changed | check the `image` job of that commit's CI run |
+| 5 | the new version was not healthy; the previous one is running again | read the `app log` lines in the step's output |
+| 6 | not healthy, and nothing to go back to: Drop is down | `docker compose logs app` on the host, then `./deploy.sh <a good tag>` |
+| 7 | another deploy was running | re-run the job |
+| 255 | SSH could not connect | check the tailnet rule for `tag:ci` and the three `DEPLOY_SSH_*` secrets |
+
+To roll back by hand, run the `deploy` workflow with an earlier commit. To pause automatic deploys,
+set `DEPLOY_ENABLED` to `false`.
 
 ## Day-two
 
