@@ -61,6 +61,25 @@ def policy_files(agent_environ, agent_home):
     return SimpleNamespace(inbox=inbox, downloads=downloads, config=config)
 
 
+@pytest.fixture
+def fresh_status(agent_environ):
+    """`write(**fields)`: writes `<DROP_CONFIG_DIR>/agent/status.json` as a running, connected
+    systemd agent would (this process's pid, heartbeat now), with `fields` over those."""
+    import os
+
+    from drop.agent.files import agent_files
+    from drop.agent.status import write_status
+    from drop.common.timeutil import now_utc
+
+    def write(**fields):
+        path = agent_files(Path(agent_environ["DROP_CONFIG_DIR"])).status
+        write_status(path, **{"pid": os.getpid(), "runs_as": "systemd", "connected": True,
+                              "heartbeat_at": now_utc(), **fields})
+        return path
+
+    return write
+
+
 AGENT_URL = "http://127.0.0.1:8761"
 
 

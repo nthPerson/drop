@@ -41,7 +41,8 @@ def test_enroll_then_doctor_passes(cli, conn, tmp_path):
         assert stat.S_IMODE((tmp_path / "cfg" / "token").stat().st_mode) == 0o600
     d = cli("doctor", "--json")
     assert d.code == 0 and [c["name"] for c in d.out["checks"]] == [
-        "config", "server", "token", "version", "clock"] and all(c["ok"] for c in d.out["checks"])
+        "config", "server", "token", "version", "clock", "agent_config", "agent", "presence"] \
+        and all(c["ok"] for c in d.out["checks"])
 
 
 def test_enroll_output_and_config(cli, conn, tmp_path):
@@ -363,7 +364,8 @@ def test_doctor_when_not_enrolled(cli):
     d = cli("doctor", "--json")
     assert (d.code, d.out["ok"], d.out["error"]["code"]) == (3, False, "not_enrolled")
     assert d.out["checks"][0]["detail"]
-    assert [c["name"] for c in d.out["checks"]] == ["config", "server", "token", "version", "clock"]
+    assert [c["name"] for c in d.out["checks"]] == ["config", "server", "token", "version", "clock",
+                                                    "agent_config", "agent", "presence"]
     assert not any(c["ok"] for c in d.out["checks"])
 
 
@@ -381,7 +383,7 @@ def test_doctor_reports_an_old_client(enrolled_cli, monkeypatch):
     monkeypatch.setattr("drop.cli.cmd_basic.VERSION", "0.1.0")
     d = enrolled_cli("doctor", "--json")
     assert (d.code, d.out["error"]["code"]) == (5, "client_too_old")
-    assert [c["ok"] for c in d.out["checks"]] == [True, True, True, False, True]
+    assert [c["ok"] for c in d.out["checks"]] == [True, True, True, False, True, True, True, True]
 
 
 def test_doctor_reports_a_newer_server_and_stays_ok(enrolled_cli, monkeypatch):
@@ -413,12 +415,12 @@ def test_doctor_checks_the_clock(enrolled_cli, tailnet_app, tmp_path):
     code, out = _cli_with_server_clock(tailnet_app, tmp_path / "cfg",
                                        datetime(2020, 1, 1, tzinfo=UTC))
     assert (code, out["ok"], out["error"]["code"]) == (5, False, "clock_skew")
-    assert [c["ok"] for c in out["checks"]] == [True, True, True, True, False]
+    assert [c["ok"] for c in out["checks"]] == [True, True, True, True, False, True, True, True]
 
 
 def test_doctor_human_output_has_a_line_per_check(enrolled_cli):
     d = enrolled_cli("doctor")
-    assert d.code == 0 and len(d.out.splitlines()) == 5
+    assert d.code == 0 and len(d.out.splitlines()) == 8
 
 
 def test_machines_lists_live_devices(enrolled_cli, client):

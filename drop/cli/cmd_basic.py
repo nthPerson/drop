@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import platform
 import socket
 from datetime import UTC, datetime
@@ -10,6 +11,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from drop.agent import policy as agent_policy
+from drop.agent.files import agent_files
+from drop.agent.service import HEARTBEAT_FRESH_S, heartbeat_age
+from drop.agent.status import ERROR_CODE, read_status
+from drop.cli import cmd_agent
 from drop.cli.api import ApiClient, bad_response, response_json
 from drop.cli.config import (
     ClientConfig,
@@ -37,7 +43,9 @@ LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 PREVIEW_CHARS = 200
 HUMAN_PREVIEW_CHARS = 60
 MAX_CLOCK_SKEW_S = 300
-DOCTOR_CHECKS = ("config", "server", "token", "version", "clock")
+DOCTOR_CHECKS = ("config", "server", "token", "version", "clock", "agent_config", "agent",
+                 "presence")
+NO_AGENT = "No agent on this machine."
 
 
 def register(subparsers: Any) -> None:
@@ -233,6 +241,7 @@ class _Doctor:
         self.server_ok = False
         self.date: str | None = None  # the server's Date header
         self.me: dict[str, Any] | None = None
+        self.has_agent = False  # `agent.toml` exists (set by the agent_config check)
 
     def config(self) -> str:
         cfg = self.ctx.config()
@@ -311,6 +320,131 @@ class _Doctor:
                            hint="Set this machine's clock, ideally from network time.")
         return f"Within {round(skew)} s of the server's clock."
 
+    # The agent's three checks need the token check (`self.me`), so on a machine that is not
+    # enrolled they fail with every other; a machine without `agent.toml` has no agent to check.
+
+    def _config_dir(self) -> Path:
+        return Path(os.path.abspath(self.ctx.config_dir()))
+
+    def agent_config(self) -> str:
+        if self.me is None:
+            raise _NotChecked
+        config_dir = self._config_dir()
+        try:
+            policy = agent_policy.load_policy(config_dir, environ=self.ctx.environ)
+        except agent_policy.PolicyError as error:
+            if error.code == "agent_not_configured":
+                return NO_AGENT
+            self.has_agent = True
+            raise cmd_agent.policy_error(error, config_dir) from None
+        self.has_agent = True
+        if policy.problems:  # sentences naming paths: shown here, never logged
+            raise CliError("unusable_root", " ".join(policy.problems), exit_code=EXIT_REFUSED,
+                           hint="See the roots: drop agent roots")
+        return f"Deliveries may go into {', '.join(policy.roots)}."
+
+    def agent(self) -> str:
+        if self.me is None:
+            raise _NotChecked
+        if not self.has_agent:
+            return NO_AGENT
+        status = read_status(agent_files(self._config_dir()).status)
+        now = datetime.now(UTC)
+        if status is None:
+            raise _agent_not_running("The agent has not run on this machine.")
+        if status.get("stopped_at"):
+            raise _agent_not_running("The agent has stopped.")
+        age = heartbeat_age(status, now)
+        if age is None or age > HEARTBEAT_FRESH_S:
+            since = "" if age is None else f" ({_age(status['heartbeat_at'], now)} ago)"
+            raise _agent_not_running(f"The agent's last heartbeat is too old{since}: it is not "
+                                     "running, or it is stuck.")
+        if status.get("connected") is not True:
+            last = status.get("last_error")
+            known = isinstance(last, str) and ERROR_CODE.fullmatch(last)
+            raise CliError("agent_offline", "The agent runs but is not connected to the server"
+                           + (f" (last error: {last})." if known else "."),
+                           exit_code=EXIT_REFUSED,
+                           hint="It keeps trying. Check the server above, and the agent's log.")
+        runs_as = status.get("runs_as")
+        how = f" ({runs_as})" if runs_as in cmd_agent.RUNS_AS else ""
+        started = _clock_time(status.get("started_at"), now)
+        detail = (f"running since {started}{how}" if started else f"running{how}") + ", connected"
+        if status.get("previous_unclean_stop") is True:
+            detail += "; came back after an unclean stop"
+        booted = _wsl_boot() if _is_wsl() else None
+        if booted is not None:
+            detail += f"; WSL up since {_clock_time(booted, now)}"
+        problems = status.get("problems")  # its sentences name paths: shown, never logged
+        if isinstance(problems, list) and problems and all(isinstance(p, str) for p in problems):
+            detail += "; it reports: " + _bounded(problems)
+        return detail
+
+    def presence(self) -> str:
+        if self.me is None or self.api is None or self.cfg is None:
+            raise _NotChecked
+        if not self.has_agent:
+            return NO_AGENT
+        devices = self.api.get_json("/api/v1/devices").get("devices")
+        this = next((d for d in devices if isinstance(d, dict)
+                     and d.get("id") == self.cfg.device_id), None) \
+            if isinstance(devices, list) else None
+        if this is None:
+            raise bad_response()
+        if this.get("online") is True:
+            return f"The server sees {self.me['device']['name']} online."
+        raise CliError("machine_offline", "The server does not see this machine online: no agent "
+                       "of it is connected.", exit_code=EXIT_REFUSED,
+                       hint="See the agent check above.")
+
+
+MAX_PROBLEMS = 10
+MAX_PROBLEM_CHARS = 300
+
+
+def _bounded(sentences: list[str]) -> str:
+    """At most `MAX_PROBLEMS` sentences, each cut to `MAX_PROBLEM_CHARS`: the status file is
+    read as found, and a damaged one must not flood the terminal."""
+    shown = [s if len(s) <= MAX_PROBLEM_CHARS else s[:MAX_PROBLEM_CHARS - 1] + "…"
+             for s in sentences[:MAX_PROBLEMS]]
+    rest = len(sentences) - len(shown)
+    return " ".join(shown) + (f" … and {rest} more." if rest else "")
+
+
+def _agent_not_running(message: str) -> CliError:
+    return CliError("agent_not_running", message, exit_code=EXIT_REFUSED,
+                    hint="Start it: drop agent service start (the first time: drop agent service "
+                         "install).")
+
+
+def _clock_time(when: str | datetime | None, now: datetime) -> str | None:
+    """`when` in local time: HH:MM today, else with the date; None when it is not a time."""
+    if isinstance(when, str):
+        try:
+            when = from_iso(when)
+        except ValueError:
+            return None
+    if not isinstance(when, datetime):
+        return None
+    local = when.astimezone()
+    return local.strftime("%H:%M" if local.date() == now.astimezone().date() else "%Y-%m-%d %H:%M")
+
+
+PROC_STAT = Path("/proc/stat")
+
+
+def _wsl_boot(path: Path = PROC_STAT) -> datetime | None:
+    """When the kernel started (`btime` in `/proc/stat`). WSL stops when Windows has no use for
+    it, and the agent with it; this says when it last came up."""
+    try:
+        for line in path.read_text(encoding="ascii").splitlines():
+            name, _, value = line.partition(" ")
+            if name == "btime":
+                return datetime.fromtimestamp(int(value), UTC)
+    except (OSError, ValueError):
+        pass
+    return None
+
 
 def doctor(args: argparse.Namespace, ctx: Context) -> Result:
     state = _Doctor(ctx)
@@ -325,7 +459,7 @@ def doctor(args: argparse.Namespace, ctx: Context) -> Result:
             detail, ok = e.message, False
             first = first or e
         checks.append({"name": name, "ok": ok, "detail": detail})
-    lines = [f"{'ok' if c['ok'] else 'FAIL':<4}  {c['name']:<7}  {c['detail']}" for c in checks]
+    lines = [f"{'ok' if c['ok'] else 'FAIL':<4}  {c['name']:<12}  {c['detail']}" for c in checks]
     if first is None:
         return Result({"checks": checks}, lines)
     if first.hint:

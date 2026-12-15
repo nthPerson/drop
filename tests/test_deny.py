@@ -285,3 +285,39 @@ def test_a_commondir_repository_layout_is_refused(tmp_path, rels, existing):
 ])
 def test_part_of_a_commondir_layout_passes(tmp_path, rels, existing):
     deny.check(tmp_path, rels, (), existing=existing)
+
+
+class _Recording(dict):
+    """A mapping that records every variable name looked up in it."""
+
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        self.read: set[str] = set()
+
+    def get(self, key, default=None):
+        self.read.add(key)
+        return super().get(key, default)
+
+    def __getitem__(self, key):
+        self.read.add(key)
+        return super().__getitem__(key)
+
+    def __contains__(self, key):
+        self.read.add(key)
+        return super().__contains__(key)
+
+    def items(self):
+        raise AssertionError("builtin_paths reads every variable on Linux")
+
+    keys = values = __iter__ = items
+
+
+def test_builtin_paths_on_linux_reads_only_the_variables_it_names():
+    # The systemd unit carries exactly these (drop.agent.service), so the agent's deny list
+    # matches the one a terminal sees: a variable read here and not named there would differ.
+    environ = _Recording({"XDG_CONFIG_HOME": "/x/c", "XDG_DATA_HOME": "/x/d", "ZDOTDIR": "/x/z"})
+    deny.builtin_paths(platform="linux", home=LINUX_HOME, environ=environ,
+                       config_dir=PurePosixPath("/home/o/.config/drop"))
+    names = {name for name, _ in deny.POSIX_VARIABLES}
+    assert environ.read and environ.read <= names
+    assert {"XDG_CONFIG_HOME", "XDG_DATA_HOME", "ZDOTDIR"} <= names

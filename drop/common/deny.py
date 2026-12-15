@@ -43,6 +43,11 @@ _CONFIG = ("drop", "git", "fish", "autostart", "systemd", "environment.d", "powe
 _DATA = ("systemd", "applications")
 _POSIX_HOME = (".pam_environment", ".xprofile", ".xsessionrc", ".local/bin", "bin")
 _WINDOWS_PROFILES = ("Documents/WindowsPowerShell", "Documents/PowerShell")
+# (environment variable, folders below it) off Windows. These are all the variables the list
+# reads there: the agent's systemd unit carries each of them (`drop.agent.service`), so the
+# agent protects what `drop agent roots` in a terminal protects.
+POSIX_VARIABLES = (("XDG_CONFIG_HOME", _CONFIG), ("XDG_DATA_HOME", _DATA),
+                   ("ZDOTDIR", _ZSH_START_UP))
 # (environment variable, folders below it)
 _WINDOWS_VARIABLES = (
     ("APPDATA", ("Microsoft/Windows/Start Menu", "Microsoft/Windows/SendTo")),
@@ -76,8 +81,7 @@ def builtin_paths(*, platform: str, home: PurePath, environ: Mapping[str, str],
     if home_abs is not None:
         entries += [_below(home_abs, ".local/share/" + rel) for rel in _DATA]
         entries += [_below(home_abs, rel) for rel in _POSIX_HOME]
-    for variable, rels in (("XDG_CONFIG_HOME", _CONFIG), ("XDG_DATA_HOME", _DATA),
-                           ("ZDOTDIR", _ZSH_START_UP)):
+    for variable, rels in POSIX_VARIABLES:
         base = _variable(environ, variable, flavour)
         if base is not None:
             entries += [_below(base, rel) for rel in rels]

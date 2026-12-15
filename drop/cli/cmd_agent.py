@@ -15,6 +15,7 @@ from typing import Any
 
 from drop.agent import deliver
 from drop.agent import policy as agent_policy
+from drop.agent import service as agent_service
 from drop.agent.api import AgentApi
 from drop.agent.files import agent_files
 from drop.agent.journal import Journal
@@ -70,6 +71,10 @@ def register(subparsers: Any) -> None:
     p.add_argument("--runs-as", choices=RUNS_AS, default="foreground",
                    help="what started it: the systemd user unit, the Windows Startup folder, or "
                         "a person (the default)")
+    p.add_argument("--token-store", choices=("file",),
+                   help="read the token from the file store, as DROP_TOKEN_STORE=file does")
+    p.add_argument("--config-dir", metavar="DIR",
+                   help="use this configuration folder, as DROP_CONFIG_DIR=DIR does")
     p.set_defaults(func=run)
 
     alias = _leaf(actions, "alias", "other names this machine answers to")
@@ -79,6 +84,16 @@ def register(subparsers: Any) -> None:
         p = _leaf(alias_actions, name, text)
         p.add_argument("name", metavar="NAME")
         p.set_defaults(func=func)
+
+    svc = _leaf(actions, "service", "run the agent at logon: a systemd user unit or a Startup "
+                                    "shortcut")
+    svc_actions = svc.add_subparsers(dest="service_action", metavar="ACTION", required=True)
+    for name, text in (("install", "install the service and (re)start the agent"),
+                       ("uninstall", "stop the agent and remove the service"),
+                       ("start", "start the agent"),
+                       ("stop", "stop the agent (it finishes the delivery in hand first)"),
+                       ("status", "say whether the service is installed and the agent runs")):
+        _leaf(svc_actions, name, text).set_defaults(func=service_command)
 
 
 def _leaf(actions: Any, name: str, text: str) -> argparse.ArgumentParser:
@@ -96,7 +111,7 @@ def _config_dir(ctx: Context) -> Path:
     return Path(os.path.abspath(ctx.config_dir()))
 
 
-def _policy_error(error: agent_policy.PolicyError, config_dir: Path) -> CliError:
+def policy_error(error: agent_policy.PolicyError, config_dir: Path) -> CliError:
     path = config_dir / agent_policy.AGENT_FILE
     if error.code == "agent_not_configured":
         return CliError("agent_not_configured",
@@ -115,7 +130,7 @@ def _load(ctx: Context) -> tuple[agent_policy.AgentConfig, agent_policy.Policy]:
         cfg = agent_policy.read_config(config_dir)
         return cfg, agent_policy.load_policy(config_dir, environ=ctx.environ)
     except agent_policy.PolicyError as error:
-        raise _policy_error(error, config_dir) from None
+        raise policy_error(error, config_dir) from None
 
 
 def _save(ctx: Context, cfg: agent_policy.AgentConfig) -> None:
@@ -320,10 +335,42 @@ def alias_remove(args: argparse.Namespace, ctx: Context) -> Result:
     return Result({"aliases": aliases}, [line])
 
 
+# --- service ---------------------------------------------------------------------------------
+
+
+def service_command(args: argparse.Namespace, ctx: Context) -> Result:
+    """`drop agent service ACTION`; never asks anything. `install` first checks that the agent
+    has what it needs to run (an enrolment and `agent.toml`), so it never installs an agent that
+    would only exit."""
+    environ = dict(ctx.environ)
+    if environ.get("DROP_CONFIG_DIR"):  # the service does not run in this folder
+        environ["DROP_CONFIG_DIR"] = str(_config_dir(ctx))
+    svc = agent_service.service_for(sys.platform, environ=environ, config_dir=_config_dir(ctx))
+    action = args.service_action
+    if action == "install":
+        ctx.config()
+        _load(ctx)
+        report = svc.install()
+    elif action == "uninstall":
+        report = svc.uninstall()
+    elif action == "start":
+        report = svc.start()
+    elif action == "stop":
+        report = svc.stop()
+    else:
+        report = svc.status()
+    return Result(report, [report["detail"]])
+
+
 # --- run -------------------------------------------------------------------------------------
 
 
 def run(args: argparse.Namespace, ctx: Context) -> Result:
+    # A Startup shortcut cannot set these variables itself.
+    if args.token_store == "file":
+        ctx.environ = {**ctx.environ, "DROP_TOKEN_STORE": "file"}
+    if args.config_dir:
+        ctx.environ = {**ctx.environ, "DROP_CONFIG_DIR": args.config_dir}
     config_dir = _config_dir(ctx)
     _, policy = _load(ctx)
     api = ctx.api()
