@@ -31,6 +31,23 @@ def write_atomically(path: Path, text: str, *, newline: str | None = None) -> No
         raise
 
 
+def fsync_dir(path: Path) -> None:
+    """Make the names just created, renamed or replaced in the folder `path` durable. POSIX only:
+    on Windows, and on a filesystem that refuses, it does nothing."""
+    if sys.platform == "win32":
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 class PartialMove(OSError):
     """The destination name was claimed, then the move failed: `dst` may hold part of `src`."""
 

@@ -1,13 +1,19 @@
 import json
+import logging
 import os
+import shutil
+import subprocess
 import sys
+import time
 from datetime import timedelta
 
 import pytest
 
 from drop.agent import journal as journal_module
+from drop.agent.files import agent_files
 from drop.agent.journal import Journal, JournalEntry
 from drop.agent.lock import AgentLock
+from drop.agent.log import AGENT_LOGGER, open_log
 from drop.agent.model import DeliveryResult
 from drop.agent.status import read_status, write_status
 from drop.cli.main import main
@@ -21,13 +27,40 @@ def test_second_agent_refuses_to_start(tmp_path):
     a, b = AgentLock(tmp_path / "agent.lock"), AgentLock(tmp_path / "agent.lock")
     assert a.acquire() and not b.acquire()
     a.release(); assert b.acquire()
+    b.release()
 
 
 def test_the_lock_is_held_until_released_and_releasing_twice_is_harmless(tmp_path):
     a = AgentLock(tmp_path / "agent" / "agent.lock")  # the folder is made on first use
     assert a.acquire() and a.acquire()
     a.release(); a.release()
-    assert AgentLock(tmp_path / "agent" / "agent.lock").acquire()
+    c = AgentLock(tmp_path / "agent" / "agent.lock")
+    assert c.acquire()
+    c.release()
+
+
+def test_a_lock_is_freed_when_its_holder_dies(tmp_path):
+    path = tmp_path / "agent.lock"
+    hold = ("import sys, time; from pathlib import Path; from drop.agent.lock import AgentLock; "
+            "assert AgentLock(Path(sys.argv[1])).acquire(); print('held', flush=True); "
+            "time.sleep(60)")
+    child = subprocess.Popen([sys.executable, "-c", hold, str(path)], stdout=subprocess.PIPE,
+                             text=True)
+    mine = AgentLock(path)
+    try:
+        assert child.stdout.readline().strip() == "held"
+        assert not mine.acquire()
+        child.kill()
+        child.wait(10)
+        deadline = time.monotonic() + 10  # Windows may free a dead process's lock a little late
+        while not mine.acquire():
+            assert time.monotonic() < deadline, "the dead holder's lock was never freed"
+            time.sleep(0.1)
+    finally:
+        mine.release()
+        child.kill()
+        child.wait(10)
+        child.stdout.close()
 
 
 def test_journal_survives_a_torn_line(tmp_path):
@@ -54,9 +87,14 @@ def test_journal_keeps_the_latest_state_and_the_result(tmp_path):
     assert j.lookup("D", 1) == JournalEntry("reported", RESULT)  # the result outlives "written"
     assert j.lookup("D", 2) == JournalEntry("writing", None)
     assert j.lookup("E", 1) is None
-    notify = DeliveryResult(None, [], [])
-    j.written("N", 1, notify)
-    assert Journal(j.path).lookup("N", 1) == JournalEntry("written", notify)
+
+
+def test_a_notify_delivery_is_written_with_no_result(tmp_path):
+    j = Journal(tmp_path / "j.jsonl")
+    j.writing("N", 1); j.written("N", 1, None)  # perform returns None for a notify delivery
+    assert Journal(tmp_path / "j.jsonl").lookup("N", 1) == JournalEntry("written", None)
+    j.reported("N", 1)
+    assert Journal(tmp_path / "j.jsonl").lookup("N", 1) == JournalEntry("reported", None)
 
 
 def test_journal_lines_are_json_and_hold_the_result_as_sent(tmp_path):
@@ -80,6 +118,35 @@ def test_compact_drops_old_deliveries_and_superseded_lines(tmp_path, monkeypatch
     assert j.lookup("OLD", 1) is None and j.lookup("NEW", 1) == JournalEntry("reported", RESULT)
     assert len((tmp_path / "j.jsonl").read_bytes().splitlines()) == 1
     assert j.compact() == 0 and Journal(tmp_path / "missing.jsonl").compact() == 0
+    assert not (tmp_path / "missing.jsonl").exists()
+
+
+def test_compact_leaves_a_journal_it_would_not_change_alone(tmp_path, monkeypatch):
+    j = Journal(tmp_path / "j.jsonl")
+    j.reported("A", 1); j.written("B", 1, RESULT)  # one line per attempt: nothing to fold
+    before = (tmp_path / "j.jsonl").stat()
+
+    def no_rewrite(*args, **kwargs):
+        raise AssertionError("compact rewrote a journal it had no reason to change")
+
+    monkeypatch.setattr(journal_module, "write_atomically", no_rewrite)
+    assert j.compact() == 0
+    after = (tmp_path / "j.jsonl").stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+def test_the_folder_is_synced_after_the_journal_is_made_and_after_a_compaction(tmp_path,
+                                                                               monkeypatch):
+    synced = []
+    monkeypatch.setattr(journal_module, "fsync_dir", synced.append)
+    j = Journal(tmp_path / "agent" / "j.jsonl")
+    j.writing("D", 1)
+    assert synced == [tmp_path / "agent"]  # the new file's name is on disk before we go on
+    j.written("D", 1, RESULT); j.reported("D", 1)
+    assert synced == [tmp_path / "agent"]  # appending to it needs no folder sync
+    assert j.compact() == 0  # three lines fold into one
+    assert synced == [tmp_path / "agent"] * 2
+    assert len((tmp_path / "agent" / "j.jsonl").read_bytes().splitlines()) == 1
 
 
 def test_status_reports_an_unclean_previous_stop(tmp_path):
@@ -116,6 +183,20 @@ def test_status_after_a_clean_stop(tmp_path):
         assert path.stat().st_mode & 0o077 == 0
 
 
+@pytest.mark.parametrize("code", [None, "bad_token", "server_too_old", "x", "a" * 40])
+def test_last_error_takes_a_code(tmp_path, code):
+    write_status(tmp_path / "status.json", last_error=code)
+    assert read_status(tmp_path / "status.json")["last_error"] == code
+
+
+@pytest.mark.parametrize("bad", ["The server said: no", "Bad_token", "_x", "a" * 41, "1x", "",
+                                 "bad token", "bad_token\n", 3, ["bad_token"]])
+def test_last_error_refuses_anything_but_a_code(tmp_path, bad):
+    with pytest.raises(ValueError):
+        write_status(tmp_path / "status.json", last_error=bad)
+    assert read_status(tmp_path / "status.json") is None
+
+
 def test_status_takes_only_its_own_fields_and_reads_damage_as_none(tmp_path):
     path = tmp_path / "status.json"
     with pytest.raises(TypeError):
@@ -131,7 +212,50 @@ def test_a_none_stdout_is_a_sink(monkeypatch):
     assert main(["--version"]) == 0  # pythonw.exe gives the agent no console
 
 
-def test_a_none_stderr_is_a_sink(monkeypatch):
+def test_an_error_with_no_stderr_goes_to_a_sink(monkeypatch):
     monkeypatch.setattr(sys, "stderr", None)
     with open(os.devnull, "w", encoding="utf-8") as out:
-        assert main([], stdout=out) == 1  # the help goes to stderr
+        assert main(["no-such-command"], stdout=out) == 1  # the usage error goes to stderr
+
+
+def test_a_json_error_with_no_stdout_goes_to_a_sink(monkeypatch):
+    monkeypatch.setattr(sys, "stdout", None)
+    with open(os.devnull, "w", encoding="utf-8") as err:
+        assert main(["no-such-command", "--json"], stderr=err) == 1  # the error object: stdout
+
+
+def test_agent_files_live_in_one_folder_under_the_config_folder(tmp_path):
+    files = agent_files(tmp_path / "cfg")
+    assert files.folder == tmp_path / "cfg" / "agent"
+    assert (files.journal, files.status, files.lock, files.log) == (
+        files.folder / "journal.jsonl", files.folder / "status.json",
+        files.folder / "agent.lock", files.folder / "agent.log")
+
+
+def test_the_agent_log_is_made_once_and_rotates_at_its_size(tmp_path):
+    files = agent_files(tmp_path / "cfg")
+    drop_logger = logging.getLogger(AGENT_LOGGER)
+    level = drop_logger.level
+    handler = open_log(tmp_path / "cfg")
+    try:
+        assert open_log(tmp_path / "cfg") is handler  # a second call adds no second handler
+        assert drop_logger.handlers.count(handler) == 1
+        assert (handler.maxBytes, handler.backupCount) == (1024 * 1024, 3)
+        log = logging.getLogger("drop.agent.anything")
+        log.info("delivery %s claimed: %d files", "01JF8Z3Q4X5Y6Z7A8B9C0D1E2F", 3)
+        handler.flush()
+        assert "01JF8Z3Q4X5Y6Z7A8B9C0D1E2F claimed: 3 files" in files.log.read_text("utf-8")
+        if sys.platform != "win32":
+            assert files.log.stat().st_mode & 0o077 == 0
+        for _ in range(1100):
+            log.info("%s", "x" * 1000)
+        handler.flush()
+        assert (files.folder / "agent.log.1").exists()
+        assert files.log.stat().st_size <= 1024 * 1024
+        if sys.platform != "win32":  # the file made at rotation is private too
+            assert files.log.stat().st_mode & 0o077 == 0
+    finally:
+        handler.close()
+    assert handler not in drop_logger.handlers and drop_logger.level == level
+    log.info("after the close")  # goes nowhere, and the folder can be removed (Windows)
+    shutil.rmtree(files.folder)

@@ -20,6 +20,7 @@ from typing import Any
 from drop.common import deny
 from drop.common.fsops import (
     PartialMove,
+    fsync_dir,
     is_link_like,
     mark_of_the_web,
     no_replace_rename,
@@ -166,8 +167,7 @@ def write_item(root: Path, files: list[ManifestFile], empty_dirs: list[str], fet
         # The download may have taken long: check the folder chain again just before placing.
         _check_sub_chain(base, segments)
         result = _place_all(staging, target, planned, plan_renames)
-        if sys.platform != "win32":
-            _fsync_dir(target)
+        fsync_dir(target)
         done = True
     finally:
         if staging is not None:
@@ -413,20 +413,6 @@ def _place(src: Path, target: Path, name: str) -> str:
 def _with_top(path: str, final_top: dict[str, str]) -> str:
     top, sep, rest = path.partition("/")
     return final_top.get(top, top) + sep + rest
-
-
-def _fsync_dir(path: Path) -> None:
-    """Make the placements in `path` durable (POSIX); a filesystem that refuses is let be."""
-    try:
-        fd = os.open(path, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
 
 
 def _remove_staging(staging: Path) -> None:

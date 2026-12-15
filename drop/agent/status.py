@@ -2,6 +2,7 @@
 service status` read about the running agent. Written whole each time (atomically), never
 appended. `last_error` is a code, never text from the server; times are ISO-8601 UTC."""
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -9,9 +10,10 @@ from typing import Any
 from drop.common.fsops import write_atomically
 from drop.common.timeutil import to_iso
 
-STATUS_FILE = "status.json"
 FIELDS = frozenset({"pid", "version", "runs_as", "started_at", "heartbeat_at", "connected",
                     "connected_since", "last_error", "stopped_at", "previous_unclean_stop"})
+# An error code, as the server's and the CLI's are: never a sentence that could hold its text.
+ERROR_CODE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 
 
 def write_status(path: Path, **fields: Any) -> None:
@@ -22,6 +24,10 @@ def write_status(path: Path, **fields: Any) -> None:
     unknown = set(fields) - FIELDS
     if unknown:
         raise TypeError(f"not a status field: {', '.join(sorted(unknown))}")
+    last_error = fields.get("last_error")
+    if last_error is not None and not (isinstance(last_error, str)
+                                       and ERROR_CODE.fullmatch(last_error)):
+        raise ValueError("last_error must be an error code or None")
     fields = {k: to_iso(v) if isinstance(v, datetime) else v for k, v in fields.items()}
     previous = read_status(path)
     if "started_at" in fields:

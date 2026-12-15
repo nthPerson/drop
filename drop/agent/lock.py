@@ -5,8 +5,6 @@ import os
 import sys
 from pathlib import Path
 
-LOCK_FILE = "agent.lock"
-
 
 class AgentLock:
     def __init__(self, path: Path):
