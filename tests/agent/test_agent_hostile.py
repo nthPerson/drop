@@ -1,6 +1,7 @@
 """A server that sends what the real one never would: every case is refused with the right code,
 or written exactly as the rules say, and nothing lands anywhere else."""
 import hashlib
+import sys
 
 import pytest
 
@@ -22,6 +23,16 @@ def _files_under(folder):
     ({"root": "nosuch"}, "unknown_root", []),
     ({"root": "home", "paths": [".ssh/authorized_keys"]}, "denied", []),
     ({"root": "home", "sub": ".config/autostart"}, "denied", []),
+    # Security fix after push (F1): a dot folder below home, reached through the sub-path.
+    ({"root": "home", "sub": ".vim/plugin", "paths": ["evil.vim"]}, "denied", []),
+    ({"root": "home", "sub": ".config/nvim", "paths": ["init.lua"]}, "denied", []),
+    ({"root": "home", "sub": ".x"}, "denied", []),
+    ({"root": "home", "paths": [".bashrc.d/evil.sh"]}, "denied", []),
+    # (F2): a Windows start-up folder on a mounted drive, its run split across sub and item.
+    pytest.param({"root": "home", "sub": "AppData/Roaming/Microsoft/Windows",
+                  "paths": ["Start Menu/Programs/Startup/x.lnk"]}, "denied", [],
+                 marks=pytest.mark.skipif(sys.platform == "win32",
+                                          reason="Windows protects its own folders by path")),
     ({"paths": ["proj/CON.txt", "proj/Readme.md", "proj/README.md"]}, None,
          ["proj/_CON.txt", "proj/Readme.md", "proj/README (1).md"]),
     ({"via": "connector", "root": "downloads"}, "not_connector_safe", []),

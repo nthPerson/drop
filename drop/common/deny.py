@@ -1,7 +1,9 @@
 """Where Drop never writes: one deny list for `drop get` and the delivery agent. Pure, no I/O.
 
 Protected paths (`builtin_paths`, plus whatever a caller adds) are never written into, whatever
-the target, and nothing whose name starts with a dot goes straight into the home folder. Names a
+the target; off Windows, neither are Windows' start-up and profile-script folders wherever they
+appear (a Windows drive mounted in WSL). Nothing goes into a folder of home whose name starts with
+a dot, unless the owner chose a root inside it. Names a
 tool loads or runs on its own when it opens a folder (`TOOL_NAMES`) are refused in two places
 only: as an item's own top-level name landing directly in the destination, and anywhere in the
 destination folder itself (except the `.claude/worktrees/<name>` run of a Claude Code worktree,
@@ -13,6 +15,7 @@ refused as well.
 Every refusal is `WriteRefused("denied", <reason>)`, the reason one of `REASONS`.
 """
 import os
+import sys
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import PurePath, PureWindowsPath
 
@@ -54,6 +57,12 @@ _WINDOWS_VARIABLES = (
     ("PROGRAMDATA", ("Microsoft/Windows/Start Menu",)),
     ("ONEDRIVE", _WINDOWS_PROFILES),
 )
+# What the Windows branch of `builtin_paths` protects below a profile, ProgramData or OneDrive,
+# as runs of folder names. Off Windows a path holding one of them, anywhere, is `protected`: a
+# Windows drive mounted in WSL reaches the very folders Windows runs and loads from.
+WINDOWS_RUNS = tuple(dict.fromkeys(
+    [*_WINDOWS_PROFILES, *(rel for _, rels in _WINDOWS_VARIABLES for rel in rels)]))
+_WINDOWS_RUN_KEYS = [[name_keys(name) for name in run.split("/")] for run in WINDOWS_RUNS]
 
 
 def builtin_paths(*, platform: str, home: PurePath, environ: Mapping[str, str],
@@ -138,14 +147,20 @@ def _is_worktree_run(parts: Sequence[str], i: int) -> bool:
 def check(target: PurePath, rels: list[str], denied_paths: Sequence[PurePath], *,
           allow_tool_files: bool = False, real_target: PurePath | None = None,
           worktree: PurePath | None = None, homes: Sequence[PurePath] = (),
-          existing: Collection[str] = ()) -> None:
+          existing: Collection[str] = (), root: PurePath | None = None,
+          platform: str = sys.platform) -> None:
     """Refuse with `WriteRefused("denied", <reason>)` a write of `rels` (planned relative paths)
-    into `target`; `real_target` is the same folder with links and short names resolved.
+    into `target`; `real_target` is the same folder with links and short names resolved. `root`
+    is the folder the owner chose (the agent's root, `drop get --out`), of which `target` is
+    `root` or a folder below it; without it, `target` is taken as the root.
 
     - `protected`: either target, or either target joined with a rel, at or inside a denied path;
+      off Windows (`platform`), also any such path holding one of `WINDOWS_RUNS`;
     - `tool_folder`: a component of either target in `TOOL_NAMES`, except the
       `.claude/worktrees/<name>` runs within `worktree` (a prefix of the target);
-    - `home_dotfile`: either target is one of `homes` and a rel's first segment starts with `.`;
+    - `home_dotfile`: either target joined with a rel lies below one of `homes`, the first name
+      below that home starts with `.`, and that name is not the root's own (the root is home
+      itself, or above it);
     - `tool_name`, unless `allow_tool_files`: a rel's first segment in `TOOL_NAMES`;
     - `git_layout`, unless `allow_tool_files`: the first segments, with the names `existing` in
       the target, would hold `HEAD` with `objects` and `refs`, or `HEAD` with `commondir`, and
@@ -154,25 +169,86 @@ def check(target: PurePath, rels: list[str], denied_paths: Sequence[PurePath], *
     Names and paths compare by both `name_keys`; `allow_tool_files` lifts only the last two.
     """
     targets = [target] if real_target is None else [target, real_target]
+    forms = [_Form(t, target if root is None else root) for t in targets]
+    windows_runs = platform != "win32"
     denied = [_path_keys(str(p)) for p in denied_paths]
     if any(_inside(_path_keys(str(t)), denied) for t in targets):
         _refuse("protected")
+    if windows_runs and any(_holds_windows_run(f.keys, 0) for f in forms):
+        _refuse("protected")
     if any(_in_tool_folder(t, worktree) for t in targets):
         _refuse("tool_folder")
-    home_keys = [_path_keys(str(h)) for h in homes]
-    into_home = any(_path_keys(str(t)) in home_keys for t in targets)
+    home_keys = [_keys_of(_parts(h)) for h in homes]
     tops: dict[str, None] = {}
     for rel in rels:
         segments = rel.split("/")
         tops[segments[0]] = None
         if any(_inside(_path_keys(os.path.join(t, *segments)), denied) for t in targets):
             _refuse("protected")
-        if into_home and segments[0].startswith("."):
+        if windows_runs and any(f.holds_windows_run(segments) for f in forms):
+            _refuse("protected")
+        if any(f.dot_name_below_home(segments, home_keys) for f in forms):
             _refuse("home_dotfile")
         if not allow_tool_files and is_tool_name(segments[0]):
             _refuse("tool_name")
     if not allow_tool_files and completes_git_layout(list(tops), existing):
         _refuse("git_layout")
+
+
+class _Form:
+    """One spelling of the target (as given, or as it really is), split into names."""
+
+    def __init__(self, target: PurePath, root: PurePath):
+        self.parts = _parts(target)
+        self.keys = _keys_of(self.parts)
+        root_keys = _keys_of(_parts(root))
+        # How many leading names are the root's own: none if the target is not below the root.
+        self.root_len = len(root_keys) if _starts_with(self.keys, root_keys) else 0
+
+    def holds_windows_run(self, segments: list[str]) -> bool:
+        """Whether the target joined with `segments` holds a run that ends in `segments`."""
+        return _holds_windows_run(self.keys + _keys_of(segments), len(self.keys))
+
+    def dot_name_below_home(self, segments: list[str], homes: list[list[tuple[str, str]]]
+                            ) -> bool:
+        for home in homes:
+            first = len(home)  # the index of the first name below home
+            if first < self.root_len:
+                continue  # that name is the root's own: the owner chose it
+            names = self.parts + segments[: max(0, first + 1 - len(self.parts))]
+            if len(names) <= first:
+                continue  # home itself, or above it
+            if _starts_with(self.keys + _keys_of(names[len(self.keys):]), home) \
+                    and names[first].startswith("."):
+                return True
+        return False
+
+
+def _parts(path: PurePath) -> list[str]:
+    return list(PurePath(os.path.normcase(os.path.abspath(str(path)))).parts)
+
+
+def _keys_of(names: Sequence[str]) -> list[tuple[str, str]]:
+    return [name_keys(name) for name in names]
+
+
+def _matches(a: tuple[str, str], b: tuple[str, str]) -> bool:
+    return a[0] == b[0] or a[1] == b[1]
+
+
+def _starts_with(keys: list[tuple[str, str]], prefix: list[tuple[str, str]]) -> bool:
+    return len(prefix) <= len(keys) and all(_matches(a, b) for a, b in zip(keys, prefix,
+                                                                         strict=False))
+
+
+def _holds_windows_run(keys: list[tuple[str, str]], end_from: int) -> bool:
+    """Whether `keys` holds one of `WINDOWS_RUNS` as consecutive names, ending at or after
+    index `end_from` (so a target already checked is not scanned again for each rel)."""
+    for run in _WINDOWS_RUN_KEYS:
+        for start in range(max(0, end_from - len(run) + 1), len(keys) - len(run) + 1):
+            if all(_matches(keys[start + i], run[i]) for i in range(len(run))):
+                return True
+    return False
 
 
 def _refuse(reason: str) -> None:

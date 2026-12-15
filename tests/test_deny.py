@@ -321,3 +321,121 @@ def test_builtin_paths_on_linux_reads_only_the_variables_it_names():
     names = {name for name, _ in deny.POSIX_VARIABLES}
     assert environ.read and environ.read <= names
     assert {"XDG_CONFIG_HOME", "XDG_DATA_HOME", "ZDOTDIR"} <= names
+
+
+# --- security fix after push: F1, a dot folder below home through the sub-path ---------------
+
+
+def home_rows(home):
+    """The built-in Linux list for `home` (so `.local/bin` is protected on every OS)."""
+    return deny.builtin_paths(platform="linux", home=home, environ={},
+                              config_dir=home / ".config" / "drop")
+
+
+@pytest.mark.parametrize("root,sub,rels,reason", [
+    ("", ".vim/plugin", ["evil.vim"], "home_dotfile"),
+    ("", ".config/nvim", ["init.lua"], "home_dotfile"),
+    ("", ".local/bin", ["evil"], "protected"),  # a protected folder still wins
+    ("", ".x", ["a.txt"], "home_dotfile"),
+    ("", ".oh-my-zsh/custom", ["evil.zsh"], "home_dotfile"),
+    ("", "", [".bashrc.d/evil.sh"], "home_dotfile"),
+    ("", "notes/.hidden", ["a.txt"], None),   # the dot is not the first name below home
+    ("work", ".github", ["ci.yml"], None),     # below the owner's root, not below home
+    (".drop-inbox", "", ["a.txt"], None),      # the owner chose a root in a dot folder
+    (".drop-inbox", "x", ["a.txt"], None),
+    (".drop-inbox", "", [".x"], None),
+])
+def test_dot_folders_below_home_are_judged_below_the_root(tmp_path, root, sub, rels, reason):
+    home = tmp_path / "home"
+    base = home.joinpath(*root.split("/")) if root else home
+    target = base.joinpath(*sub.split("/")) if sub else base
+    if reason is None:
+        deny.check(target, rels, home_rows(home), homes=[home], root=base)
+    else:
+        assert refused(target, rels, home_rows(home), homes=[home], root=base).detail == reason
+
+
+def test_a_root_above_home_is_judged_from_home_down(tmp_path):
+    home = tmp_path / "home"
+    e = refused(tmp_path / "home" / ".vim", ["evil.vim"], homes=[home], root=tmp_path)
+    assert e.detail == "home_dotfile"
+    assert refused(tmp_path, ["home/.vim/evil.vim"], homes=[home]).detail == "home_dotfile"
+    deny.check(tmp_path, ["home/notes/.x", "other/.vim/a"], (), homes=[home])
+
+
+def test_both_spellings_of_a_linked_home_are_home(tmp_path):
+    link, real = tmp_path / "link", tmp_path / "real"
+    for root in (link, real):
+        assert refused(root / ".vim", ["a"], homes=[link, real], root=root).detail \
+            == "home_dotfile"
+
+
+def test_home_matches_in_another_case(tmp_path):
+    home = tmp_path / "Home"
+    target = tmp_path / "HOME" / ".vim"
+    assert refused(target, ["a"], homes=[home], root=tmp_path / "home").detail == "home_dotfile"
+
+
+def test_without_a_root_the_target_is_the_root(tmp_path):
+    home = tmp_path / "home"
+    assert refused(home, [".x"], homes=[home]).detail == "home_dotfile"
+    deny.check(home / ".vim", ["a"], (), homes=[home])  # as before: the target is the root
+
+
+# --- security fix after push: F2, Windows autostart folders reached off Windows --------------
+
+
+@pytest.mark.parametrize("target,rels", [
+    ("Users/o/AppData/Roaming/Microsoft/Windows", ["Start Menu/Programs/Startup/x.lnk"]),
+    ("Users/o/AppData", ["Roaming/Microsoft/Windows/Start Menu/Programs/Startup/x.lnk"]),
+    ("Users/o", ["AppData/Roaming/Microsoft/Windows/SendTo/x.lnk"]),
+    ("Users/o/AppData/Roaming/Microsoft/Windows/SendTo", ["x.lnk"]),
+    ("ProgramData/Microsoft/Windows/Start Menu/Programs/StartUp", ["x.lnk"]),
+    ("Users/o/Documents", ["WindowsPowerShell/profile.ps1"]),
+    ("Users/o", ["Documents/PowerShell/profile.ps1"]),
+    ("Users/o/OneDrive/Documents/PowerShell", ["profile.ps1"]),
+    ("users/o/appdata/roaming/microsoft/windows", ["start menu/programs/startup/x.lnk"]),
+    ("Users/o/AppData/Roaming/MICROSOFT/windows/START MENU", ["x.lnk"]),
+])
+def test_windows_autostart_runs_are_protected_off_windows(tmp_path, target, rels):
+    e = refused(tmp_path.joinpath(*target.split("/")), rels, platform="linux")
+    assert e.detail == "protected"
+
+
+def test_a_run_split_across_root_sub_and_item_is_protected(tmp_path):
+    root = tmp_path / "Users" / "o" / "AppData"
+    target = root / "Roaming" / "Microsoft" / "Windows"
+    e = refused(target, ["Start Menu/Programs/Startup/x.lnk"], root=root, platform="linux")
+    assert e.detail == "protected"
+
+
+@pytest.mark.parametrize("target,rels", [
+    ("Startup", ["a.txt"]),
+    ("Documents", ["notes/a.txt"]),
+    ("Users/o/Documents", ["Work/PowerShell/a.ps1"]),
+    ("Users/o/Microsoft/Windows", ["notes.txt"]),
+    ("Users/o", ["Start Menu/a.txt", "SendTo/b.txt"]),
+])
+def test_paths_that_merely_hold_those_words_pass(tmp_path, target, rels):
+    deny.check(tmp_path.joinpath(*target.split("/")), rels, (), platform="linux")
+
+
+def test_windows_itself_is_unchanged(tmp_path):
+    target = tmp_path / "Users" / "o" / "AppData" / "Roaming" / "Microsoft" / "Windows"
+    deny.check(target, ["Start Menu/Programs/Startup/x.lnk"], (), platform="win32")
+
+
+def test_every_windows_only_entry_is_a_run_off_windows(tmp_path):
+    # What the Windows branch protects beyond what every platform gets: each of those folders,
+    # reached on a mounted drive off Windows, must be refused by the cross-platform rule.
+    def flat(paths):
+        return {p for p in paths if isinstance(p, PureWindowsPath)}
+
+    windows = flat(windows_paths())
+    elsewhere = flat(deny.builtin_paths(platform="linux", home=WIN_HOME, environ=WIN_ENV,
+                                        config_dir=PureWindowsPath(r"C:\Users\o\AppData\Roaming\Drop")))
+    only_windows = windows - elsewhere
+    assert only_windows
+    for entry in only_windows:
+        mounted = tmp_path.joinpath("mnt", "c", *entry.parts[1:])
+        assert refused(mounted, ["x"], platform="linux").detail == "protected", entry

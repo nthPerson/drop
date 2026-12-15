@@ -862,3 +862,41 @@ def test_a_commondir_repository_is_refused_in_one_item_or_across_two(root):
     assert refused_write(root, {"commondir": b"x\n"}) == "git_layout"
     write(root, {"commondir": b"x\n"}, allow_tool_files=True)
     assert sorted(os.listdir(root)) == ["HEAD", "commondir"]
+
+
+# --- security fix after push: F1, F2 --------------------------------------------------------
+
+
+@pytest.mark.parametrize("sub", [".vim/plugin", ".config/nvim", ".x", ".bashrc.d"])
+def test_a_dot_folder_below_home_through_the_sub_is_refused(root, sub):
+    assert refused_write(root, {"evil.vim": b"x"}, sub=sub, home=root) == "home_dotfile"
+    assert after(root) == []
+
+
+def test_a_root_inside_a_dot_folder_of_home_still_takes_deliveries(tmp_path):
+    home = tmp_path / "home"
+    inbox = home / ".drop-inbox"; inbox.mkdir(parents=True)
+    write(inbox, {"a.txt": b"a"}, home=home)
+    write(inbox, {"b.txt": b"b"}, sub="x", home=home)
+    work = home / "work"; work.mkdir()
+    write(work, {"ci.yml": b"c"}, sub=".github", home=home)
+    assert sorted(after(home)) == [".drop-inbox", ".drop-inbox/a.txt", ".drop-inbox/x",
+                                   ".drop-inbox/x/b.txt", "work", "work/.github",
+                                   "work/.github/ci.yml"]
+
+
+def test_an_item_climbing_out_of_a_root_below_home_stays_refused(tmp_path):
+    home = tmp_path / "home"; work = home / "work"; work.mkdir(parents=True)
+    with pytest.raises(WriteRefused) as e:
+        write(work, {"../.ssh/authorized_keys": b"k"}, home=home)
+    assert e.value.code == "bad_path" and after(home) == ["work"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the rule for mounted Windows drives")
+def test_a_windows_startup_folder_on_a_mounted_drive_is_refused(tmp_path):
+    root = tmp_path / "mnt" / "c" / "Users" / "o" / "AppData"
+    root.mkdir(parents=True)
+    with pytest.raises(WriteRefused) as e:
+        write(root, {"Start Menu/Programs/Startup/x.lnk": b"x"},
+              sub="Roaming/Microsoft/Windows")
+    assert (e.value.code, e.value.detail) == ("denied", "protected") and after(root) == []
