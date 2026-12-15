@@ -32,9 +32,9 @@ Steps that need a Cloudflare login, a claude.ai login, a phone in hand, or a loo
 Windows desktop. Each milestone adds its own here as it lands.
 
 - [x] Publish listener T with `tailscale serve` on lark-server (`docs/SETUP.md`, step G3):
-      done by the owner on 2026-12-15, and lark-dev is enrolled. mf-pc, thinkpad and
-      thinkpad-wsl are installed with M2's rollout (step G4 and Part H, or ask Claude to do
-      them).
+      done by the owner on 2026-12-15. All five machines (lark-server, lark-dev, mf-pc,
+      thinkpad-wsl, thinkpad) are enrolled on 0.3.0 with their agent installed and online
+      (2026-12-15); a file, a folder and a note were delivered to them and then removed.
 - [ ] Re-run the authenticated smoke check from Part D of `docs/SETUP.md`; it has never
       been confirmed passing with a real Access cookie.
 - [ ] Upload `skills/drop` to claude.ai as a skill and confirm it reaches Claude Code on
@@ -45,7 +45,8 @@ Windows desktop. Each milestone adds its own here as it lands.
       should be where it was (checked in Chromium only).
 - [ ] On mf-pc and on thinkpad, look at the properties of a file an agent delivered: Explorer
       should show the "This file came from another computer" block (the Mark of the Web).
-      Only Windows CI has checked it, with the API, never in Explorer.
+      The mark itself is confirmed on mf-pc (the file's `Zone.Identifier` stream says
+      `ZoneId=3`, 2026-12-15); only the look in Explorer is unchecked.
 - [ ] Decide whether thinkpad-wsl and lark-dev should be kept awake. WSL stops a while after
       its last window closes, and its agent with it, so deliveries to it queue until a
       window is opened (the install checklist's WSL step measures how long). The options:
@@ -277,6 +278,14 @@ For later milestones' plans:
   phone's Shortcut deliveries too, which get the connector's rules until M4 decides.
 
 ## Small things, no plan yet
+
+- The Mark of the Web an agent writes on Windows records the server's address as `HostUrl`,
+  so a delivered file carries the tailnet name of the Drop server in its `Zone.Identifier`
+  stream. It stays on NTFS and is lost on upload or e-mail; `about:internet` would mark the
+  file the same way without the name.
+- `uv tool install` of the client wheel also installs the server's dependencies (uvicorn,
+  watchfiles, websockets, ...), because the wheel is the whole package. A `server` extra would
+  make the client install smaller.
 
 - `drop send`: when one of several items fails, the ids already created are not in the
   error; `--note` titles every item; a refused note is refused only after the upload.

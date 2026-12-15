@@ -211,6 +211,20 @@ lives here.
   owner runs it; until then only the host reaches listener T.
 - `systemd-analyze --user verify <file>` checks a generated unit without touching the user's
   manager, and works on WSL.
+- A script piped to `ssh host bash -s` stops after its first Windows program: `powershell.exe`
+  (any interop program) reads the rest of the script from the shared standard input. Save the
+  script to a temporary file on the far side and run it with `</dev/null`, and give each
+  interop call `</dev/null` too.
+- `/mnt/c/Users/*/Downloads` matches several profiles (`Public`, `Default`, ...). Find the
+  one profile by something only it has (`/mnt/c/Users/*/Downloads/Drop`) before a `cd` or `rm`.
+- The M2 rollout (2026-12-15) on all five machines needed no `sudo`: lingering was already on
+  for the three Linux users, and the Windows agents start from the Startup shortcut. An agent
+  started on Windows through `ssh` and WSL interop keeps running after the `ssh` session ends.
+- A machine stays "online" for 15 seconds after its agent stops (`PRESENCE_GRACE_S`), so a
+  `drop send --to` in that window waits and ends with exit 6 and a pending delivery, not
+  "queued". The delivery arrives when the agent is back (checked on thinkpad-wsl and thinkpad).
+- Masking a Windows path inside `--json` output with `sed` breaks the JSON (`\<` is not an
+  escape). Parse first, mask the fields after.
 
 ## Command-line client
 
