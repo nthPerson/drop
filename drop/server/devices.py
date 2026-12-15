@@ -13,6 +13,7 @@ from drop.common.ids import is_id, new_id
 from drop.common.timeutil import now_utc, to_iso
 from drop.server import db, deliveries
 from drop.server.access import Identity, require_owner
+from drop.server.connector import CONNECTOR_NAME
 from drop.server.errors import ApiError, not_found
 from drop.server.events import EventLog
 from drop.server.presence import Presence
@@ -37,6 +38,13 @@ def _name(value: Any) -> str:
     return name
 
 
+def _refuse_reserved(name: str) -> None:
+    """The connector's name belongs to the connector alone, whatever the case. Checked before
+    any write, so a refusal appends nothing."""
+    if name.casefold() == CONNECTOR_NAME.casefold():
+        raise ApiError(409, "name_reserved", "This name is reserved for the Claude connector.")
+
+
 def _name_taken() -> ApiError:
     return ApiError(409, "name_taken", "Another device already has this name.")
 
@@ -48,6 +56,7 @@ def _events(request: Request, conn: sqlite3.Connection) -> EventLog:
 @router.post("/devices", status_code=201)
 def create_device(body: JsonObject, request: Request, conn: Conn) -> dict[str, str]:
     name = _name(body.get("name"))
+    _refuse_reserved(name)
     kind = body.get("kind")
     # isinstance first: a JSON list or object is unhashable and would raise in the set lookup.
     if not isinstance(kind, str) or kind not in _KINDS:
@@ -173,6 +182,7 @@ def rename_device(
     if not is_id(device_id):
         raise not_found()
     name = _name(body.get("name"))
+    _refuse_reserved(name)
     events = _events(request, conn)
     try:
         with events.tx():
@@ -186,6 +196,9 @@ def rename_device(
             if row["kind"] == "machine":
                 raise ApiError(409, "machine_name_fixed",
                                "A machine keeps the name it was enrolled with.")
+            if row["kind"] == "connector":
+                raise ApiError(409, "connector_name_fixed",
+                               "The Claude connector keeps its name.")
             # fetchall, not fetchone: an unfinished RETURNING statement would block the COMMIT.
             rows = conn.execute(
                 "UPDATE devices SET name = ? WHERE id = ? RETURNING id, name, kind",

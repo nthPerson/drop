@@ -543,18 +543,20 @@ def end_open_tx(
     *,
     item_ids: list[str] | None = None,
     target_id: str | None = None,
+    requested_by: str | None = None,
     status: str,
     code: str,
     message: str,
     now: datetime,
     actor: str,
 ) -> int:
-    """End the open (`pending`/`claimed`) deliveries of `item_ids` and/or to `target_id` as
-    `cancelled` or `expired`, with error `code` and `message`; returns how many."""
+    """End the open (`pending`/`claimed`) deliveries of `item_ids`, to `target_id` and/or asked
+    for by device `requested_by` (the filters given all apply) as `cancelled` or `expired`, with
+    error `code` and `message`; returns how many."""
     if status not in ("cancelled", "expired"):
         raise ValueError(f"an open delivery ends cancelled or expired, not {status!r}")
-    if item_ids is None and target_id is None:
-        raise ValueError("end_open_tx needs item_ids or target_id")
+    if item_ids is None and target_id is None and requested_by is None:
+        raise ValueError("end_open_tx needs item_ids, target_id or requested_by")
     at = to_iso(now)
     sql = (
         "UPDATE deliveries SET status = ?, error_code = ?, error_message = ?, updated_at = ?,"
@@ -564,6 +566,9 @@ def end_open_tx(
     if target_id is not None:
         sql += " AND target_device_id = ?"
         params.append(target_id)
+    if requested_by is not None:
+        sql += " AND requested_by_device_id = ?"
+        params.append(requested_by)
     batches: list[list[str] | None] = [None] if item_ids is None else [
         item_ids[i : i + _BATCH] for i in range(0, len(item_ids), _BATCH)]
     ended = 0

@@ -203,3 +203,82 @@ def test_0004_builds_its_index_on_anything_m1_could_hold(tmp_path, monkeypatch):
     assert c.execute("SELECT name FROM sqlite_master WHERE name = 'devices_name_nocase'"
                      ).fetchone() is not None
     assert c.execute("SELECT count(*) FROM sqlite_temp_master").fetchone()[0] == 0
+
+
+def _db_at_4(tmp_path, monkeypatch, name):
+    """A database at schema 4, as M2 left it, and the full list of migrations."""
+    from drop.server import db
+
+    every = db._migration_files()
+    c = db.connect(tmp_path / name)
+    monkeypatch.setattr(db, "_migration_files", lambda: [m for m in every if m[0] <= 4])
+    assert db.migrate(c) == 4
+    monkeypatch.setattr(db, "_migration_files", lambda: every)
+    return c, max(v for v, _ in every)
+
+
+def _add_device(c, name, kind="browser", id_=None):
+    from drop.common.ids import new_id
+
+    id_ = id_ or new_id()
+    c.execute("INSERT INTO devices (id, name, kind, created_at) VALUES"
+              " (?, ?, ?, '2026-12-01T00:00:00Z')", (id_, name, kind))
+    return id_
+
+
+def test_0005_suffixes_a_device_named_like_the_connector(tmp_path, monkeypatch):
+    import sqlite3
+
+    from drop.common.ids import new_id
+    from drop.server import db
+
+    # A browser on the connector's name (ignoring case) gets the short suffix.
+    c, latest = _db_at_4(tmp_path, monkeypatch, "a.db")
+    named = _add_device(c, "CLAUDE (claude.ai)")
+    keep = _add_device(c, "lark-dev", "machine")
+    c.execute("INSERT INTO items (id, kind, title, body_text, sender_device_id, origin,"
+              " created_at, pinned_at) VALUES (?, 'text', '', 'x', ?, 'web',"
+              " '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')", (new_id(), keep))
+    assert db.migrate(c) == latest
+    names = {r["id"]: r["name"] for r in c.execute("SELECT id, name FROM devices")}
+    assert names == {named: f"CLAUDE (claude.ai) ({named[-4:]})", keep: "lark-dev"}
+    # An existing pin is not the connector's.
+    rows = c.execute("SELECT pinned_at, pinned_by_device_id FROM items").fetchall()
+    assert [(r[0] is not None, r[1]) for r in rows] == [(True, None)]
+    assert c.execute("PRAGMA table_info(devices)").fetchall()[-1]["name"] == "token_created_at"
+    # One connector row, never two; the name is now free for it.
+    c.execute("INSERT INTO devices (id, name, kind, created_at) VALUES"
+              " (?, 'Claude (claude.ai)', 'connector', '2026-12-15T00:00:00Z')", (new_id(),))
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute("INSERT INTO devices (id, name, kind, created_at) VALUES"
+                  " (?, 'Another', 'connector', '2026-12-15T00:00:00Z')", (new_id(),))
+    assert c.execute("SELECT count(*) FROM sqlite_temp_master").fetchone()[0] == 0
+    c.close()
+
+    # When that short name is taken (ignoring case), the whole id is the suffix.
+    c, latest = _db_at_4(tmp_path, monkeypatch, "b.db")
+    named = _add_device(c, "claude (CLAUDE.AI)")
+    short = _add_device(c, f"Claude (claude.ai) ({named[-4:].lower()})", "phone")
+    assert db.migrate(c) == latest
+    names = {r["id"]: r["name"] for r in c.execute("SELECT id, name FROM devices")}
+    assert names == {named: f"claude (CLAUDE.AI) ({named})",
+                     short: f"Claude (claude.ai) ({named[-4:].lower()})"}
+    assert c.execute("SELECT name FROM sqlite_master WHERE name = 'devices_one_connector'"
+                     ).fetchone() is not None
+    c.close()
+
+
+def test_0005_leaves_other_names_alone(tmp_path, monkeypatch):
+    from drop.server import db
+
+    c, latest = _db_at_4(tmp_path, monkeypatch, "c.db")
+    ids = {n: _add_device(c, n) for n in ("Claude", "Claude (claude.ai) at work",
+                                          "Claude (claude.ai", "claude.ai")}
+    revoked = _add_device(c, "Claude (Claude.AI)", "phone")
+    c.execute("UPDATE devices SET revoked_at = '2026-12-02T00:00:00Z' WHERE id = ?", (revoked,))
+    assert db.migrate(c) == latest
+    names = {r["id"]: r["name"] for r in c.execute("SELECT id, name FROM devices")}
+    # A revoked device keeps its row but not the name: names stay unique across all of them.
+    assert names == {**{i: n for n, i in ids.items()},
+                     revoked: f"Claude (Claude.AI) ({revoked[-4:]})"}
+    c.close()

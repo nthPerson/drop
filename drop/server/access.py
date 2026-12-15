@@ -208,8 +208,11 @@ def require_owner(
     # before `get_conn` opens a connection (pinned by a test).
     device_id = request.headers.get("x-drop-device")
     if device_id:
+        # The connector is never a device a browser can speak as: naming it counts as naming
+        # no device, so nothing sent through W is ever "from Claude".
         row = conn.execute(
-            "SELECT id FROM devices WHERE id = ? AND revoked_at IS NULL", (device_id,)
+            "SELECT id FROM devices WHERE id = ? AND revoked_at IS NULL"
+            " AND kind <> 'connector'", (device_id,)
         ).fetchone()
         device_id = row["id"] if row else None
     return Identity(email=email, device_id=device_id or None)

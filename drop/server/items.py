@@ -281,10 +281,11 @@ def create_item(
         _check_blobs(conn, blobs, entries)
         conn.execute(
             "INSERT INTO items (id, kind, title, body_text, sender_device_id, origin, total_bytes,"
-            " file_count, created_at, expires_at, pinned_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " file_count, created_at, expires_at, pinned_at, pinned_by_device_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (item_id, kind, title, text, identity.device_id, origin, total, len(entries),
-             to_iso(created), expires, to_iso(created) if pin else None),
+             to_iso(created), expires, to_iso(created) if pin else None,
+             identity.device_id if pin else None),
         )
         conn.executemany(
             "INSERT INTO item_entries (item_id, idx, rel_path, type, blob_sha256, thumb_sha256,"
@@ -534,7 +535,8 @@ def _live_row(conn: sqlite3.Connection, item_id: str) -> sqlite3.Row:
     row = None
     if is_id(item_id):
         row = conn.execute(
-            "SELECT created_at, pinned_at FROM items WHERE id = ? AND deleted_at IS NULL",
+            "SELECT created_at, pinned_at, pinned_by_device_id FROM items"
+            " WHERE id = ? AND deleted_at IS NULL",
             (item_id,),
         ).fetchone()
     if row is None:
@@ -550,21 +552,32 @@ def set_pinned(
     pinned: bool,
     now: datetime,
     device_id: str | None = None,
+    *,
+    only_if_pinned_by: str | None = None,
 ) -> dict[str, Any]:
-    """Pin (no expiry) or unpin (see `unpinned_expiry`). Pinning a pinned item changes nothing.
-    `device_id` is the acting device, recorded in the event."""
+    """Pin (no expiry) or unpin (see `unpinned_expiry`). Pinning a pinned item changes nothing,
+    so the device that pinned it first stays its pinner. `device_id` is the acting device,
+    recorded in the event and, for a pin, as the pinner. With `only_if_pinned_by`, an unpin of
+    an item that device did not pin (a pin made before migration 0005 included) is refused
+    with 409 `pinned_by_owner`."""
     with events.tx():
         row = _live_row(conn, item_id)
         if (row["pinned_at"] is not None) != pinned:
             if pinned:
-                pinned_at, expires = to_iso(now), None
+                pinned_at, expires, pinned_by = to_iso(now), None, device_id
             else:
+                if (only_if_pinned_by is not None
+                        and row["pinned_by_device_id"] != only_if_pinned_by):
+                    raise ApiError(409, "pinned_by_owner",
+                                   "This item was pinned in Drop, not by Claude. Unpin it in the"
+                                   " Drop app if it should expire.")
                 created = from_iso(row["created_at"])
-                pinned_at = None
+                pinned_at, pinned_by = None, None
                 expires = to_iso(unpinned_expiry(created, now, settings.expiry_days))
             conn.execute(
-                "UPDATE items SET pinned_at = ?, expires_at = ? WHERE id = ?",
-                (pinned_at, expires, item_id),
+                "UPDATE items SET pinned_at = ?, expires_at = ?, pinned_by_device_id = ?"
+                " WHERE id = ?",
+                (pinned_at, expires, pinned_by, item_id),
             )
             events.append("item.updated", item_id=item_id, device_id=device_id)
     return get_item(conn, item_id, viewer=device_id)

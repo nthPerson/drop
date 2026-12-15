@@ -138,3 +138,22 @@ def test_renaming_a_browser_appends_one_device_update(client, conn):
     assert _device_updates(conn) == [did, other, did]
     assert client.patch(f"/api/v1/devices/{did}", json={"name": "Other"}).status_code == 409
     assert _device_updates(conn) == [did, other, did]
+
+
+def test_the_connector_is_listed_by_its_kind_while_on(client, conn):
+    from drop.common.timeutil import now_utc
+    from drop.server import connector
+    from drop.server.events import EventLog
+
+    cid = connector.mint(conn, EventLog(conn), now_utc()).connector["id"]
+    listed = {d["id"]: d for d in client.get("/api/v1/devices").json()["devices"]}
+    assert listed[cid]["kind"] == "connector" and listed[cid]["name"] == "Claude (claude.ai)"
+    assert listed[cid]["online"] is None and listed[cid]["agent"] is None
+    assert "token_hash" not in listed[cid]
+    connector.revoke(conn, EventLog(conn), now_utc())
+    assert cid not in {d["id"] for d in client.get("/api/v1/devices").json()["devices"]}
+
+
+def test_a_name_like_the_connectors_but_longer_is_fine(client):
+    for name in ("Claude", "Claude (claude.ai) 2", "Claude claude.ai"):
+        assert _create(client, name=name).status_code == 201, name

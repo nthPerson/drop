@@ -398,3 +398,87 @@ def test_a_plain_item_has_empty_delivery_fields(dclient):
     for it in (created, read, listed):
         assert (it["target_device"], it["deliveries"], it["for_this_device"], it["seen"]) == (
             None, [], False, False)
+
+
+def _other_device(dclient):
+    r = dclient.post("/api/v1/devices", json={"name": "Other browser", "kind": "browser"})
+    assert r.status_code == 201
+    return r.json()["id"]
+
+
+def _pinned_by(conn, item_id):
+    return conn.execute("SELECT pinned_by_device_id FROM items WHERE id = ?",
+                        (item_id,)).fetchone()[0]
+
+
+def test_pin_records_who_pinned(conn, events, settings, dclient, device):
+    from drop.common.timeutil import now_utc
+    from drop.server import items
+
+    it = dclient.post("/api/v1/items", json={"kind": "text", "text": "x"}).json()
+    assert _pinned_by(conn, it["id"]) is None
+    assert dclient.put(f"/api/v1/items/{it['id']}/pin", json={}).json()["pinned"] is True
+    assert _pinned_by(conn, it["id"]) == device["id"]
+    # Pinning a pinned item changes nothing, so a later pin never takes over an earlier one.
+    items.set_pinned(conn, events, settings, it["id"], True, now_utc(), _other_device(dclient))
+    assert _pinned_by(conn, it["id"]) == device["id"]
+    assert dclient.delete(f"/api/v1/items/{it['id']}/pin").json()["pinned"] is False
+    assert _pinned_by(conn, it["id"]) is None
+    # A pin made at creation is the sender's.
+    pinned = dclient.post("/api/v1/items", json={"kind": "text", "text": "y", "pin": True}).json()
+    assert _pinned_by(conn, pinned["id"]) == device["id"]
+    plain = dclient.post("/api/v1/items", json={"kind": "text", "text": "z"}).json()
+    assert _pinned_by(conn, plain["id"]) is None
+
+
+def test_only_if_pinned_by(conn, events, settings, dclient, device):
+    import pytest
+
+    from drop.common.timeutil import now_utc
+    from drop.server import items
+    from drop.server.errors import ApiError
+
+    other = _other_device(dclient)
+    it = dclient.post("/api/v1/items", json={"kind": "text", "text": "x", "pin": True}).json()
+    with pytest.raises(ApiError) as exc:
+        items.set_pinned(conn, events, settings, it["id"], False, now_utc(), other,
+                         only_if_pinned_by=other)
+    assert (exc.value.status, exc.value.code) == (409, "pinned_by_owner")
+    assert exc.value.message == ("This item was pinned in Drop, not by Claude. Unpin it in the"
+                                 " Drop app if it should expire.")
+    assert dclient.get(f"/api/v1/items/{it['id']}").json()["pinned"] is True
+    done = items.set_pinned(conn, events, settings, it["id"], False, now_utc(), device["id"],
+                            only_if_pinned_by=device["id"])
+    assert done["pinned"] is False and _pinned_by(conn, it["id"]) is None
+    # Pinning is never limited, and an unpinned item unpins quietly.
+    assert items.set_pinned(conn, events, settings, it["id"], False, now_utc(), other,
+                            only_if_pinned_by=other)["pinned"] is False
+    assert items.set_pinned(conn, events, settings, it["id"], True, now_utc(), other,
+                            only_if_pinned_by=device["id"])["pinned"] is True
+    assert _pinned_by(conn, it["id"]) == other
+    # A pin with no pinner (made before migration 0005) is nobody's to unpin this way.
+    conn.execute("UPDATE items SET pinned_by_device_id = NULL WHERE id = ?", (it["id"],))
+    for who in (other, device["id"]):
+        with pytest.raises(ApiError) as exc:
+            items.set_pinned(conn, events, settings, it["id"], False, now_utc(), who,
+                             only_if_pinned_by=who)
+        assert exc.value.code == "pinned_by_owner"
+    assert dclient.get(f"/api/v1/items/{it['id']}").json()["pinned"] is True
+    # The W route unpins anything.
+    assert dclient.delete(f"/api/v1/items/{it['id']}/pin").json()["pinned"] is False
+
+
+def test_refused_unpin_appends_nothing(conn, events, settings, dclient):
+    import pytest
+
+    from drop.common.ids import new_id
+    from drop.common.timeutil import now_utc
+    from drop.server import items
+    from drop.server.errors import ApiError
+
+    it = dclient.post("/api/v1/items", json={"kind": "text", "text": "x", "pin": True}).json()
+    mark = conn.execute("SELECT coalesce(max(seq), 0) FROM events").fetchone()[0]
+    with pytest.raises(ApiError):
+        items.set_pinned(conn, events, settings, it["id"], False, now_utc(), new_id(),
+                         only_if_pinned_by=new_id())
+    assert conn.execute("SELECT count(*) FROM events WHERE seq > ?", (mark,)).fetchone()[0] == 0

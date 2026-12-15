@@ -14,6 +14,7 @@ from starlette.types import ASGIApp
 
 from drop.common.paths import MAX_DEPTH, MAX_MANIFEST_ENTRIES, MAX_SEGMENT_BYTES
 from drop.server import (
+    connector,
     db,
     devices,
     downloads,
@@ -55,6 +56,7 @@ api.include_router(routes_items.router)
 api.include_router(routes_deliveries.router)
 api.include_router(downloads.router)
 api.include_router(enrollment.web_router)
+api.include_router(connector.router)
 
 
 @api.get("/me")
