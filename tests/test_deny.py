@@ -155,6 +155,31 @@ def test_bash_and_zsh_start_up_files_are_protected_on_windows(name):
     assert covered(WIN_HOME / name, windows_paths()), name
 
 
+@pytest.mark.parametrize(("platform", "path"), [
+    ("linux", "/home/o/.gitconfig"),
+    ("linux", "/home/o/.config/git/config"),
+    ("linux", "/home/o/.config/hg/hgrc"),
+    ("linux", "/home/o/mercurial.ini"),
+    ("win32", r"C:\Users\o\.gitconfig"),
+    ("win32", r"C:\Users\o\mercurial.ini"),
+    ("win32", r"C:\Users\o\.config\hg\hgrc"),
+])
+def test_git_and_mercurial_user_configuration_is_protected(platform, path):
+    """Both run hooks from the user's configuration: Mercurial's is protected as git's is."""
+    if platform == "win32":
+        assert covered(PureWindowsPath(path), windows_paths()), path
+    else:
+        assert covered(PurePosixPath(path), linux_paths()), path
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_hgrc_in_home_is_refused_by_the_home_rule(tmp_path, platform):
+    """`~/.hgrc` is a dot name straight into home, so the home rule refuses it as it refuses
+    any other; it needs no entry of its own."""
+    e = refused(tmp_path, [".hgrc"], homes=[tmp_path], allow_tool_files=True, platform=platform)
+    assert (e.code, e.detail) == ("denied", "home_dotfile")
+
+
 @pytest.mark.parametrize("rel", [".anything", ".unlisted/x", ".Profile.d/y"])
 def test_a_dot_name_straight_into_home_is_refused(tmp_path, rel):
     e = refused(tmp_path, ["a.txt", rel], homes=[tmp_path], allow_tool_files=True)
@@ -197,7 +222,8 @@ def test_xdg_and_zdotdir_folders_are_protected_too():
     env = {"XDG_CONFIG_HOME": "/x/cfg", "XDG_DATA_HOME": "/x/data", "ZDOTDIR": "/x/zsh"}
     paths = linux_paths(env)
     for path in ("/x/cfg/autostart/a.desktop", "/x/cfg/systemd/user/s.service",
-                 "/x/cfg/drop/token", "/x/cfg/git/config", "/x/cfg/fish/config.fish",
+                 "/x/cfg/drop/token", "/x/cfg/git/config", "/x/cfg/hg/hgrc",
+                 "/x/cfg/fish/config.fish",
                  "/x/cfg/environment.d/e.conf", "/x/cfg/powershell/p.ps1",
                  "/x/data/systemd/user/s.service", "/x/data/applications/a.desktop",
                  "/x/zsh/.zshrc", "/x/zsh/.zshenv", "/x/zsh/.zprofile", "/x/zsh/.zlogin",
@@ -499,6 +525,10 @@ def mnt(tmp_path):
     ("c/Users/o", ".ssh", ["authorized_keys"], "protected"),
     ("c/Users/o", "", [".ssh/authorized_keys"], "protected"),
     ("c/Users/o", "", [".gitconfig"], "protected"),
+    ("c/Users/o", "", ["mercurial.ini"], "protected"),
+    ("c/Users/o", "", ["Mercurial.INI"], "protected"),
+    ("c/Users/o", ".config/hg", ["hgrc"], "protected"),
+    ("c/Users/o", "", [".hgrc"], "home_dotfile"),  # a dot name: the home rule already holds it
     ("c/Users/o", "", [".bashrc"], "protected"),
     ("c/Users/o", "Documents/PowerShell", ["profile.ps1"], "protected"),
     ("c/Users/o", ".x", ["a.txt"], "home_dotfile"),

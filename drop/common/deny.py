@@ -49,9 +49,12 @@ REASONS = frozenset({"protected", "tool_folder", "tool_name", "home_dotfile", "g
 _SHELL_START_UP = (".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases",
                    ".profile")
 _ZSH_START_UP = (".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout")
-_EVERY_PLATFORM = (".ssh", ".claude", ".gnupg", ".gitconfig", *_SHELL_START_UP, *_ZSH_START_UP)
+# `.gitconfig` and Mercurial's `mercurial.ini` (Windows) run hooks; `~/.hgrc` is a dot name the
+# home rule (`home_dotfile`) already refuses.
+_EVERY_PLATFORM = (".ssh", ".claude", ".gnupg", ".gitconfig", "mercurial.ini", *_SHELL_START_UP,
+                   *_ZSH_START_UP)
 # Below `~/.config` (or XDG_CONFIG_HOME) and `~/.local/share` (or XDG_DATA_HOME).
-_CONFIG = ("drop", "git", "fish", "autostart", "systemd", "environment.d", "powershell")
+_CONFIG = ("drop", "git", "hg", "fish", "autostart", "systemd", "environment.d", "powershell")
 _DATA = ("systemd", "applications")
 _POSIX_HOME = (".pam_environment", ".xprofile", ".xsessionrc", ".local/bin", "bin")
 _WINDOWS_PROFILES = ("Documents/WindowsPowerShell", "Documents/PowerShell")

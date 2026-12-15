@@ -117,4 +117,12 @@ def test_precheck_and_the_real_agent_agree_on_hostile_shapes(mcp, real_agent, po
     assert sum(code is None for _, code in asked) >= 5  # look-alikes that must pass do pass
     assert sum(code is not None for _, code in asked) >= 25
     assert not [p for p in _tree(policy_files.inbox) if ".drop-staging" in p]
+    # Every refused shape wrote nothing: the inbox holds exactly the delivered shapes' files (by
+    # count and by content) and empty folders, whatever names their clashes were given.
+    delivered = [shape for shape, code in asked if code is None]
+    inbox = policy_files.inbox
+    assert sorted(p.read_bytes() for p in inbox.rglob("*") if p.is_file()) == sorted(
+        data for files, _ in delivered for data in files.values())
+    assert len([p for p in inbox.rglob("*") if p.is_dir() and not any(p.iterdir())]) == sum(
+        len(empty_dirs) for _, empty_dirs in delivered)
 

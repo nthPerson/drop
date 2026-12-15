@@ -733,10 +733,11 @@ writes there: a protected folder, or a file tools load on their own."), and a fo
 cannot be a root (`drop agent roots add` refuses it; one written by hand is listed as not
 usable).
 
-- **On every system:** `~/.ssh`, `~/.claude`, `~/.gnupg`, `~/.gitconfig`, the bash and zsh
-  start-up files, the folders `drop`, `git`, `fish`, `autostart`, `systemd`, `environment.d`
-  and `powershell` under `~/.config` (on Windows too, below your profile), and Drop's own
-  configuration folder (token and `agent.toml`).
+- **On every system:** `~/.ssh`, `~/.claude`, `~/.gnupg`, `~/.gitconfig`, `~/mercurial.ini`
+  (Mercurial's user configuration on Windows; its `~/.hgrc` falls under the dot-name rule
+  below), the bash and zsh start-up files, the folders `drop`, `git`, `hg`, `fish`, `autostart`,
+  `systemd`, `environment.d` and `powershell` under `~/.config` (on Windows too, below your
+  profile), and Drop's own configuration folder (token and `agent.toml`).
 - **Off Windows** (Linux and WSL) also the same `~/.config` folders under `$XDG_CONFIG_HOME`
   when it is set, `~/.local/share/systemd` and `~/.local/share/applications` (or the same under
   `$XDG_DATA_HOME`), `~/.local/bin`, `~/bin`, `~/.pam_environment`, `~/.xprofile`,
