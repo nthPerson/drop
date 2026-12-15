@@ -62,8 +62,9 @@ Windows desktop. Each milestone adds its own here as it lands.
       client the same day; until Part I is done, listener M runs inside the container,
       unreachable from outside, and each deploy shows a warning that its hostname is not
       checked.
-- [ ] Deploy M4 (0.5.0), then follow `docs/SETUP.md` Part J. M4 has never run on a real phone:
-      each item below is the first real test of that step.
+- [ ] Follow `docs/SETUP.md` Part J. M4 (0.5.0) was deployed on 2026-12-15 and all five
+      machines were upgraded to the 0.5.0 client the same day, but M4 has never run on a real
+      phone: each item below is the first real test of that step.
 - [ ] Cloudflare (J4): create the service token `drop-shortcut`, add a `Service Auth` policy that
       includes it to the existing Drop application (no new application, no Bypass), save the
       Client ID and Secret in Drop's **Settings**, **Share from other apps**, and run J4's `curl`.

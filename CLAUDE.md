@@ -9,7 +9,7 @@ folders between the owner's own devices. Single user. `README.md` explains use a
 - **Built (M0 to M4):** the server and the web app; listener T, enrolment, the `drop` CLI
   and the Claude Code skill; per-machine agents and deliveries into their folders; the Claude
   connector (listener M); the phone app (installable, Web Push, Android share target, iPhone
-  Shortcut). M0 to M3 are deployed and live; M4 is built.
+  Shortcut). All five are deployed and live.
 - **Not built:** Windows desktop (M5), search (M6).
 - The spec is the authority: `docs/superpowers/specs/2026-12-14-drop-design.md`. The milestone
   plan is `docs/superpowers/plans/2026-12-14-drop-development-plan.md`. The interface is
