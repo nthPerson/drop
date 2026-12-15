@@ -48,6 +48,8 @@ def register(subparsers: Any) -> None:
                         "(needed the first time)")
     p.add_argument("--name", help="this machine's name (default: its host name, with -wsl "
                                   "inside WSL)")
+    p.add_argument("--replace", action="store_true",
+                   help="take the place of the enrolled machine of that name")
     p.set_defaults(func=enroll)
 
     p = subparsers.add_parser("doctor", help="check the configuration, server, token and clock")
@@ -124,8 +126,10 @@ def _default_name() -> str:
     return host[:MACHINE_NAME_MAX - len(WSL_SUFFIX)] + WSL_SUFFIX
 
 
-def _enrolled(body: dict[str, Any]) -> tuple[dict[str, str], str, bool]:
+def _enrolled(body: object) -> tuple[dict[str, str], str, bool]:
     """The device, token and `replaced` flag from the enrol answer; `bad_response` otherwise."""
+    if not isinstance(body, dict):
+        raise bad_response()
     device, token, replaced = body.get("device"), body.get("token"), body.get("replaced")
     if not (isinstance(device, dict) and all(isinstance(device.get(k), str) and device[k]
                                              for k in ("id", "name", "kind"))
@@ -141,6 +145,14 @@ def _code_spent(error: CliError) -> CliError:
                     exit_code=error.exit_code,
                     hint=hint + "Then get a new code in the web app (Settings → Add a machine) "
                                 "and run drop enroll again.")
+
+
+def _name_taken(error: CliError, name: str) -> CliError:
+    """`error` with the way out: another name, or `--replace` (the code was not used)."""
+    return CliError(error.code, error.message, exit_code=error.exit_code,
+                    hint=f"Pick another name with --name NAME. If this machine takes the place "
+                         f"of the one called {name}, run drop enroll CODE --name {name} "
+                         "--replace.")
 
 
 def enroll(args: argparse.Namespace, ctx: Context) -> Result:
@@ -163,11 +175,17 @@ def enroll(args: argparse.Namespace, ctx: Context) -> Result:
     store = ctx.token_store_for(server)
     store.probe()
     backup = store.backup()
-    answer = ctx.client(server, None).post_json("/api/v1/enroll", {
-        "code": args.code,
-        "name": args.name if args.name is not None else _default_name(),
-        "platform": platform.system().lower() or "unknown",
-    })
+    name = args.name if args.name is not None else _default_name()
+    request: dict[str, Any] = {"code": args.code, "name": name,
+                               "platform": platform.system().lower() or "unknown"}
+    if args.replace:
+        request["replace"] = True
+    try:
+        answer = ctx.client(server, None).post_any("/api/v1/enroll", request)
+    except CliError as error:
+        if error.code == "name_taken":
+            raise _name_taken(error, name) from None
+        raise
     try:
         device, token, replaced = _enrolled(answer)
     except CliError as error:  # the server answered 2xx: it has used the code
