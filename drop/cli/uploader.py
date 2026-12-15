@@ -31,6 +31,19 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def file_changed(rel: str) -> CliError:
+    """A planned file that is gone, unreadable or shorter than when it was walked."""
+    return CliError("file_changed", f"{rel} changed or went away while it was being sent.",
+                    exit_code=EXIT_REFUSED, hint="Send it again once it is finished.")
+
+
+def _hash(local: LocalFile) -> str:
+    try:
+        return sha256_file(local.path)
+    except OSError:
+        raise file_changed(local.rel) from None
+
+
 class Uploader:
     """Sends one file into a new upload. A chunk that fails with exit 4 (the server could not be
     reached, or failed) is retried after a back-off, from what the server says it holds; five
@@ -48,8 +61,11 @@ class Uploader:
         created = self.api.post_json("/api/v1/uploads", {"size": local.size})
         path = f"/api/v1/uploads/{created['id']}"
         try:
-            with open(local.path, "rb") as f:
-                self._send_chunks(f, path, local, created["received"])
+            try:
+                with open(local.path, "rb") as f:
+                    self._send_chunks(f, path, local, created["received"])
+            except OSError:
+                raise file_changed(local.rel) from None
             self.api.post_json(f"{path}/finish", {"sha256": sha256})
         except BaseException:
             self._release(path)
@@ -69,9 +85,7 @@ class Uploader:
                 f.seek(offset)
                 data = f.read(min(self.chunk_bytes, local.size - offset))
                 if not data:
-                    raise CliError("file_changed",
-                                   f"{local.rel} changed while it was being sent.",
-                                   exit_code=EXIT_REFUSED, hint="Send it again.")
+                    raise file_changed(local.rel)
                 received = self.api.put_bytes(path, data, {"offset": offset})["received"]
                 if received <= offset:
                     raise CliError("no_progress", "The upload is not making progress.",
@@ -134,7 +148,7 @@ def send_items(api: ApiClient, items: list[PlannedItem], *, note: str | None, pi
     created: list[dict[str, Any]] = []
     uploaded = reused = 0
     for item in items:
-        hashes = {f.path: sha256_file(f.path) for f in item.files}
+        hashes = {f.path: _hash(f) for f in item.files}
         present = set(api.post_json("/api/v1/blobs/check",
                                     {"sha256": sorted(set(hashes.values()))})["present"])
         moved = _upload(uploader, item, hashes, skip=present | sent)

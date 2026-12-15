@@ -9,6 +9,15 @@ from drop.cli.output import Context, Result
 from drop.cli.uploader import Progress, send_items
 from drop.cli.walk import DEFAULT_EXCLUDES, plan_send
 
+# What to do about each reason a path was left out, for the hint of `nothing_to_send`.
+_WHY = {
+    "excluded": "To send an excluded name, add --no-default-excludes (or drop the matching "
+                "--exclude).",
+    "symlink": "Symlinks are never sent; name the file or folder they point to.",
+    "special": "Special files such as pipes and devices are never sent.",
+    "unreadable": "Check that this user can read it.",
+}
+
 
 def register(subparsers: Any) -> None:
     p = subparsers.add_parser("send", help="send files and folders to the feed")
@@ -49,9 +58,10 @@ def send(args: argparse.Namespace, ctx: Context) -> Result:
     excludes = (() if args.no_default_excludes else DEFAULT_EXCLUDES) + tuple(args.exclude)
     items, skipped = plan_send([Path(p) for p in args.paths], excludes=excludes)
     if not items:
-        raise CliError("nothing_to_send", "Nothing was sent: every path was left out.",
+        left_out = ", ".join(f"{s.rel} ({s.reason})" for s in skipped)
+        raise CliError("nothing_to_send", f"Nothing was sent; left out: {left_out}.",
                        exit_code=EXIT_REFUSED,
-                       hint="Symlinks and special files are never sent.")
+                       hint=" ".join(dict.fromkeys(_WHY[s.reason] for s in skipped)))
     api = ctx.api()
     server = api.get_json("/api/v1/me")["server"]
     created, uploaded, reused = send_items(api, items, note=args.note, pin=args.pin,
@@ -71,7 +81,16 @@ def send(args: argparse.Namespace, ctx: Context) -> Result:
 
 
 def text(args: argparse.Namespace, ctx: Context) -> Result:
-    body = (ctx.stdin.read() if args.text == "-" else args.text).strip()
+    if args.text == "-":
+        try:
+            raw = ctx.stdin.read()
+        except UnicodeDecodeError:
+            # Refused rather than replaced: the owner would otherwise send altered text.
+            raise CliError("not_utf8", "The text on stdin is not UTF-8.", exit_code=EXIT_USAGE,
+                           hint="Convert it to UTF-8 first, or send it as a file.") from None
+    else:
+        raw = args.text
+    body = raw.strip()
     if not body:
         raise CliError("empty_text", "There is no text to send.", exit_code=EXIT_USAGE)
     item = ctx.api().post_json("/api/v1/items", {"kind": "text", "text": body, "pin": args.pin})

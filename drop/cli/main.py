@@ -48,10 +48,10 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _utf8(stream: TextIO) -> TextIO:
+def _utf8(stream: TextIO, errors: str = "replace") -> TextIO:
     reconfigure = getattr(stream, "reconfigure", None)
     if reconfigure is not None:
-        reconfigure(encoding="utf-8", errors="replace")
+        reconfigure(encoding="utf-8", errors=errors)
     return stream
 
 
@@ -91,12 +91,15 @@ def main(
     args = list(sys.argv[1:] if argv is None else argv)
     stdout = _utf8(sys.stdout) if stdout is None else stdout
     stderr = _utf8(sys.stderr) if stderr is None else stderr
+    # Piped stdin is decoded with the ANSI code page on Windows unless told otherwise. Strict:
+    # `drop text -` refuses bytes that are not UTF-8 rather than send altered text.
+    stdin = _utf8(sys.stdin, errors="strict") if stdin is None else stdin
     as_json = "--json" in args
     if not args:
         build_parser().print_help(stderr)
         return EXIT_USAGE
     ctx = Context(environ=os.environ if environ is None else environ,
-                  stdin=sys.stdin if stdin is None else stdin, stderr=stderr, http=http,
+                  stdin=stdin, stderr=stderr, http=http,
                   json=as_json)
     try:
         result = _run(args, ctx, stdout)

@@ -1,12 +1,17 @@
 import hashlib
+import io
+import json
 import os
+import sys
 from dataclasses import replace
 
 import pytest
+from starlette.testclient import TestClient
 
-from drop.cli import cmd_send
+from drop.cli import cmd_send, uploader, walk
 from drop.cli.api import ApiClient
 from drop.cli.errors import CliError
+from drop.cli.main import main
 from drop.cli.uploader import Uploader, sha256_file
 from drop.cli.walk import LocalFile
 from drop.common.timeutil import now_utc
@@ -281,3 +286,84 @@ def test_nothing_left_to_send_is_refused(enrolled_cli, tmp_path):
     os.mkfifo(tmp_path / "pipe")
     r = enrolled_cli("send", str(tmp_path / "pipe"), "--json")
     assert (r.code, r.out["error"]["code"]) == (5, "nothing_to_send")
+
+
+def test_drop_send_of_an_excluded_name_alone_is_nothing_to_send(enrolled_cli, tmp_path):
+    (tmp_path / "node_modules").mkdir(); (tmp_path / "node_modules" / "m.js").write_text("m")
+    r = enrolled_cli("send", str(tmp_path / "node_modules"), "--json")
+    assert (r.code, r.out["error"]["code"]) == (5, "nothing_to_send")
+    assert "node_modules (excluded)" in r.out["error"]["message"]
+    assert "--no-default-excludes" in r.out["error"]["hint"]
+    assert "Symlinks" not in r.out["error"]["hint"]
+    r = enrolled_cli("send", str(tmp_path / "node_modules"), "--no-default-excludes", "--json")
+    assert r.code == 0 and [i["title"] for i in r.out["items"]] == ["node_modules"]
+
+
+def test_a_named_excluded_folder_is_skipped_next_to_a_file(enrolled_cli, tmp_path):
+    (tmp_path / "a.txt").write_text("a")
+    (tmp_path / ".git").mkdir(); (tmp_path / ".git" / "HEAD").write_text("x")
+    r = enrolled_cli("send", str(tmp_path / "a.txt"), str(tmp_path / ".git"), "--json")
+    assert r.code == 0 and [i["kind"] for i in r.out["items"]] == ["file"]
+    assert r.out["skipped"] == [{"path": ".git", "reason": "excluded"}]
+
+
+def test_a_file_gone_before_hashing_is_file_changed(enrolled_cli, conn, tmp_path, monkeypatch):
+    plan = walk.plan_send
+
+    def plan_then_delete(paths, *, excludes):
+        planned = plan(paths, excludes=excludes)
+        (tmp_path / "proj" / "b.txt").unlink()
+        return planned
+
+    monkeypatch.setattr(cmd_send, "plan_send", plan_then_delete)
+    p = tmp_path / "proj"; p.mkdir(); (p / "a.txt").write_text("a"); (p / "b.txt").write_text("b")
+    r = enrolled_cli("send", str(p), "--json")
+    assert (r.code, r.out["error"]["code"]) == (5, "file_changed")
+    assert "proj/b.txt" in r.out["error"]["message"]
+    assert conn.execute("SELECT count(*) FROM items").fetchone()[0] == 0
+
+
+def test_a_file_gone_before_upload_is_file_changed_and_released(enrolled_cli, conn, tmp_path,
+                                                                monkeypatch):
+    real_hash = uploader.sha256_file
+
+    def hash_then_delete(path):
+        digest = real_hash(path)
+        path.unlink()
+        return digest
+
+    monkeypatch.setattr(uploader, "sha256_file", hash_then_delete)
+    f = tmp_path / "f.bin"; f.write_bytes(os.urandom(3000))
+    r = enrolled_cli("send", str(f), "--json")
+    assert (r.code, r.out["error"]["code"]) == (5, "file_changed")
+    assert "f.bin" in r.out["error"]["message"]
+    assert conn.execute("SELECT count(*) FROM uploads").fetchone()[0] == 0
+
+
+def _text_from_real_stdin(enrolled_cli, tailnet_app, tmp_path, monkeypatch, raw: bytes):
+    """`drop text - --json` with `sys.stdin` a real text stream over `raw` that, like a piped
+    stdin on Windows, decodes with a code page other than UTF-8."""
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), encoding="cp1252"))
+    out, err = io.StringIO(), io.StringIO()
+    with TestClient(tailnet_app, base_url="http://127.0.0.1:8761") as http:
+        code = main(["text", "-", "--json"], http=http,
+                    environ={"DROP_CONFIG_DIR": str(tmp_path / "cfg"),
+                             "DROP_TOKEN_STORE": "file"},
+                    stdout=out, stderr=err)
+    return code, json.loads(out.getvalue())
+
+
+def test_piped_stdin_is_read_as_utf8(enrolled_cli, mclient, tailnet_app, tmp_path,
+                                     monkeypatch):
+    code, out = _text_from_real_stdin(enrolled_cli, tailnet_app, tmp_path, monkeypatch,
+                                      "café → ok\n".encode())
+    assert code == 0, out
+    assert mclient.get(f"/api/v1/items/{out['item']['id']}").json()["text"] == "café → ok"
+
+
+def test_stdin_that_is_not_utf8_is_refused(enrolled_cli, conn, tailnet_app, tmp_path,
+                                           monkeypatch):
+    code, out = _text_from_real_stdin(enrolled_cli, tailnet_app, tmp_path, monkeypatch,
+                                      b"caf\xe9\n")
+    assert (code, out["error"]["code"]) == (1, "not_utf8")
+    assert conn.execute("SELECT count(*) FROM items").fetchone()[0] == 0

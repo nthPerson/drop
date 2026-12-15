@@ -111,10 +111,41 @@ def test_empty_folders_are_listed_only_where_nothing_is_below(tmp_path):
     assert [(i.kind, i.files, i.empty_dirs) for i in items] == [("dir", [], ["empty"])]
 
 
-def test_a_named_folder_is_sent_even_if_its_name_is_a_default_exclude(tmp_path):
+def test_a_named_path_is_matched_against_the_excludes_by_its_own_name(tmp_path):
     (tmp_path / "node_modules").mkdir(); (tmp_path / "node_modules" / "m.js").write_text("m")
-    items, _ = plan_send([tmp_path / "node_modules"], excludes=DEFAULT_EXCLUDES)
-    assert [f.rel for f in items[0].files] == ["node_modules/m.js"]
+    (tmp_path / "a.txt").write_text("a"); (tmp_path / "x.log").write_text("l")
+    paths = [tmp_path / "a.txt", tmp_path / "node_modules", tmp_path / "x.log"]
+    items, skipped = plan_send(paths, excludes=(*DEFAULT_EXCLUDES, "*.log"))
+    assert [(i.kind, [f.rel for f in i.files]) for i in items] == [("file", ["a.txt"])]
+    assert [(s.rel, s.reason) for s in skipped] == [
+        ("node_modules", "excluded"), ("x.log", "excluded")]
+    items, skipped = plan_send([tmp_path / "node_modules"], excludes=())
+    assert [f.rel for f in items[0].files] == ["node_modules/m.js"] and skipped == []
+
+
+class _VanishingEntry:
+    """A directory entry whose file is gone by the time it is stat'ed."""
+
+    name, path = "gone.txt", "/nowhere/gone.txt"
+
+    def is_symlink(self): return False
+    def is_junction(self): return False
+    def is_dir(self, follow_symlinks=True): return False
+    def is_file(self, follow_symlinks=True): return True
+    def stat(self, follow_symlinks=True): raise FileNotFoundError(2, "gone")
+
+
+class _Scan(list):
+    def __enter__(self): return self
+    def __exit__(self, *exc): return False
+
+
+def test_an_entry_that_vanishes_during_the_walk_is_unreadable(tmp_path, monkeypatch):
+    p = tmp_path / "proj"; p.mkdir()
+    monkeypatch.setattr(os, "scandir", lambda path: _Scan([_VanishingEntry()]))
+    items, skipped = plan_send([p], excludes=DEFAULT_EXCLUDES)
+    assert [(i.files, i.empty_dirs) for i in items] == [([], ["proj"])]
+    assert [(s.rel, s.reason) for s in skipped] == [("proj/gone.txt", "unreadable")]
 
 
 def test_the_current_folder_is_named_after_itself(tmp_path, monkeypatch):

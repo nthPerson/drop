@@ -73,7 +73,7 @@ class _Walk:
         self.excludes = tuple(excludes)
         self.skipped: list[Skipped] = []
 
-    def _excluded(self, name: str) -> bool:
+    def excluded(self, name: str) -> bool:
         return any(fnmatch(name, pattern) for pattern in self.excludes)
 
     def folder(self, path: Path, rel: str, files: list[LocalFile], empty: list[str]) -> None:
@@ -88,14 +88,19 @@ class _Walk:
         before = len(files), len(empty)
         for entry in entries:
             child, child_rel = Path(entry.path), f"{rel}/{_nfc(entry.name)}"
-            if self._excluded(entry.name):
+            if self.excluded(entry.name):
                 self.skipped.append(Skipped(child_rel, "excluded"))
             elif entry.is_symlink() or entry.is_junction():
                 self.skipped.append(Skipped(child_rel, "symlink"))
             elif entry.is_dir(follow_symlinks=False):
                 self.folder(child, child_rel, files, empty)
             elif entry.is_file(follow_symlinks=False):
-                self.file(child, child_rel, entry.stat(follow_symlinks=False), files)
+                try:  # unlike is_dir and is_file, stat raises when the file has just gone
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    self.skipped.append(Skipped(child_rel, "unreadable"))
+                    continue
+                self.file(child, child_rel, st, files)
             else:
                 self.skipped.append(Skipped(child_rel, "special"))
         if (len(files), len(empty)) == before:
@@ -132,12 +137,14 @@ def plan_send(
     paths: list[Path], *, excludes: Sequence[str]
 ) -> tuple[list[PlannedItem], list[Skipped]]:
     """The items to send for `paths`, loose files first, and what was left out. A path named on
-    the line is sent even if an exclude pattern matches it; the patterns apply below it."""
+    the line is matched against `excludes` by its own name, like anything found in a folder, so
+    `drop send *` leaves out `.git` and `node_modules` too."""
     walk = _Walk(excludes)
     loose: list[LocalFile] = []
     folders: list[PlannedItem] = []
     for path in paths:
-        name = _nfc(Path(os.path.abspath(path)).name)
+        own_name = Path(os.path.abspath(path)).name
+        name = _nfc(own_name)
         try:
             st = path.lstat()
         except FileNotFoundError:
@@ -146,7 +153,9 @@ def plan_send(
         except OSError:
             walk.skipped.append(Skipped(name, "unreadable"))
             continue
-        if stat.S_ISLNK(st.st_mode) or path.is_junction():
+        if walk.excluded(own_name):
+            walk.skipped.append(Skipped(name, "excluded"))
+        elif stat.S_ISLNK(st.st_mode) or path.is_junction():
             walk.skipped.append(Skipped(name, "symlink"))
         elif stat.S_ISDIR(st.st_mode):
             files: list[LocalFile] = []
