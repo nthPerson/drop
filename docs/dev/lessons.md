@@ -89,8 +89,19 @@ lives here.
   (`/mnt/c/Windows/System32/cmd.exe /c ...`); they are not on `PATH`, and `cmd.exe`
   complains about a UNC working directory, so `cd /mnt/c` first. `ssh thinkpad` lands in
   thinkpad's WSL, and its Windows side is reached the same way from there.
-- `tailscale serve status` works on lark-server without `sudo`. `uv` was not installed
-  there or in thinkpad's WSL as of 2026-12-14.
+- `tailscale serve status` works on lark-server without `sudo`.
+- `uv` is installed on every machine, at `~/.local/bin/uv` on Linux and
+  `%USERPROFILE%\.local\bin\uv.exe` on Windows, but a non-interactive `ssh host command`
+  does not have `~/.local/bin` on `PATH`. Call `uv` and `drop` by full path there. (An
+  earlier note here said uv was missing on lark-server and thinkpad's WSL; it was only off
+  `PATH`.)
+- An installer cannot change the `PATH` of the shell that ran it. Install blocks in the
+  docs set `PATH` themselves on the next line, so they work when pasted as one block.
+- A port published on `127.0.0.1` by Docker is reachable from the host alone only on
+  Docker Engine 28.0 or later. lark-server runs 29.
+- WSL has its Windows host's name. `drop enroll` without `--name` therefore defaults to
+  `<host>-wsl` inside WSL; the tailnet names differ from the host names anyway
+  (lark-dev is the WSL on mf-pc), so always pass `--name` when installing.
 
 ## Command-line client
 
@@ -106,3 +117,31 @@ lives here.
   the class body, where annotations are evaluated. Import the module under another name.
 - A path named on the command line is matched against the default excludes like anything
   inside a folder, so `drop send *` cannot ship `.git` or `.venv`.
+- `--json` output escapes C1 controls, bidi characters and U+2028/2029 as `\uXXXX` after
+  `json.dumps`: JSON itself only escapes C0, and people do run `--json` in a terminal.
+- The server refuses an mtime before the year 1000 on Linux, because `strftime("%Y")`
+  does not zero-pad the year there. `drop get` refuses mtimes before 1601-01-02
+  (Windows' earliest file time) on every OS.
+- At enrol the token is stored before the configuration, and the file store keeps the
+  server on the token file's second line. Configuration and token must never disagree:
+  the other order could send one server's token to another.
+
+## Tests
+
+- A guard test must be tried against the input it exists to catch. The first "every
+  published port is loopback only" test matched three-part entries only, so `8760:8760`
+  (every interface) passed. It now parses the YAML.
+- Two calls to a "find a free port" helper can return the same port. Loop until they
+  differ.
+- A test that acts on something a React `useEffect` sets up (a window listener, a timer)
+  must wait for that thing, not for the text that appears in the same commit: effects
+  run one macrotask later, and on a busy machine that is after the test has acted. This
+  was the cause of two tests failing one run in three.
+- Testing Library's `findBy*` and `waitFor` hang under vitest fake timers that include
+  `setTimeout`: they advance fake timers only through a `jest` global. Stub
+  `jest.advanceTimersByTime` with vitest's, and in `afterEach` call
+  `vi.unstubAllGlobals()` before `vi.useRealTimers()`.
+- This development machine is WSL, so a test of the default enrol name must pin the WSL
+  check.
+- An editing tool may decode `\uXXXX` written in a test into the raw character. Check
+  the bytes of tests that are about control or bidi characters.
