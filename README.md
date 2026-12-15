@@ -231,14 +231,15 @@ Claude on claude.ai, in the desktop app and in the phone apps has no `drop` comm
 server offers it a connector of its own, on a separate hostname with a token you create in
 **Settings**, **Claude connector**. It has seven tools: `drop_list`, `drop_read`, `drop_status`
 and `drop_machines` read the feed, a delivery's receipt and your machines; `drop_post` posts a
-note or link (with a machine named, that machine is only notified); `drop_deliver` sends an
-item already in the feed to a machine; `drop_pin` pins and unpins. What it cannot do: delete
-anything, fetch a file's original (it reads the text of a note, link or text file and an
-image's small preview, and gets only the details of anything else), or write anywhere but a
-machine's `inbox`; a script, program or shortcut is refused even there. It unpins only what
-Claude pinned, never your pins. Replacing the token or turning the connector off stops it at
-once and cancels its deliveries that have not arrived. Setting it up (a Cloudflare hostname,
-the token, claude.ai's settings) is [docs/SETUP.md](docs/SETUP.md), Part I.
+note or link (with a machine named, that machine is only notified); `drop_deliver` sends a
+file, files or folder item already in the feed to a machine; `drop_pin` pins and unpins. What it
+cannot do: delete anything, download a file (it gets the text of a note or link, the whole text
+of a UTF-8 text file up to 1 MB, or an image's small preview, and only the details of anything
+else), or write anywhere but a machine's `inbox`; a script, program or shortcut is refused even
+there. It unpins only what it pinned itself, never your pins. Replacing the token or turning
+the connector off stops it at once and cancels its deliveries that have not arrived. Setting it
+up (a Cloudflare hostname, the token, claude.ai's settings) is [docs/SETUP.md](docs/SETUP.md),
+Part I.
 
 ## Sending to a machine
 
@@ -507,7 +508,7 @@ One JSON object per line. Logs carry ids and counts, never file names or content
 
 ```text
 browser ──HTTPS──▶ Cloudflare (Access login) ──tunnel──▶ cloudflared ──▶ app :8760 (W) ──┐
-Claude ──HTTPS──▶ Cloudflare (Bypass; token) ──tunnel──▶ cloudflared ──▶ app :8762 (M) ──┤
+Claude ──HTTPS──▶ Cloudflare (no login) ───────tunnel──▶ cloudflared ──▶ app :8762 (M) ──┤
 drop ──HTTPS on the tailnet──▶ tailscale serve :8443 ──▶ 127.0.0.1:8761 ──▶ app :8761 (T) ──┤
                                                                      SQLite (WAL) ◀──────┤
                                                     files, stored by content hash ◀──────┘
@@ -591,8 +592,8 @@ internet they are behind the login like everything else.
 | Run the command line from the checkout | `uv run drop ...` |
 | Lint the deploy scripts | `uvx --from shellcheck-py shellcheck deploy/*.sh` |
 
-The end-to-end tests start a real server on port 8760, so stop a local one first. Their first
-run after a change takes a couple of minutes; later runs take seconds.
+The end-to-end tests start a real server on ports 8760, 8761 and 8762, so stop a local one
+first. Their first run after a change takes a couple of minutes; later runs take seconds.
 
 ```text
 drop/common/     shared by server and client: ids, time, path and name rules, the safe writer, the envelope

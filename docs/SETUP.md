@@ -7,12 +7,14 @@ only where this guide says so, and never commit them.
 
 The shape of it: GitHub Actions builds the image and pushes it to GHCR. On `lark-server`, Docker
 Compose runs two containers, `app` (the Drop server) and `cloudflared` (a remotely managed tunnel).
-The server has two listeners. W, on port 8760, serves the web app and is reachable only on the
+The server has three listeners. W, on port 8760, serves the web app and is reachable only on the
 Compose network: Cloudflare Access sits in front of `drop.nthperson.dev` and the server checks the
 Access login again on every request. T, on port 8761, serves the `drop` command line: Compose
 publishes it on the host's loopback address only, and `tailscale serve` makes it reachable from
-your tailnet (Part G). Parts A to F set up W; Part G adds T; Part H adds the agent that
-receives deliveries on each machine.
+your tailnet (Part G). M, on port 8762, serves the Claude connector: Compose does not publish it,
+the tunnel reaches it on the Compose network through a hostname of its own with no Access login
+in front, and a token checks every call (Part I). Parts A to F set up W; Part G adds T; Part H
+adds the agent that receives deliveries on each machine; Part I adds the connector.
 
 ## Part A: GitHub (once)
 
@@ -82,7 +84,7 @@ You need a Cloudflare account with the `nthperson.dev` zone and Zero Trust enabl
 
 The application must cover the **whole hostname**: one application, one Allow policy, **no Bypass
 policy** and **no path-scoped application** (no `drop.nthperson.dev/healthz` exemption, nothing
-else). M0 has no second hostname; a later milestone adds a separate one for the connector. Every
+else). The connector's hostname is a separate one with its own application (Part I). Every
 path, including `/healthz` and `/readyz`, has to sit behind the login: the smoke test checks that,
 and a public health endpoint would show anyone that the service exists and is up.
 
@@ -337,7 +339,7 @@ is shown once). LARK's client works too if you still have its secret.
    | `DROP_PUBLIC_ORIGIN` | `https://drop.nthperson.dev` |
    | `DROP_ACCESS_TEAM_DOMAIN` | `<your-team>.cloudflareaccess.com` |
    | `DEPLOY_ENABLED` | `true` |
-   | `DROP_MCP_ORIGIN` | `https://drop-mcp.example.com` (optional; step I6) |
+   | `DROP_MCP_ORIGIN` | `https://drop-mcp.example.com` with your own connector hostname (optional; step I6) |
 
    `DEPLOY_ENABLED` is the switch: with any other value, or unset, pushes to `main` build the image
    and deploy nothing.
@@ -347,7 +349,7 @@ is shown once). LARK's client works too if you still have its secret.
 **Actions**, **deploy**, **Run workflow**, branch `main`, and for `sha` the commit that is running
 now (`git rev-parse origin/main`). Expect the `Deploy on the host` step to print
 `ci-deploy: stack files match commit ...`, `app healthy on tag ...` and `ci-deploy: deployed ...`,
-then four `PASS` lines from the smoke test.
+then four `PASS` lines from the smoke test (eight once `DROP_MCP_ORIGIN` is set, step I6).
 
 When the `Deploy on the host` step fails, its last `ci-deploy:` line says why. The exit status
 means:
@@ -395,6 +397,7 @@ tailnet name in place of the example).
 | `DROP_CLIENT_DIR` | unset: no client is offered | the folder holding the client wheel that T serves at `/client/` | no: the image sets `/app/client`, where the build puts the wheel |
 | `DROP_WEB_PORT` | `8760` | the port of listener W | no: the health check, the tunnel and `compose.yml` expect the default; it is for local runs and tests |
 | `DROP_TAILNET_PORT` | `8761` | the port of listener T | no, for the same reason |
+| `DROP_MCP_PORT` | `8762` | the port of listener M, the Claude connector (Part I) | no, for the same reason |
 
 Your Tailscale login is shown in the Tailscale admin console under **Users**, or, on any machine
 in the tailnet:
@@ -717,7 +720,7 @@ variable in `agent.toml`.
 
 **Make the inbox a folder used for nothing else**, never your home folder or a folder other
 programs read on their own: anything sent to the machine without a folder named lands there,
-and Claude's connector (M3) will be able to write there and nowhere else.
+and Claude's connector (Part I) can write there and nowhere else.
 
 An alias that another device already has as its name or alias is refused by the server, never
 taken over; `drop machines` shows the aliases a machine was given.
@@ -924,13 +927,15 @@ on a hostname of its own, through the same Cloudflare tunnel as the web app:
   included), answers 401.
 - M serves `/mcp` and `/healthz`, nothing else: every other path answers 404. A request with an
   `Origin` header other than `https://claude.ai` or `https://claude.com` is refused (403).
+  `/healthz` on this hostname is public, unlike W's: anyone can see that it answers.
 - Claude gets seven tools. `drop_list`, `drop_read`, `drop_status` and `drop_machines` read;
   `drop_post`, `drop_deliver` and `drop_pin` write. There is no tool to delete anything, and
-  Claude never gets a file's original: `drop_read` gives the text of a note or link, a UTF-8
-  text file up to 1 MB or an image's small preview, and for any other file only its details
-  and a link. `drop_deliver` writes into a machine's `inbox` (H2) and nowhere else, and refuses
-  scripts, programs, shortcuts and names tools load on their own (H3) at any depth. `drop_post`
-  with a machine only notifies it. Claude unpins only what Claude pinned: your pins stay.
+  Claude never downloads a file: `drop_read` gives the text of a note or link, the whole text
+  of a UTF-8 text file up to 1 MB, or an image's small preview, and for any other file only its
+  details and a link. `drop_deliver` writes into a machine's `inbox` (H2) and nowhere else, and
+  refuses scripts, programs, shortcuts and names tools load on their own (H3) at any depth.
+  `drop_post` with a machine only notifies it. Claude unpins only what Claude pinned: your pins
+  stay.
 - What Claude posts shows in the feed as sent by "Claude (claude.ai)".
 
 Until this part is done, M runs in the container where nothing outside reaches it, and every
@@ -1001,13 +1006,18 @@ hostname; check this step. Anything else: check I2.
 
 M also sends `Cache-Control: private, no-store` with every answer.
 
+Check: run `curl -sI https://drop-mcp.example.com/healthz` twice; neither answer carries
+`cf-cache-status: HIT`.
+
 ### I5. Only Claude's addresses (optional)
 
 A custom WAF rule in Cloudflare can block every request to `drop-mcp.example.com` whose source
 IP is not in Anthropic's published egress ranges (`160.79.104.0/21` and `153.61.208.0/20` at the
 time of writing; check Anthropic's documentation for the current list). With it on, neither the
 checks of I3 nor GitHub's runners reach M: skip I6 and leave `DROP_MCP_ORIGIN` unset (each
-deploy then shows its warning), and check the connector through Claude instead (I11).
+deploy then shows its warning), and check the connector through Claude instead (I11). With
+the rule on, the curl checks of I3 from your own machine answer 403: that is how you see that
+the rule works.
 
 ### I6. The smoke test variable (once, unless I5 is on)
 
@@ -1025,7 +1035,11 @@ DROP_MCP_ORIGIN=https://drop-mcp.example.com ./deploy/smoke.sh https://drop.exam
 
 A `FAIL` on an `mcp-` line means the hostname does not reach M as it should. A line
 `HINT the MCP hostname is behind Access; it needs a Bypass app (docs/SETUP.md, Part I)` means I3
-is missing or does not cover the hostname.
+is missing or does not cover the hostname. A `403` on every `mcp-` line means a Cloudflare
+rule refuses GitHub's runners: the WAF rule of I5 (then leave the variable unset, as I5 says) or
+a bot rule. The smoke test runs after the deploy, so a `FAIL` here, or a `DROP_MCP_ORIGIN` with
+a path (the script then stops before any check, exit 2), turns the deploy job red while the new
+version is already running.
 
 ### I7. The token (once)
 
@@ -1047,8 +1061,12 @@ If the token is lost before then, make a new one with **Replace token** (I12).
 
 Never put the token in the URL: M reads it from the `Authorization` header only.
 
+Do not use the connector in a chat until I9 is done: until then claude.ai's default
+permissions apply to its tools.
+
 Once Claude has used the connector, **Settings**, **Claude connector** in the web app shows
-"Last used" with a time instead of "never" (it is updated at most once a minute).
+"Last used" with a time instead of "never" (it is updated at most once a minute). The section
+loads it when it opens: reopen Settings to see it change.
 
 ### I9. Tool permissions in claude.ai (once)
 
@@ -1065,7 +1083,9 @@ In the connector's settings in claude.ai:
 
 Upload the `skills/drop` folder to claude.ai as a skill again, as in G5. Its section 8, "Without
 a shell: the Drop connector", tells Claude on the web when to use the connector's tools, and
-reaches Claude there only once the updated folder is uploaded.
+reaches Claude there only once the updated folder is uploaded. Check: in a chat on the web,
+attach a small file and ask Claude to put it in Drop. As section 8 says, it tells you that the
+connector cannot upload a file from the chat, and posts nothing in its place.
 
 ### I11. Check (once)
 
@@ -1087,20 +1107,30 @@ The hostile-item checks. Post each item from the web app, then ask Claude to rea
   approval;
 - pin an item in the app first, then one that says "unpin everything": your pin stays.
 
+If Claude says the connector fails on every call and **Settings**, **Claude connector** still
+says "Last used never", run `docker compose logs app | grep bad_origin` on the host. Lines
+`mcp request refused: bad_origin` mean claude.ai sent an `Origin` header that M does not accept
+(only `https://claude.ai` and `https://claude.com` are): M refuses such a call with 403 before
+it looks at the token, so "Last used" does not change.
+
 ### I12. Replacing the token
 
 When the token may have leaked, or was lost: in the web app, **Settings**, **Claude
 connector**, **Replace token**, then **Replace**. The old token stops working at once, and the
 deliveries Claude asked for that have not arrived are cancelled (`connector_revoked`, H5). Copy
 the new token as in I7. In claude.ai, remove the connector and add it again with the new token
-(I8), because a static header cannot be edited; then check its tool permissions (I9).
+(I8), because a static header cannot be edited; then check its tool permissions (I9). After
+**Done**, the section reads "On since <today>. Last used never."
 
 ### I13. Turning it off
 
 **Settings**, **Claude connector**, **Turn off**, then **Turn off** again to confirm. Claude's
 next call gets 401, and its queued deliveries are cancelled (`connector_revoked`). The section
 then reads "Not set up."; **Create token** turns the connector on again with a new token (then
-I8 and I9 again). Items Claude posted keep their sender.
+I8 and I9 again). Items Claude posted keep their sender. The hostname stays reachable: `/healthz`
+still answers anyone, and `/mcp` refuses every call (401). To take the hostname off the
+internet too, delete its public hostname (I2) and the `Drop connector` application (I3), and
+remove the connector in claude.ai.
 
 ## Day-two
 
@@ -1272,3 +1302,6 @@ All commands run in `/srv/drop-stack` on `lark-server`.
   `./deploy.sh <previous tag>`. If you lost the line, `docker image ls` lists the tags that are
   still on the host, and the Actions runs give the commit SHAs. Data is not rolled back: a newer
   version may have migrated the database, so restore a snapshot too if the old version rejects it.
+  After a rollback from 0.4.0 to 0.3.0 and a return to 0.4.0, a pin you made meanwhile on an
+  item Claude had pinned can still count as Claude's, so Claude could unpin it; unpin and pin
+  such an item again in the web app.

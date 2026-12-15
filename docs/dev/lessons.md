@@ -332,8 +332,9 @@ lives here.
   `vi.unstubAllGlobals()` before `vi.useRealTimers()`.
 - This development machine is WSL, so a test of the default enrol name must pin the WSL
   check.
-- An editing tool may decode `\uXXXX` written in a test into the raw character. Check
-  the bytes of tests that are about control or bidi characters.
+- An editing tool may decode `\uXXXX` written in a test into the raw character, and a Python
+  script that writes a test from a string that is not raw (in a heredoc too) halves its
+  backslashes. Check the bytes of tests that are about escapes, control or bidi characters.
 - `subprocess.run` calls the `subprocess.Popen` it finds in its module: replacing that with a
   subclass that checks its arguments guards every process a test module starts. The agent's
   service tests use such a guard so they never reach the real systemd or Startup folder.
@@ -352,8 +353,7 @@ lives here.
 - On this WSL machine the wall clock steps back a few seconds now and then: a test certificate
   (or anything valid "from now") must be backdated.
 - `smoke.sh` is tested against an `https://` origin with a local TLS stub and
-  `CURL_CA_BUNDLE`; the script needs no `-k` or test-only switch. Its MCP checks can still fail
-  under load: run the file again on its own before investigating.
+  `CURL_CA_BUNDLE`; the script needs no `-k` or test-only switch.
 - `items.pinned_by_device_id` is a foreign key: a test that pins as another device must create
   that device (a no-op pin or an unpin passes without it, which can hide the mistake).
 - `mcp_types.version` names its tuples `KNOWN_PROTOCOL_VERSIONS`, `HANDSHAKE_PROTOCOL_VERSIONS`,

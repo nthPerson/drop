@@ -280,6 +280,46 @@ For later milestones' plans:
 - Per-connector byte caps (cut by C8 in `docs/research/00-cross-check.md`).
 - `drop_read` for PDFs: the spec gives metadata only.
 - Phones as `drop_post` targets (M4).
+- `drop_deliver`'s precheck does not apply the off-Windows rules (8.3-shaped names such as
+  `REPORT~1.PDF`, a Windows run such as `Documents/PowerShell`): the agent refuses them later as
+  `protected`. Apply `deny.SHORT_NAME` and the run check when the target's platform is not `win32`.
+- Settings' Claude connector section loads its status once: "Create token" in a stale tab
+  replaces a token made in another tab without asking. Reload the status before minting.
+- After a refused copy of the connector's token, "Copying did not work…" stays when a later copy
+  succeeds (`Connector.tsx`, `copyFailed`).
+- `drop_list`'s `query` scans every live text in full (about 0.12 s per MB at worst): bound the
+  compare, for example to the first 64 KiB of a text.
+- M logs a client that hangs up mid-body as an ERROR (`ClientDisconnect`, a 500 to nobody):
+  catch it in `app_mcp._json_body` and log one INFO line.
+- `guards.JsonBodyLimit` gained `limit=` and `applies=` for M, which no longer uses it: restore
+  the M2 signature.
+- After a rollback across migration 0005 (0.4.0 to 0.3.0 and back), a pin made on 0.3.0 can keep
+  the connector as its pinner; run `UPDATE items SET pinned_by_device_id = NULL` before rolling
+  forward (SETUP's Day-two note says what the owner can do instead).
+- The web composer and, off Windows, the CLI's excludes match skipped names (`.git`, `.hg`) with
+  case: `.HG` and `.Git` are sent, and the agent refuses them. Fix both together.
+- Default-ignorable code points (`.g<ZWNJ>it`, `.h<ZWJ>g`) pass the tool-name checks; only HFS+
+  ignores them.
+- Revoking the connector mid-flight is tested through a real agent only for a pending delivery
+  via Turn off (Replace and a claimed delivery are tested at unit level).
+- A late mint commit after the web app's timeout could leave a dead token on screen (one worker,
+  `BEGIN IMMEDIATE`: it needs a stuck first request).
+- Migration 0005's comment says "browser or phone" for the device renamed off the connector's
+  name; it renames any kind but `connector` (machines too). Comment only.
+- Two long paths that differ only before their last 99 characters are shown alike by the
+  connector's tools (display only; ids tell them apart).
+- The connector's log-sentinel test does not cover device names (nothing logs one today).
+- `smoke.sh`'s curl reads `~/.curlrc` (no `-q`); and its tests do not cover a final newline,
+  non-ASCII, a secret-looking header or an old openssl.
+- Listener M: the dispatcher's catch-all logs only the exception type (add `where`, as
+  `_internal` does); its 500 line has one frame and no chain.
+- Listener M: an explicit `clientInfo: null` is refused -32602; integer request ids are not
+  bounded (up to 4,300 digits are echoed, to a token holder only).
+- Listener M's dispatcher tests: the modern -32022 case, the plain-`str` header branch,
+  requests not validated against `mcp-types`, one model set.
+- `McpHeaders` swallows every exception after `_internal` has logged it: narrow it.
+- W and T log a 500's traceback, message included (`guards.py`'s `exc_info=exc` and uvicorn's
+  re-raise): the same two changes as M's would keep content out of their logs.
 
 ## Small things, no plan yet
 

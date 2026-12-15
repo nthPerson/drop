@@ -59,10 +59,10 @@ Things that cost time if you do not know them:
 - CI runs the server tests on **Windows** too. Code under `drop/` must work there: no POSIX-only
   imports at module level, and `os.fsync` only on a handle opened for writing. Tests of bash
   scripts skip on Windows; a test module that imports `fcntl` must do it inside the test.
-- The end-to-end tests start a real server on **ports 8760 and 8761** (W and listener T;
-  `DROP_E2E_PORT=N` moves them to N and N+1, so parallel lanes each pick their own). Their first
-  run after a change takes about two minutes (cold start), later runs seconds: a slow first run
-  is not a hang.
+- The end-to-end tests start a real server on **ports 8760, 8761 and 8762** (W, T and M;
+  `DROP_E2E_PORT=N` moves them to N, N+1 and N+2, so parallel lanes pick ports at least three
+  apart). Their first run after a change takes about two minutes (cold start), later runs
+  seconds: a slow first run is not a hang.
 - Do not install `httpx2`. The Starlette test-client deprecation warning is silenced in
   `pyproject.toml` on purpose.
 
