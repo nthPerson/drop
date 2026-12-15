@@ -87,12 +87,11 @@ export function deliveryErrorText(
 
 /**
  * What a card dropped on a machine became, from the request's own answer (the receipt on the card
- * comes later, with the event): queued when the machine is offline, else sent. Any other state is
- * said as its receipt says it.
+ * comes later, with the event): the receipt's own sentence for that state, so "Sending to …" while
+ * the machine does not have it yet, never "Sent".
  */
 export function droppedText(d: Delivery, targetOnline: boolean | null): string {
-  const receipt = receiptText(d, targetOnline);
-  return d.status === "pending" && receipt.state !== "queued" ? `Sent to ${destinationText(d)}.` : receipt.text;
+  return receiptText(d, targetOnline).text;
 }
 
 /** Under the machine list while something is dragged over the desktop page (UI §5.3). */

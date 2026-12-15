@@ -102,8 +102,9 @@ export function MachineList({ id, me, devices, error, onRetry, onNavigate, curre
   /**
    * A card: one delivery request per drop, as the other posting actions (a second identical drop
    * while it runs is ignored; one that never answers is given up after `ACTION_TIMEOUT_MS`). Its
-   * answer is said at once under the list (sent, or queued for an offline machine); the card's
-   * receipt follows with the `delivery.created` event. A refusal is said in `deliveryErrorText`'s words.
+   * answer is said at once under the list in its receipt's words (sending, or queued for an offline
+   * machine); the card's receipt follows with the `delivery.created` event. A refusal is said in
+   * `deliveryErrorText`'s words.
    */
   const sendItem = async (itemId: string, machine: DeviceInfo, to: Target) => {
     const key = `${itemId} ${machine.id}`;

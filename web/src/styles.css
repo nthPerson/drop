@@ -504,7 +504,7 @@ a.text-btn:hover,
   padding: 0 10px;
 }
 
-/* "Sent to thinkpad:inbox." A live region, always in the page on desktop; empty, it has no height. */
+/* "Sending to thinkpad:inbox…" A live region, always in the page on desktop; empty, it has no height. */
 .drop-sent-text {
   margin: 0;
   font-size: 13px;

@@ -258,13 +258,13 @@ describe("on desktop, machines are drop targets while a drag is in progress", ()
     expect(screen.queryByText(/Queued for/)).toBeNull();
   });
 
-  test("a card dropped on an online machine says it was sent; the next drag takes that away", async () => {
+  test("a card dropped on an online machine says it is sending, as its receipt does; the next drag takes that away", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => sentAnswer(LARK)));
     dropList();
     await act(async () => fireEvent.drop(screen.getByRole("link", { name: "lark-server online" }), { dataTransfer: cardDrag(CARD) }));
-    expect(screen.getByText("Sent to lark-server:inbox.")).toHaveAttribute("role", "status");
+    expect(screen.getByText("Sending to lark-server:inbox…")).toHaveAttribute("role", "status");
     fireEvent.dragEnter(window, { dataTransfer: filesDrag() });
-    expect(screen.queryByText("Sent to lark-server:inbox.")).toBeNull();
+    expect(screen.queryByText("Sending to lark-server:inbox…")).toBeNull();
   });
 
   test("the same card dropped on the same machine again while the first request runs sends nothing more", async () => {
