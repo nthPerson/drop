@@ -87,6 +87,15 @@ test("Storage shows the meter, the figures and the expiry rule", () => {
   expect(screen.getByText("Items expire after 30 days unless pinned.")).toBeVisible();
 });
 
+test("each Save has a name of its own: the name's Save, and the Cloudflare values' (same visible word)", () => {
+  serve(() => json(404, { error: { code: "not_found", message: "Not found." } }));
+  render(<Settings me={ME} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} devicesError={false} onRetryDevices={vi.fn()} />);
+  expect(screen.getAllByRole("button", { name: "Save" })).toEqual([within(thisDevice()).getByRole("button", { name: "Save" })]);
+  const share = screen.getByRole("region", { name: "Share from other apps" });
+  const values = within(share).getByRole("button", { name: "Save Cloudflare values" });
+  expect(values).toHaveTextContent(/^Save$/);
+});
+
 test("Add a machine, the devices, the Claude connector and Share from other apps sit between This device and Storage", () => {
   render(<Settings me={ME} devices={DEVICES} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} devicesError={false} onRetryDevices={vi.fn()} />);
   const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);

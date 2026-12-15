@@ -110,7 +110,7 @@ test("the Shortcut's values are saved, its token is copied and works for ingest,
   const clientSecret = randomBytes(32).toString("hex");
   await section.getByLabel("Client ID").fill(clientId);
   await section.getByLabel("Client Secret").fill(clientSecret);
-  await section.getByRole("button", { name: "Save", exact: true }).click();
+  await section.getByRole("button", { name: "Save Cloudflare values" }).click();
   await expect(section.getByText(/^Saved on /)).toBeVisible();
   await expect(section.getByLabel("Client ID")).toHaveValue("");
   await expect(section.getByLabel("Client Secret")).toHaveValue("");
