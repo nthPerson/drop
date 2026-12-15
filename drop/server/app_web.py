@@ -11,7 +11,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp
 
 from drop.common.paths import MAX_DEPTH, MAX_MANIFEST_ENTRIES, MAX_SEGMENT_BYTES
-from drop.server import db, devices, downloads, routes_items, sweeper, uploads
+from drop.server import db, devices, downloads, enrollment, items, routes_items, sweeper, uploads
 from drop.server.access import (
     AccessVerifier,
     Identity,
@@ -38,6 +38,7 @@ api.include_router(devices.router)
 api.include_router(uploads.router)
 api.include_router(routes_items.router)
 api.include_router(downloads.router)
+api.include_router(enrollment.web_router)
 
 
 @api.get("/me")
@@ -46,7 +47,6 @@ def me(
     identity: Annotated[Identity, Depends(require_owner)],
     conn: Annotated[sqlite3.Connection, Depends(db.get_conn)],
 ) -> dict[str, Any]:
-    settings = request.app.state.settings
     device = None
     if identity.device_id is not None:
         row = conn.execute(
@@ -56,17 +56,23 @@ def me(
     return {
         "email": identity.email,
         "device": device,
-        "server": {
-            "chunk_bytes": settings.chunk_bytes,
-            "max_item_bytes": settings.max_item_bytes,
-            "quota_bytes": settings.quota_bytes,
-            "used_bytes": uploads.used_bytes(conn),
-            "expiry_days": settings.expiry_days,
-            # so the web app can refuse a folder before uploading it (drop.common.paths)
-            "max_manifest_entries": MAX_MANIFEST_ENTRIES,
-            "max_path_depth": MAX_DEPTH,
-            "max_segment_bytes": MAX_SEGMENT_BYTES,
-        },
+        "server": server_info(request.app.state.settings, conn),
+        "counts": {"pinned": items.pinned_count(conn)},
+    }
+
+
+def server_info(settings: Settings, conn: sqlite3.Connection) -> dict[str, Any]:
+    """The limits and usage a client needs before sending: the `server` object of `/me`."""
+    return {
+        "chunk_bytes": settings.chunk_bytes,
+        "max_item_bytes": settings.max_item_bytes,
+        "quota_bytes": settings.quota_bytes,
+        "used_bytes": uploads.used_bytes(conn),
+        "expiry_days": settings.expiry_days,
+        # so a client can refuse a folder before uploading it (drop.common.paths)
+        "max_manifest_entries": MAX_MANIFEST_ENTRIES,
+        "max_path_depth": MAX_DEPTH,
+        "max_segment_bytes": MAX_SEGMENT_BYTES,
     }
 
 

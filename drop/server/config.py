@@ -20,6 +20,11 @@ class Settings:
     quota_bytes: int = 21474836480
     chunk_bytes: int = 8388608
     expiry_days: int = 30
+    tailnet_url: str | None = None  # listener T as clients reach it, e.g. through tailscale serve
+    client_dir: Path | None = None  # holds the client wheel that listener T serves
+    tailnet_users: frozenset[str] = frozenset()  # Tailscale logins allowed on listener T
+    web_port: int = 8760  # listener W
+    tailnet_port: int = 8761  # listener T
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "Settings":
@@ -29,11 +34,8 @@ class Settings:
         auth_mode = environ.get("DROP_AUTH_MODE", "access")
         team_domain = environ.get("DROP_ACCESS_TEAM_DOMAIN", "")
         aud = environ.get("DROP_ACCESS_AUD", "")
-        owners = frozenset(
-            e.strip().lower()
-            for e in environ.get("DROP_OWNER_EMAILS", "").split(",")
-            if e.strip()
-        )
+        owners = _lower_set(environ.get("DROP_OWNER_EMAILS", ""))
+        tailnet_users = _lower_set(environ.get("DROP_TAILNET_USERS", ""))
         if env == "prod":
             if auth_mode != "access":
                 raise ValueError("DROP_AUTH_MODE must be 'access' when DROP_ENV=prod")
@@ -44,7 +46,14 @@ class Settings:
             ):
                 if not value:
                     raise ValueError(f"{name} is required when DROP_ENV=prod")
+            if not tailnet_users:
+                raise ValueError("DROP_TAILNET_USERS is required when DROP_ENV=prod")
         web_dist = environ.get("DROP_WEB_DIST")
+        # Stripped of trailing slashes first, so a bare "https://" is refused too.
+        tailnet_url = environ.get("DROP_TAILNET_URL", "").strip().rstrip("/") or None
+        if tailnet_url is not None and not tailnet_url.startswith("https://"):
+            raise ValueError("DROP_TAILNET_URL must start with https://")
+        client_dir = environ.get("DROP_CLIENT_DIR")
         return cls(
             env=env,
             data_dir=Path(environ.get("DROP_DATA_DIR", "./data")),
@@ -54,4 +63,13 @@ class Settings:
             owner_emails=owners,
             auth_mode=auth_mode,
             web_dist=Path(web_dist) if web_dist else None,
+            tailnet_url=tailnet_url,
+            client_dir=Path(client_dir) if client_dir else None,
+            tailnet_users=tailnet_users,
+            web_port=int(environ.get("DROP_WEB_PORT", "8760")),
+            tailnet_port=int(environ.get("DROP_TAILNET_PORT", "8761")),
         )
+
+
+def _lower_set(comma_list: str) -> frozenset[str]:
+    return frozenset(e.strip().lower() for e in comma_list.split(",") if e.strip())

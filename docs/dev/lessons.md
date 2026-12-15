@@ -13,6 +13,9 @@ lives here.
   Fetch it with `gh api repos/<owner>/<repo>/actions/jobs/<job id>/logs`.
 - The app log's logger name is `uvicorn.error` on every line, including INFO. Grepping
   the log for "error" counts those.
+- `tests/test_events.py::test_stream_ends_at_cut_off_despite_a_steady_flow_of_events` is
+  timing-sensitive: on a busy machine it can fail with `assert 481 > 481`. Run it alone
+  before investigating.
 
 ## Windows
 
@@ -20,6 +23,11 @@ lives here.
   65 tests at once in CI. Open the file `r+b` before syncing it.
 - A test module that imports a POSIX-only module (`fcntl`) at the top breaks test
   *collection* on Windows, not just that test. Import it inside the test.
+- Joining paths on Windows replaces the drive: `Path("C:/base").joinpath("D:evil")` is
+  `D:evil`, and so is any later segment that starts `<char>:`. Anything joined under a
+  root must refuse `:` in every segment. Linux CI can guard this with `PureWindowsPath`.
+- WSL's `/mnt/c` (drvfs) answers `EINVAL` to `renameat2(RENAME_NOREPLACE)` but supports
+  `os.link`, so the writer's link-then-unlink fallback is what runs there.
 
 ## Web app and API
 
@@ -28,6 +36,32 @@ lives here.
   filtering the loaded pages silently drops older items.
 - Only raster images, audio and video are served inline (`INLINE_TYPES` in
   `downloads.py`). PDFs and text download. The owner decided to keep it that way.
+- A `PUT` or `POST` under `/api/` without a JSON content type is refused with 415 by the
+  mutation guard, even when it needs no body. Tests and clients send `json={}`.
+- The composer owns the window-wide drop listeners and the state of uploads in progress.
+  It must stay mounted when the view changes (hide it, do not unmount it), or uploads
+  lose their cards and a dropped file navigates the tab away.
+- Vitest blanks every CSS import, `?raw` included, unless `test.css.include` names the
+  file (`web/vite.config.ts`). A stylesheet test reads `""` and fails confusingly, or
+  passes a "does not contain" check for the wrong reason.
+- A Playwright screenshot taken straight after opening an animated sheet can catch its
+  first, invisible frame.
+
+## Server
+
+- Adding a migration no longer breaks `tests/test_db.py`: it reads the expected schema
+  version from the newest migration file.
+- SQLite `UPDATE ... RETURNING` must be read to the end (`fetchall()`) before the
+  transaction commits.
+- Two `uvicorn.Server`s in one process each install signal handlers and, on exit,
+  restore the previous one and re-raise. The first to stop would kill the process while
+  the other is still shutting down. `main.py` captures signals once around both.
+- FastAPI caches an overridden dependency under the original callable, so a route that
+  depends on both `require_owner` (overridden) and `require_device` runs the override
+  twice. Harmless on listener T, but do not put side effects there that must run once.
+- `docker compose exec` allocates a terminal by default: stderr is merged into stdout
+  and lines end `\r\n`. Use `exec -T` whenever the output is captured (for example the
+  enrolment code from `python -m drop.server.admin enroll-code`).
 
 ## Hosts
 

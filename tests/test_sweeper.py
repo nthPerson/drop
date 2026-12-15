@@ -256,6 +256,15 @@ def test_old_events_pruned(conn, blobs, events):
     assert sweep(conn, blobs, events, NOW)["events_pruned"] == 1
 
 
+def test_sweep_purges_codes_a_day_past_expiry(conn, blobs, events):
+    from drop.server import enrollment
+
+    enrollment.mint_code(conn, NOW - timedelta(days=2))
+    kept = enrollment.mint_code(conn, NOW - timedelta(hours=23))
+    assert sweep(conn, blobs, events, NOW)["codes_purged"] == 1
+    assert [r[0] for r in conn.execute("SELECT id FROM enroll_codes")] == [kept.id]
+
+
 def test_expiry_notifies_streams_after_commit(conn, blobs):
     from drop.server.events import Broker, EventLog
 

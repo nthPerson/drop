@@ -26,7 +26,7 @@ from typing import Any
 from drop.common.ids import is_id
 from drop.common.timeutil import now_utc, to_iso
 from drop.server import blobs as blob_fs
-from drop.server import db, uploads
+from drop.server import db, enrollment, uploads
 from drop.server.blobs import BlobStore, is_sha256
 from drop.server.events import EventLog
 
@@ -311,7 +311,8 @@ def sweep(
     stop: threading.Event | None = None,
 ) -> dict[str, int | bool]:
     """One pass: expire, purge, collect blobs, quarantine orphan files, drop stale uploads,
-    quarantine orphan temp files, prune events, purge old quarantine days, in that order.
+    quarantine orphan temp files, prune events, purge old enrolment codes, purge old quarantine
+    days, in that order.
 
     `upload_guard(upload_id)` returns a context manager held while that upload is deleted;
     `stop` is checked between units of work and raises `Stopped`.
@@ -324,6 +325,7 @@ def sweep(
     uploads_deleted = _delete_stale_uploads(conn, blobs, now, upload_guard, stop)
     uploads_quarantined = _quarantine_orphan_temp_files(conn, blobs, now, stop)
     events_pruned = _prune_events(conn, now)
+    codes_purged = enrollment.purge_codes(conn, now)
     quarantine_purged = _purge_quarantine(blobs, now)
     return {
         "expired": expired,
@@ -334,6 +336,7 @@ def sweep(
         "uploads_deleted": uploads_deleted,
         "uploads_quarantined": uploads_quarantined,
         "events_pruned": events_pruned,
+        "codes_purged": codes_purged,
         "quarantine_purged": quarantine_purged,
     }
 

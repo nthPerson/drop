@@ -1,0 +1,220 @@
+"""Enrolment: one-time codes minted on W, redeemed on T for a machine's device token.
+
+Codes and tokens are secrets: only their SHA-256 hex is stored, lookups are by hash, and log
+lines name ids only, never a code, a token or a device name.
+"""
+
+import hashlib
+import logging
+import re
+import secrets
+import sqlite3
+import time
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Request
+
+from drop.common.ids import new_id
+from drop.common.timeutil import now_utc, to_iso
+from drop.server import db
+from drop.server.access import require_owner
+from drop.server.client_dist import find_wheel
+from drop.server.errors import ApiError
+
+log = logging.getLogger(__name__)
+
+CODE_TTL = timedelta(minutes=10)
+CODE_PURGE_AFTER = timedelta(days=1)  # past its expiry
+MACHINE_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+TOKEN_SHAPE = re.compile(r"drop_[A-Za-z0-9_-]{43}")
+
+_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # base32 without I, L, O and U
+_CODE_LEN = 10
+_LOOKALIKES = str.maketrans({"I": "1", "L": "1", "O": "0"})
+_MAX_PLATFORM = 64
+
+
+@dataclass(frozen=True)
+class MintedCode:
+    id: str
+    code: str  # shown once, as XXXXX-XXXXX
+    expires_at: str
+
+
+@dataclass(frozen=True)
+class Enrolled:
+    device: dict[str, str]  # id, name, kind
+    token: str  # shown once
+    replaced: bool  # an enrolled machine of that name was given this new token
+
+
+def _sha256(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def normalize_code(raw: str) -> str | None:
+    """The code's 10 Crockford characters as stored (hashed), or None if `raw` is not a code.
+    Spaces and hyphens are ignored, case too, and I, L and O read as 1, 1 and 0."""
+    if not isinstance(raw, str):
+        return None
+    code = raw.replace(" ", "").replace("-", "").upper().translate(_LOOKALIKES)
+    if len(code) != _CODE_LEN or any(c not in _CROCKFORD for c in code):
+        return None
+    return code
+
+
+def mint_code(conn: sqlite3.Connection, now: datetime) -> MintedCode:
+    """A new single-use code that lasts `CODE_TTL`: 50 random bits."""
+    code = "".join(secrets.choice(_CROCKFORD) for _ in range(_CODE_LEN))
+    code_id = new_id()
+    expires_at = to_iso(now + CODE_TTL)
+    with db.tx(conn):
+        conn.execute(
+            "INSERT INTO enroll_codes (id, code_hash, created_at, expires_at) VALUES (?, ?, ?, ?)",
+            (code_id, _sha256(code), to_iso(now), expires_at),
+        )
+    log.info("enroll code minted: id=%s", code_id)
+    return MintedCode(id=code_id, code=f"{code[:5]}-{code[5:]}", expires_at=expires_at)
+
+
+def new_token() -> str:
+    return "drop_" + secrets.token_urlsafe(32)
+
+
+def token_hash(token: str) -> str:
+    return _sha256(token)
+
+
+def _bad_code() -> ApiError:
+    return ApiError(403, "bad_code", "This code is wrong, used or expired.")
+
+
+def redeem_code(
+    conn: sqlite3.Connection, raw_code: str, name: str, platform: str, now: datetime
+) -> Enrolled:
+    """Exchange a code for a device token: a new `machine` named `name`, or a new token for the
+    live machine already named so. Everything happens in one transaction, so a refusal leaves
+    the code unused."""
+    machine_name = name.strip().lower() if isinstance(name, str) else ""
+    if not MACHINE_NAME.fullmatch(machine_name):
+        raise ApiError(
+            422, "bad_name",
+            "A machine name has 1 to 63 letters, digits and hyphens, and does not start or end "
+            "with a hyphen.",
+        )
+    code = normalize_code(raw_code)
+    if code is None:
+        raise _bad_code()
+    token = new_token()
+    platform = platform.strip()[:_MAX_PLATFORM]
+    with db.tx(conn):
+        # fetchall, not fetchone: an unfinished RETURNING statement would block the COMMIT.
+        claimed = conn.execute(
+            "UPDATE enroll_codes SET used_at = ? "
+            "WHERE code_hash = ? AND used_at IS NULL AND expires_at > ? RETURNING id",
+            (to_iso(now), _sha256(code), to_iso(now)),
+        ).fetchall()
+        if not claimed:
+            raise _bad_code()
+        # Names are unique across all devices, revoked ones included.
+        holder = conn.execute(
+            "SELECT id, kind, revoked_at FROM devices WHERE name = ?", (machine_name,)
+        ).fetchone()
+        if holder is None:
+            device_id, replaced = new_id(), False
+            conn.execute(
+                "INSERT INTO devices (id, name, kind, platform, token_hash, created_at) "
+                "VALUES (?, ?, 'machine', ?, ?, ?)",
+                (device_id, machine_name, platform, token_hash(token), to_iso(now)),
+            )
+        elif holder["kind"] == "machine" and holder["revoked_at"] is None:
+            device_id, replaced = holder["id"], True
+            conn.execute(
+                "UPDATE devices SET token_hash = ?, platform = ? WHERE id = ?",
+                (token_hash(token), platform, device_id),
+            )
+        else:
+            raise ApiError(409, "name_taken", "Another device already has this name.")
+        conn.execute(
+            "UPDATE enroll_codes SET device_id = ? WHERE id = ?", (device_id, claimed[0]["id"])
+        )
+    log.info("device enrolled: device=%s replaced=%s", device_id, replaced)
+    return Enrolled(
+        device={"id": device_id, "name": machine_name, "kind": "machine"},
+        token=token,
+        replaced=replaced,
+    )
+
+
+def device_for_token(conn: sqlite3.Connection, token: str) -> sqlite3.Row | None:
+    """The live machine holding `token` (`id, name, kind, last_seen_at`), or None."""
+    if not isinstance(token, str) or not TOKEN_SHAPE.fullmatch(token):
+        return None
+    return conn.execute(
+        "SELECT id, name, kind, last_seen_at FROM devices "
+        "WHERE token_hash = ? AND kind = 'machine' AND revoked_at IS NULL",
+        (token_hash(token),),
+    ).fetchone()
+
+
+def purge_codes(conn: sqlite3.Connection, now: datetime) -> int:
+    """Deletes codes, used or not, whose expiry is more than a day past."""
+    with db.tx(conn):
+        return conn.execute(
+            "DELETE FROM enroll_codes WHERE expires_at < ?", (to_iso(now - CODE_PURGE_AFTER),)
+        ).rowcount
+
+
+class FailureLimiter:
+    """Blocked while `max_failures` failures fall within the last `window_s` seconds. Keeps only
+    the newest `max_failures` failure times, so its memory is bounded whatever the traffic."""
+
+    def __init__(
+        self,
+        max_failures: int = 10,
+        window_s: float = 600,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._failures: deque[float] = deque(maxlen=max_failures)
+        self._window_s = window_s
+        self._clock = clock
+
+    def blocked(self) -> bool:
+        failures = self._failures
+        return (
+            len(failures) == failures.maxlen and self._clock() - failures[0] < self._window_s
+        )
+
+    def record_failure(self) -> None:
+        self._failures.append(self._clock())
+
+
+def enroll_command(code: str, tailnet_url: str | None) -> str:
+    if tailnet_url is None:
+        return f"drop enroll {code}"
+    return f"drop enroll --server {tailnet_url} {code}"
+
+
+# Included into app_web's `api` router; carries `require_owner` itself so it is never open.
+web_router = APIRouter(dependencies=[Depends(require_owner)])
+
+Conn = Annotated[sqlite3.Connection, Depends(db.get_conn)]
+
+
+@web_router.post("/enroll-codes", status_code=201)
+def create_enroll_code(request: Request, conn: Conn) -> dict[str, str | None]:
+    settings = request.app.state.settings
+    minted = mint_code(conn, now_utc())
+    url = settings.tailnet_url
+    wheel = find_wheel(settings.client_dir) if url else None
+    return {
+        "code": minted.code,
+        "expires_at": minted.expires_at,
+        "command": enroll_command(minted.code, url),
+        "server_url": url,
+        "install": f'uv tool install "nth-drop @ {url}/client/{wheel.name}"' if wheel else None,
+    }

@@ -1,0 +1,84 @@
+"""File-system operations the safe writer needs, for Linux and Windows."""
+import errno
+import os
+import stat
+import sys
+from pathlib import Path
+
+from drop.common.paths import has_unsafe_chars
+
+_AT_FDCWD = -100
+_RENAME_NOREPLACE = 1
+
+
+def no_replace_rename(src: Path, dst: Path) -> None:
+    """Move `src` to `dst`; raise `FileExistsError` if anything is at `dst`, even a dangling link.
+
+    Linux uses renameat2 with RENAME_NOREPLACE. Where the filesystem does not support it (WSL's
+    /mnt/c, for one), a file is hard-linked and then unlinked, which is still no-replace; a
+    directory is claimed with mkdir and its children moved in one by one, which is no-replace
+    but not atomic: an interruption can leave the directory partly moved.
+    """
+    if sys.platform == "win32":
+        # MoveFileEx without MOVEFILE_REPLACE_EXISTING refuses an existing destination; the
+        # check first only gives every kind of destination the same FileExistsError.
+        if os.path.lexists(dst):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(dst))
+        os.rename(src, dst)
+        return
+    if not _renameat2_noreplace(src, dst):
+        _move_without_rename(src, dst)
+
+
+def _renameat2_noreplace(src: Path, dst: Path) -> bool:
+    """renameat2(RENAME_NOREPLACE); False when the C library or the filesystem lacks it."""
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    renameat2 = getattr(libc, "renameat2", None)
+    if renameat2 is None:
+        return False
+    renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p,
+                          ctypes.c_uint]
+    renameat2.restype = ctypes.c_int
+    if renameat2(_AT_FDCWD, os.fsencode(src), _AT_FDCWD, os.fsencode(dst), _RENAME_NOREPLACE) == 0:
+        return True
+    err = ctypes.get_errno()
+    if err in (errno.EINVAL, errno.ENOSYS):
+        return False
+    raise OSError(err, os.strerror(err), str(src), None, str(dst))
+
+
+def _move_without_rename(src: Path, dst: Path) -> None:
+    if not stat.S_ISDIR(os.lstat(src).st_mode):
+        os.link(src, dst, follow_symlinks=False)
+        os.unlink(src)
+        return
+    os.mkdir(dst)
+    for child in os.listdir(src):
+        _move_without_rename(Path(src, child), Path(dst, child))
+    os.rmdir(src)
+
+
+def is_link_like(path: Path) -> bool:
+    """True for a symlink, a junction or (on Windows) any other reparse point."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(st.st_mode) or os.path.isjunction(path):
+        return True
+    return bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def mark_of_the_web(path: Path, host_url: str | None = None) -> None:
+    """On Windows, mark `path` as downloaded from the internet; elsewhere do nothing."""
+    if host_url is not None and has_unsafe_chars(host_url):
+        raise ValueError("host_url holds a control character")
+    if sys.platform != "win32":
+        return
+    zone = "[ZoneTransfer]\r\nZoneId=3\r\n"
+    if host_url:
+        zone += f"HostUrl={host_url}\r\n"
+    with open(str(path) + ":Zone.Identifier", "wb") as fh:
+        fh.write(zone.encode("utf-8"))

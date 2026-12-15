@@ -7,6 +7,7 @@ blobs already uploaded; an item only refers to them by hash.
 
 import re
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -25,6 +26,8 @@ MAX_TITLE_CHARS = 256
 LIST_ENTRIES_MAX = 50
 UNPIN_GRACE = timedelta(days=7)
 _KINDS = frozenset({"text", "file", "files", "dir"})
+_LIST_KINDS = frozenset({"text", "link", "file", "files", "dir", "image"})
+_ORIGINS = frozenset({"web", "share", "cli", "connector", "shortcut"})  # the schema's CHECK
 _DEFAULT_MIME = "application/octet-stream"
 _MIME = re.compile(r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}")
 _BATCH = 500
@@ -35,6 +38,30 @@ _ITEM_COLUMNS = (
     "i.expires_at, i.pinned_at, d.id AS sender_id, d.name AS sender_name, d.kind AS sender_kind"
 )
 _ITEM_FROM = "items i LEFT JOIN devices d ON d.id = i.sender_device_id"
+# A `file` item whose file is an image (`kind=image` in the list filter).
+_IMAGE = (
+    "(i.kind = 'file' AND EXISTS (SELECT 1 FROM item_entries e WHERE e.item_id = i.id"
+    " AND e.type = 'file' AND e.mime LIKE 'image/%'))"
+)
+
+
+@dataclass(frozen=True)
+class ListFilters:
+    """What `list_items` narrows the feed to; every field set is ANDed. Values are validated."""
+
+    pinned: bool | None = None
+    kinds: frozenset[str] = frozenset()  # any of `_LIST_KINDS`; empty means every kind
+    sender_id: str | None = None
+    since: str | None = None  # a `to_iso` timestamp; items created at or after it
+
+
+def parse_kinds(raw: str) -> frozenset[str]:
+    """`text,link,...,image` as a set; 422 `bad_kind` for an empty or unknown member."""
+    kinds = raw.split(",")
+    if not all(k in _LIST_KINDS for k in kinds):
+        raise ApiError(422, "bad_kind", "kind is a comma list of text, link, file, files, dir "
+                                        "and image.")
+    return frozenset(kinds)
 
 
 def unpinned_expiry(created_at: datetime, now: datetime, expiry_days: int) -> datetime:
@@ -187,7 +214,12 @@ def create_item(
     settings: Settings,
     identity: Identity,
     payload: dict[str, Any],
+    *,
+    origin: str = "web",
 ) -> dict[str, Any]:
+    """Validate and store a new item. `origin` is the listener it came through."""
+    if origin not in _ORIGINS:
+        raise ValueError(f"unknown item origin {origin!r}")
     if identity.device_id is None:
         raise ApiError(428, "device_required", "Register this device before sending items.")
     kind = payload.get("kind")
@@ -239,8 +271,8 @@ def create_item(
         conn.execute(
             "INSERT INTO items (id, kind, title, body_text, sender_device_id, origin, total_bytes,"
             " file_count, created_at, expires_at, pinned_at)"
-            " VALUES (?, ?, ?, ?, ?, 'web', ?, ?, ?, ?, ?)",
-            (item_id, kind, title, text, identity.device_id, total, len(entries),
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (item_id, kind, title, text, identity.device_id, origin, total, len(entries),
              to_iso(created), expires, to_iso(created) if pin else None),
         )
         conn.executemany(
@@ -266,6 +298,9 @@ def _entry_json(row: sqlite3.Row) -> dict[str, Any]:
         "size": row["size"],
         "mime": row["mime"] if is_file else None,
         "has_thumb": row["thumb_sha256"] is not None,
+        "sha256": row["blob_sha256"],  # None for a folder, as is mtime
+        "mtime": row["mtime"],
+        "mode_exec": bool(row["mode_exec"]),
     }
 
 
@@ -275,8 +310,8 @@ def _entries_of(conn: sqlite3.Connection, item_ids: list[str]) -> dict[str, list
         batch = item_ids[i : i + _BATCH]
         marks = ",".join("?" * len(batch))
         rows = conn.execute(
-            "SELECT item_id, idx, rel_path, type, size, mime, thumb_sha256 FROM item_entries"
-            f" WHERE item_id IN ({marks}) ORDER BY item_id, idx",
+            "SELECT item_id, idx, rel_path, type, size, mime, thumb_sha256, blob_sha256, mtime,"
+            f" mode_exec FROM item_entries WHERE item_id IN ({marks}) ORDER BY item_id, idx",
             batch,
         )
         for row in rows:
@@ -321,14 +356,44 @@ def get_item(conn: sqlite3.Connection, item_id: str) -> dict[str, Any]:
     return item
 
 
+def _where(before: str | None, filters: ListFilters) -> tuple[str, list[Any]]:
+    """The list query's WHERE clause and its parameters; values are only ever bound."""
+    clauses, params = ["i.deleted_at IS NULL"], []
+    if before is not None:
+        clauses.append("i.id < ?")
+        params.append(before)
+    if filters.pinned is not None:
+        clauses.append("i.pinned_at IS NOT NULL" if filters.pinned else "i.pinned_at IS NULL")
+    if filters.kinds:
+        plain = sorted(filters.kinds - {"image"})
+        either = []
+        if plain:
+            either.append(f"i.kind IN ({','.join('?' * len(plain))})")
+            params += plain
+        if "image" in filters.kinds:
+            either.append(_IMAGE)
+        clauses.append(f"({' OR '.join(either)})")
+    if filters.sender_id is not None:
+        clauses.append("i.sender_device_id = ?")
+        params.append(filters.sender_id)
+    if filters.since is not None:
+        clauses.append("i.created_at >= ?")
+        params.append(filters.since)
+    return " AND ".join(clauses), params
+
+
 def list_items(
-    conn: sqlite3.Connection, before: str | None, limit: int
+    conn: sqlite3.Connection,
+    before: str | None,
+    limit: int,
+    filters: ListFilters = ListFilters(),
 ) -> tuple[list[dict[str, Any]], str | None]:
-    """Live items newest first, older than `before`; the cursor for the next page or None."""
+    """Live items matching `filters`, newest first, older than `before`; the cursor for the
+    next page or None."""
+    where, params = _where(before, filters)
     rows = conn.execute(
-        f"SELECT {_ITEM_COLUMNS} FROM {_ITEM_FROM}"
-        " WHERE i.deleted_at IS NULL AND (? IS NULL OR i.id < ?) ORDER BY i.id DESC LIMIT ?",
-        (before, before, limit + 1),
+        f"SELECT {_ITEM_COLUMNS} FROM {_ITEM_FROM} WHERE {where} ORDER BY i.id DESC LIMIT ?",
+        (*params, limit + 1),
     ).fetchall()
     more = len(rows) > limit
     items = [_item_json(r) for r in rows[:limit]]
@@ -352,6 +417,13 @@ def list_items(
             del it["entries"]
             it["entries_truncated"] = True
     return items, (items[-1]["id"] if more else None)
+
+
+def pinned_count(conn: sqlite3.Connection) -> int:
+    """How many live items are pinned."""
+    return conn.execute(
+        "SELECT COUNT(*) FROM items WHERE deleted_at IS NULL AND pinned_at IS NOT NULL"
+    ).fetchone()[0]
 
 
 def _live_row(conn: sqlite3.Connection, item_id: str) -> sqlite3.Row:

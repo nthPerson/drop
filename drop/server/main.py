@@ -1,21 +1,27 @@
+import asyncio
+import contextlib
 import os
 import socket
+from collections.abc import Iterator
+from types import FrameType
 
 import uvicorn
 from fastapi import FastAPI
 
+from drop.server import db
+from drop.server.app_tailnet import build_tailnet_app
 from drop.server.app_web import build_web_app
 from drop.server.config import Settings
 from drop.server.events import Broker
 from drop.server.logs import configure_logging
 
-PORT = 8760
 # Below Compose's stop_grace_period (20 s), so the lifespan cleanup runs before any SIGKILL.
 GRACEFUL_SHUTDOWN_S = 10
 
 
 def create_app() -> FastAPI:
-    """The app configured from the environment; also `uvicorn --factory` target (the e2e test)."""
+    """Listener W configured from the environment; also `uvicorn --factory` target (the e2e
+    test)."""
     configure_logging(os.environ)
     return build_web_app(Settings.from_env(os.environ))
 
@@ -26,32 +32,64 @@ def bind_host(env: str) -> str:
 
 
 class _Server(uvicorn.Server):
-    """Ends the open event streams as soon as shutdown starts; otherwise each would hold the
-    shutdown until the graceful timeout cancels it."""
+    """One listener of a group that starts and stops together. Ends the open event streams as
+    soon as shutdown starts; otherwise each would hold the shutdown until the graceful timeout
+    cancels it."""
 
-    def __init__(self, config: uvicorn.Config, broker: Broker) -> None:
+    def __init__(self, config: uvicorn.Config, broker: Broker, group: list["_Server"]) -> None:
         super().__init__(config)
         self._broker = broker
+        self._group = group
+
+    def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        # One signal handler is installed for the whole process: stop every listener.
+        for server in self._group:
+            uvicorn.Server.handle_exit(server, sig, frame)
+
+    @contextlib.contextmanager
+    def capture_signals(self) -> Iterator[None]:
+        # serve_all captures signals once for the group. uvicorn's own capture, per server,
+        # would restore the default handler and re-raise the signal as soon as the first
+        # listener had stopped, killing the process while the other was still shutting down.
+        yield
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         self._broker.close()
         await super().shutdown(sockets)
 
 
+async def serve_all(servers: list[_Server]) -> None:
+    """Runs the listeners until a signal stops them all; then re-raises that signal, as
+    uvicorn does, so the process ends with it."""
+    with uvicorn.Server.capture_signals(servers[0]):
+        await asyncio.gather(*(server.serve() for server in servers))
+
+
 def main() -> None:
     settings = Settings.from_env(os.environ)
     configure_logging(os.environ, uvicorn=True)
-    app = build_web_app(settings)
-    config = uvicorn.Config(
-        app,
-        host=bind_host(settings.env),
-        port=PORT,
-        workers=1,
-        log_config=None,  # configured above
-        access_log=settings.env != "prod",
-        timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_S,
-    )
-    _Server(config, app.state.broker).run()
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    conn = db.connect(settings.data_dir / "drop.db")
+    try:
+        db.migrate(conn)  # once, before either listener takes a request
+    finally:
+        conn.close()
+    web = build_web_app(settings)
+    # T shares W's broker and blob store: one process, one feed.
+    tailnet = build_tailnet_app(settings, broker=web.state.broker, blobs=web.state.blobs)
+    group: list[_Server] = []
+    for app, port in ((web, settings.web_port), (tailnet, settings.tailnet_port)):
+        config = uvicorn.Config(
+            app,
+            host=bind_host(settings.env),
+            port=port,
+            workers=1,
+            log_config=None,  # configured above
+            access_log=settings.env != "prod",
+            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_S,
+        )
+        group.append(_Server(config, web.state.broker, group))
+    asyncio.run(serve_all(group))
 
 
 if __name__ == "__main__":
