@@ -16,6 +16,7 @@ drop = "drop.cli.main:main"
 
 [dependency-groups]
 dev = [
+    "mcp-types==2.3.0",
     "pytest>=8",
     "ruff",
 ]
