@@ -20,6 +20,8 @@ class Settings:
     quota_bytes: int = 21474836480
     chunk_bytes: int = 8388608
     expiry_days: int = 30
+    tailnet_url: str | None = None  # listener T as clients reach it, e.g. through tailscale serve
+    client_dir: Path | None = None  # holds the client wheel that listener T serves
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "Settings":
@@ -45,6 +47,11 @@ class Settings:
                 if not value:
                     raise ValueError(f"{name} is required when DROP_ENV=prod")
         web_dist = environ.get("DROP_WEB_DIST")
+        # Stripped of trailing slashes first, so a bare "https://" is refused too.
+        tailnet_url = environ.get("DROP_TAILNET_URL", "").strip().rstrip("/") or None
+        if tailnet_url is not None and not tailnet_url.startswith("https://"):
+            raise ValueError("DROP_TAILNET_URL must start with https://")
+        client_dir = environ.get("DROP_CLIENT_DIR")
         return cls(
             env=env,
             data_dir=Path(environ.get("DROP_DATA_DIR", "./data")),
@@ -54,4 +61,6 @@ class Settings:
             owner_emails=owners,
             auth_mode=auth_mode,
             web_dist=Path(web_dist) if web_dist else None,
+            tailnet_url=tailnet_url,
+            client_dir=Path(client_dir) if client_dir else None,
         )

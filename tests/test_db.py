@@ -4,10 +4,13 @@ import pytest
 def test_migrate_is_idempotent(tmp_path):
     from drop.server import db
     c = db.connect(tmp_path / "d.db")
-    assert db.migrate(c) == 1
-    assert db.migrate(c) == 1
+    latest = max(version for version, _ in db._migration_files())
+    assert latest >= 2
+    assert db.migrate(c) == latest
+    assert db.migrate(c) == latest
     names = {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert {"devices","blobs","uploads","items","item_entries","events","schema_version"} <= names
+    assert {"devices","blobs","uploads","items","item_entries","events","schema_version",
+            "enroll_codes"} <= names
 
 def test_pragmas(conn):
     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
