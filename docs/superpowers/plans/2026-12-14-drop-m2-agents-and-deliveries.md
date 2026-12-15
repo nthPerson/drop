@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Branch cut from `main` after M1 has shipped (M1's final fix wave, branch `m1` at `56e9709`, included: `main.py`'s `serve_all`, `route.ts`'s `back()` with its `leavingFrom` flag, `cmd_basic.py`'s enrol and `_device_id`, `main.py`'s `_emit` escaping; rebase on them). Python `requires-python = ">=3.12"`; image `python:3.13-slim`. Task 6 bumps the version to `0.3.0` (the agent's server-version check needs it; see Task 6). The server's `MIN_CLIENT_VERSION` stays `"0.2.0"`: **not raised**, because no M2 change alters a request an M1 client makes or removes a field it reads (M2 only adds routes and adds fields to `/devices`, the item JSON and `/me`), so an M1 CLI keeps working against an M2 server. The agent refuses to run against a server whose `server.version` is below `0.3.0` (exit 5 `server_too_old`). No test may pin the version literal: compare with `drop.common.version.VERSION`.
+- Branch cut from `main` after M1 has shipped (M1's final fix wave, branch `m1` at `56e9709`, included: `main.py`'s `serve_all`, `route.ts`'s `back()` with its `leavingFrom` flag, `cmd_basic.py`'s enrol and `_device_id`, `main.py`'s `_emit` escaping; rebase on them). Python `requires-python = ">=3.12"`; image `python:3.13-slim`. Task 6a bumps the version to `0.3.0` (the agent's server-version check needs it; see Task 6a). The server's `MIN_CLIENT_VERSION` stays `"0.2.0"`: **not raised**, because no M2 change alters a request an M1 client makes or removes a field it reads (M2 only adds routes and adds fields to `/devices`, the item JSON and `/me`), so an M1 CLI keeps working against an M2 server. The agent refuses to run against a server whose `server.version` is below `0.3.0` (exit 5 `server_too_old`). No test may pin the version literal: compare with `drop.common.version.VERSION`.
 - Use `uv` and `pnpm -C web` only. **No new runtime dependencies** (`tomllib` is stdlib; `agent.toml` is written by our own fixed-format writer). Never install `httpx2`.
 - All API routes under `/api/v1`. Errors `{"error": {"code": "<snake_case>", "message": "<sentence>", ...}}` (`ApiError(status, code, message, **extra)`). Times through `to_iso`. Ids are ULIDs. Writes through `db.tx`; anything emitting an event through `EventLog.tx()`; functions named `*_tx` run inside the caller's `EventLog.tx()` and never open one. One uvicorn worker per listener, one process for both; the broker, the presence registry and the upload locks live in that process.
 - **Listener W** (8760): every `/api/` route requires the owner; the M0 route-walk test keeps passing. **Listener T** (8761): every route but M1's three token-free ones (`/client/`, `/client/{filename}`, `POST /api/v1/enroll`) requires a device token; M1's route-walk test (`test_every_route_but_token_free_ones_requires_a_token`) keeps passing. The agent routes (`/api/v1/agent/*`, claim, progress, complete, fail) exist **only on T** and act only on deliveries whose target is the calling machine; on W they do not exist (404 in tests; where the static fallback is mounted a non-GET answers 405).
@@ -27,29 +27,51 @@
 - Web facts from M1: the feed and the composer already stay mounted in every view (`<div className="feed-view" hidden={view !== "feed"}>` in `App.tsx`), and a file dropped or pasted outside the feed is sent and switches to `#/` (`Composer`'s `onFiles`); the composer's window drop zone already ignores drags without `"Files"`. `useRoute()` gives `{ route, base, navigate, back }` (`web/src/lib/route.ts`); close views with `back()`. `App`'s `useDevicesAndFigures` refetches `/devices` and `/me` after every live event (the feed calls `onActivity` on each), and `Feed` refetches an item for every event that carries an `item_id` (except `item.deleted`/`item.expired`), so new event types only need adding to `EVENT_TYPES` in `web/src/api/events.ts` to be followed. Collect a container's buttons and links with `controls(el)` from `web/src/test/controls.ts` (`getAllByRole(/button|link/)` never matches). Vitest reads `styles.css` only because `test.css.include` names it in `web/vite.config.ts`.
 - **Deploy files.** M2 changes none of `deploy/compose.yml`, `deploy.sh`, `restore.sh`, `ci-deploy.sh`, and not the `Dockerfile`; the automatic deploy is not stopped by this milestone. The CI deploy key is not touched.
 - Public repository: `owner@example.com`, `drop.example.com`, `host.example.ts.net`. The five machine names come from the public spec and are used in tests as M1 did; no tailnet names, logins or tokens.
-- Playwright ports per lane, set with `DROP_E2E_PORT` (listener T on that port + 1 once Task 11 lands): **8760** lane S, **8770** lane W, **8780** lane A. (M1's `tests/test_e2e_cli.py` keeps these and their + 1 ports out of its free-port choice.) One Playwright run shares one server and one data directory: a machine enrolled by one spec is still there in the next, so each spec enrols a machine name of its own.
+- Playwright ports per lane, set with `DROP_E2E_PORT` (listener T on that port + 1 once Task 11a lands): **8760** lane S, **8770** lane W, **8780** lane A. (M1's `tests/test_e2e_cli.py` keeps these and their + 1 ports out of its free-port choice.) One Playwright run shares one server and one data directory: a machine enrolled by one spec is still there in the next, so each spec enrols a machine name of its own.
 - A task is done when all five checks pass: `uv run pytest -q`, `uv run ruff check .`, `pnpm -C web test`, `pnpm -C web build`, `DROP_E2E_PORT=<lane port> pnpm -C web e2e` (first run after a change takes about two minutes). Existing tests keep passing unless a step says which one changes. Commit at the end of each task; never push (a push to `main` deploys).
 
 ## Review Focus
 
-1. **The agent dies mid-delivery** (WSL stopped by Windows, laptop lid closed, `systemctl --user restart`) — after it comes back the delivery is reported once, never written a second time, no `.drop-staging-*` folder is left in the root, and a write that was cut off is reported failed `interrupted` (not delivered twice, not silently re-written). — Tasks 4 and 6 (`test_stale_staging_is_swept`, `test_run_sweeps_staging_at_start`, `test_written_but_unreported_is_reported_without_writing`, `test_writing_without_written_reports_interrupted`).
-2. **A machine stays offline until the item expires** — its queued delivery turns `expired`, the sender sees a notice in the feed although the item has left it, and the agent, when it comes back, never writes the expired item. — Tasks 1, 2 and 12 (`test_item_expiry_expires_open_deliveries` asserts `pending_for` is empty afterwards, `test_list_deliveries_by_target_and_expired`, `notices.test.tsx`).
-3. **Two claimers at once** (a second agent started by hand beside the service, a server restart while a claim is out) — exactly one writes; the loser gets 409 and moves on; a second agent process refuses to start. — Tasks 1 and 6 (`test_claim_is_atomic_under_threads`, `test_second_agent_refuses_to_start`).
+1. **The agent dies mid-delivery** (WSL stopped by Windows, laptop lid closed, `systemctl --user restart`) — after it comes back the delivery is reported once, never written a second time, no `.drop-staging-*` folder is left in the root, and a write that was cut off is reported failed `interrupted` (not delivered twice, not silently re-written). — Tasks 4a and 6b (`test_stale_staging_is_swept` in 4a; `test_run_sweeps_staging_at_start`, `test_written_but_unreported_is_reported_without_writing`, `test_writing_without_written_reports_interrupted` in 6b).
+2. **A machine stays offline until the item expires** — its queued delivery turns `expired`, the sender sees a notice in the feed although the item has left it, and the agent, when it comes back, never writes the expired item. — Tasks 1, 2 and 12b (`test_item_expiry_expires_open_deliveries` asserts `pending_for` is empty afterwards, `test_list_deliveries_by_target_and_expired`, `notices.test.tsx`).
+3. **Two claimers at once** (a second agent started by hand beside the service, a server restart while a claim is out) — exactly one writes; the loser gets 409 and moves on; a second agent process refuses to start. — Tasks 1 and 6a (`test_claim_is_atomic_under_threads` in 1, `test_second_agent_refuses_to_start` in 6a).
 4. **A hostile or broken server** — a manifest with `../`, an absolute path, `CON.txt`, a case clash, a path into `~/.ssh`, a top-level `CLAUDE.md` (while a project folder holding one is delivered whole), `sub="D:evil"`, an unknown root, a connector delivery aimed at `downloads` or holding `run.sh`, a garbage `mtime`, a short file — is refused or renamed exactly as the spec says, and nothing is left behind. — Task 7 (`test_hostile_server_suite`).
 5. **A browser on an enrolled machine** — an item sent to that machine is highlighted in that browser's feed and counted unread; it is marked seen only after two seconds on screen in a focused, visible window (not while the tab is in the background), or at once when one of its buttons is used; the count agrees after a reload. — Tasks 2 and 14 (`test_for_this_device_and_seen_follow_the_viewer`, `useSeen.test.tsx`, `for-this-device.spec.ts`).
 
 ## Lanes
 
-Three lanes that touch disjoint files, meeting only at the contracts below.
+Three lanes that touch disjoint files, meeting only at the contracts below. All tasks land on the one branch `m2`, one task at a time: a task starts from the branch with every task it waits for already committed, and ends with all five checks passing there. The lanes say who may edit which files, not that work runs on separate branches.
 
 | Lane | Tasks, in order | Files | E2E port |
 |---|---|---|---|
-| S — server | 1 → 2 → 3 (3 after lane A's Task 5, for `drop enroll --replace`) | `drop/server/**`, `drop/common/destinations.py` (new), `tests/conftest.py`, the server's top-level test modules (`tests/test_*.py` except those lane A owns) | 8760 |
-| A — agent, CLI, writer | 4 → 5 → 6 → 7 → 8 → 9 → 10 (4 any time; 5 after 1; 6 after 3; 8 after 2 and 3) | `drop/agent/**`, `drop/cli/**`, `drop/common/{safewrite,fsops,names,ids,deny}.py`, `tests/test_{safewrite,fsops,names,skill,deny}.py`, `tests/test_cli_*.py`, `tests/agent/**`, `pyproject.toml`, `uv.lock`, `skills/drop/SKILL.md` | 8780 |
-| W — web | 11 → 12 → 13 → 14 (unit tests any time; each task's Playwright specs after 2 and 3) | `web/**` only | 8770 |
+| S — server | 1 → 2 → 3b → 3a (3b after 2; 3a after lane A's Task 5a, for `drop enroll --replace`; 3a and 3b need nothing from each other) | `drop/server/**`, `drop/common/destinations.py` (new), `tests/conftest.py`, the server's top-level test modules (`tests/test_*.py` except those lane A owns) | 8760 |
+| A — agent, CLI, writer | 5a → 4a → 4b → 5b → 6a → 6b → 7 → 8 → 9 → 10 (5a and 4a any time; 5b after 1 and 4b; 6a after 3a and 5b; 6b after 3b and 6a; 7 after 4b, 5b, 6b; 8 after 2, 3a, 3b, 7; 9 after 6b; 10 after 7, 8, 9) | `drop/agent/**`, `drop/cli/**`, `drop/common/{safewrite,fsops,names,ids,deny}.py`, `tests/test_{safewrite,fsops,names,skill,deny}.py`, `tests/test_cli_*.py`, `tests/agent/**`, `pyproject.toml`, `uv.lock`, `skills/drop/SKILL.md` | 8780 |
+| W — web | 11a → 11b → 12a → 12b → 13 → 14 (unit tests any time; each task's Playwright step after 2, 3a and 3b) | `web/**` only | 8770 |
 | Final | 15, after everything | `docs/SETUP.md`, `README.md`, `docs/dev/backlog.md`, `CLAUDE.md` (one line at most), `.github/workflows/ci.yml` (only if Step 3 of Task 15 says so) | — |
 
-Lane A's tests live in `tests/agent/` with their own `tests/agent/conftest.py`; module names there start with `test_agent_` or `test_cli_deliver` so no basename repeats one at the top level (`tests/` has no `__init__.py`). Lane A reads the root `conftest.py` fixtures (`settings`, `app`, `client`, `device`, `dclient`, `tailnet_app`, `machine`, `mclient`, `make_cli`, `cli`, `enrolled_cli`, `upload_bytes`, `conn`, `events`, `blobs`; from Task 1 also `other_machine`, the machine `thinkpad`) and never edits that file. Facts about them: `machine` is the `Enrolled` result for `lark-dev` (`machine.device["id"]`, `machine.token`); `enrolled_cli` enrols the CLI as `lark-dev` too (the same device, with a new token that `mclient` is switched to), its configuration and token file under `tmp_path / "cfg"`; `make_cli(cfg_dir)` runs `main` in-process against `tailnet_app` with `environ` = exactly `{"DROP_CONFIG_DIR", "DROP_TOKEN_STORE": "file"}` — no `HOME`, `USERPROFILE` or `APPDATA` — so a test that needs those (the agent's policy) builds its own runner the same way in `tests/agent/conftest.py`; `events` is an `EventLog(conn)` without a broker. A version bump would break `tests/test_tailnet.py` (lane S), which pins `"0.2.0"`: Task 3 makes it compare with `VERSION` before Task 6 bumps.
+Lane A's tests live in `tests/agent/` with their own `tests/agent/conftest.py`; module names there start with `test_agent_` or `test_cli_deliver` so no basename repeats one at the top level (`tests/` has no `__init__.py`). Lane A reads the root `conftest.py` fixtures (`settings`, `app`, `client`, `device`, `dclient`, `tailnet_app`, `machine`, `mclient`, `make_cli`, `cli`, `enrolled_cli`, `upload_bytes`, `conn`, `events`, `blobs`; from Task 1 also `other_machine`, the machine `thinkpad`) and never edits that file. Facts about them: `machine` is the `Enrolled` result for `lark-dev` (`machine.device["id"]`, `machine.token`); `enrolled_cli` enrols the CLI as `lark-dev` too (the same device, with a new token that `mclient` is switched to), its configuration and token file under `tmp_path / "cfg"`; `make_cli(cfg_dir)` runs `main` in-process against `tailnet_app` with `environ` = exactly `{"DROP_CONFIG_DIR", "DROP_TOKEN_STORE": "file"}` — no `HOME`, `USERPROFILE` or `APPDATA` — so a test that needs those (the agent's policy) builds its own runner the same way in `tests/agent/conftest.py`; `events` is an `EventLog(conn)` without a broker. A version bump would break `tests/test_tailnet.py` (lane S), which pins `"0.2.0"`: Task 3a makes it compare with `VERSION` before Task 6a bumps.
+
+**Order across lanes.** Each task waits only for the tasks named in its heading (and the lane order above):
+
+| Task | Waits for |
+|---|---|
+| 1, 4a, 5a | nothing |
+| 2 | 1 |
+| 3b | 2 |
+| 3a | 5a |
+| 4b | 4a |
+| 5b | 1, 4b |
+| 6a | 3a, 5b |
+| 6b | 3b, 6a |
+| 7 | 4b, 5b, 6b |
+| 8 | 2, 3a, 3b, 7 |
+| 9 | 6b |
+| 10 | 7, 8, 9 |
+| 11a | its Playwright step: 2, 3a, 3b |
+| 11b, 12a, 12b, 13, 14 | the one before it in lane W, and 2, 3a, 3b for its Playwright step |
+| 15 | every other task |
+
+Every edge points from a task to one listed earlier in this order, which is therefore a valid one-at-a-time sequence and shows there is no cycle: **1, 2, 3b, 5a, 3a, 4a, 4b, 5b, 6a, 6b, 7, 8, 9, 10, 11a, 11b, 12a, 12b, 13, 14, 15.** Lane W may instead run as soon as 2, 3a and 3b have landed, interleaved with lane A's tasks, since the two lanes share no file.
 
 ---
 
@@ -72,7 +94,7 @@ Returned by every delivery route and embedded in the item JSON:
  "error": null, "dismissed": false}
 ```
 
-- `mode` is `folder` or `notify`; `root` is `null` and `sub` is `""` for `notify`. `status` is one of `pending`, `claimed`, `delivered`, `failed`, `cancelled`, `expired`. `requested_via` is `web` (W), `cli` (T) or `connector`/`shortcut` (M3/M4; reachable now only through `deliveries.create_delivery`).
+- `mode` is `folder` or `notify`; `root` is `null` and `sub` is `""` for `notify`. `status` is one of `pending`, `claimed`, `delivered`, `failed`, `cancelled`, `expired`. `requested_via` is `web` (W), `cli` (T) or `connector`/`shortcut` (M3/M4; reachable now only through `deliveries.create_delivery`). Items' `origin` also allows `share` (the phone's share sheet); a delivery has no `share` value, and M4 adds one by migration if it needs it.
 - `item_id` is `null` once the item has been purged; `item_label` (the title, else the first entry's top segment, else the first 60 characters of the text) is kept so a notice can still name it. Because it can be the start of a text, the CLI never prints it outside the envelope (it leaves it out of its delivery objects).
 - `result` is set only when `delivered` (`null` for `notify`); `placed` are paths relative to the root, `/`-separated. `error` is `{"code", "message"}` when `failed`, `cancelled` or `expired` (codes below), else `null`.
 
@@ -85,7 +107,7 @@ Destination body, used in both places:
 ```
 
 - `POST /api/v1/items` accepts an optional `"deliver": {…destination…}`. Item and delivery are written in one transaction; any destination error answers 422 and creates **nothing**. With a `deliver`, `items.target_device_id` is set to `to`. Response: the item JSON (C3) whose `deliveries` holds the new one.
-- `POST /api/v1/items/{id}/deliveries` with the destination body → 201 `{"delivery": C1, "item": C3}`; 404 `not_found` for a missing or deleted item.
+- `POST /api/v1/items/{id}/deliveries` with the destination body → 201 `{"delivery": C1, "item": C3}`; 404 `not_found` for a missing item or a soft-deleted one (`items.deleted_at` set). It sets `items.target_device_id` to `to` only when the item has none yet, so `target_device` names the first machine an item was sent to.
 - `requested_via` is the listener's, read as M1's `routes_items.create_item` reads the item origin: `getattr(request.app.state, "item_origin", "web")` (T sets `"cli"`; W leaves it unset); `requested_by` is the caller's device (`identity.device_id`, may be `null` on W).
 - Validation, in this order:
 
@@ -109,8 +131,8 @@ Root aliases match `ROOT_ALIAS = r"[a-z][a-z0-9_-]{0,31}"` and are never `notify
   - `"seen": bool` — the viewer has marked it seen (always `false` when `for_this_device` is `false`).
   These are computed per request in both `GET /items` and `GET /items/{id}` (and in the create, pin and delivery-create responses). M1's `items.get_item(conn, item_id)` and `items.list_items(conn, before, limit, filters)` take no viewer, and `routes_items.get_item` takes no identity: Task 2 adds a keyword `viewer: str | None = None` to both and passes `identity.device_id` from every route that answers an item.
 - `GET /api/v1/deliveries/{id}` → C1; 404 `not_found`.
-- `GET /api/v1/deliveries?target=<device id>&status=<comma list>&dismissed=<true|false>&before=<delivery id>&limit=<1–100, default 20>` → `{"deliveries": [C1], "next_before": "<id>" | null}`, newest first. 422 `bad_target` / `bad_status` / `bad_before`.
-- `GET /api/v1/me` `counts` gains `"unread": <int>` — live items with `for_this_device` true and `seen` false for the viewer (0 when the viewer has no device).
+- `GET /api/v1/deliveries?target=<device id>&status=<comma list>&dismissed=<true|false>&before=<delivery id>&limit=<1–100, default 20>` → `{"deliveries": [C1], "next_before": "<id>" | null}`, newest first. 422 `bad_target` (`target` not a ULID; no extra fields, unlike C2's) / `bad_status` / `bad_before`. A `target` that is a ULID but no device answers an empty list.
+- `GET /api/v1/me` on **W only** (T's `/me` keeps its M1 shape): `counts` gains `"unread": <int>` — live items with `for_this_device` true and `seen` false for the viewer (0 when the viewer has no device).
 
 ### C4. Owner actions (W and T unless marked)
 
@@ -123,7 +145,7 @@ Root aliases match `ROOT_ALIAS = r"[a-z][a-z0-9_-]{0,31}"` and are never `notify
 | `DELETE /devices/{id}` (**W only**) | — | revoke a machine: token gone, open deliveries `cancelled` (`error.code` `revoked`), its agent streams closed | 204; 409 `not_a_machine`; 404 |
 | `PATCH /devices/{id}` (W, M0 route) | `{"name"}` | a `machine` refuses | 409 `machine_name_fixed` ("A machine keeps the name it was enrolled with.") |
 
-Deleting an item (`DELETE /items/{id}`) cancels its `pending`/`claimed` deliveries (`error.code` `item_deleted`). Re-enrolling under the name of a **revoked** machine brings that row back (same id, `revoked_at` cleared, new token, `replaced: true`).
+Deleting an item (`DELETE /items/{id}`) cancels its `pending`/`claimed` deliveries (`error.code` `item_deleted`). Re-enrolling under the name of a **revoked** machine brings that row back (same id, `revoked_at` cleared, new token, `replaced: true`). Re-enrolling under a **live** machine's name needs `"replace": true` in `POST /api/v1/enroll` (T), else 409 `name_taken`; a `replace` that is not a JSON boolean is 422 `bad_replace` (Task 3a). Names are compared ignoring ASCII case.
 
 ### C5. The agent protocol (T only, calling machine only)
 
@@ -133,7 +155,7 @@ Deleting an item (`DELETE /items/{id}`) cancels its `pending`/`claimed` deliveri
 | `GET /api/v1/agent/deliveries` | — | `{"deliveries": [C1]}` — this machine's `pending`, oldest first, after requeuing stale claims |
 | `POST /api/v1/deliveries/{id}/claim` | `{}` | 200 `{"delivery": C1, "claim": "<ULID>", "item": C3}`; 409 `not_pending` (extra `status`); 404 if not this machine's |
 | `POST /api/v1/deliveries/{id}/progress` | `{"claim","bytes":N}` | 200 `{}`; renews the claim (`claimed_at = now`); 409 `not_claimed` (extra `status`) |
-| `POST /api/v1/deliveries/{id}/complete` | `{"claim","result":{"path","placed","renames"}}` (`result` `null` for notify) | 200 C1 `delivered`; 409 `not_claimed` |
+| `POST /api/v1/deliveries/{id}/complete` | `{"claim","result":{"path","placed","renames"}}` (`result` `null` for notify) | 200 C1 `delivered`; 409 `not_claimed`; 422 `bad_result` when `result` is not `null` for notify or a valid `{path, placed, renames}` for a folder (Task 3b) |
 | `POST /api/v1/deliveries/{id}/fail` | `{"claim","code","message"}` (`code` snake_case ≤ 40, `message` ≤ 500, no control characters) | 200 C1 `failed`; 409 `not_claimed` |
 | `GET /api/v1/agent/events` | — | SSE: `event: delivery.*` frames for deliveries **to this machine** (data `{"seq","type","item_id","at"}`), `: ping` every 20 s, ends after `MAX_STREAM_S`. While open the machine is online (C7). Starts at "now"; the agent lists pending on every connect. |
 
@@ -155,12 +177,29 @@ A claim not completed, failed or renewed within `CLAIM_TTL = 10 min` returns to 
 
 `MACHINE[:ROOT[/SUB]]`, `MACHINE:notify`, `MACHINE:~/path`, `MACHINE:/abs/path`, `MACHINE:C:\path`. `MACHINE` matches a name or alias case-insensitively. No root: a text or link → `notify`; anything else → `inbox`. A path form maps to the reported root with the longest matching path prefix (`~` against the machine's reported `home`; case-insensitive and `\` as `/` when its platform is `win32`); the rest becomes `sub`.
 
+### C9. Receipt wording (web and CLI)
+
+One sentence per delivery state, the same in the web app (Task 11a's `receiptText`) and in `drop status`'s human output (Task 8). `<destination>` is `MACHINE:ROOT[/SUB]` (`MACHINE` alone for notify), `<machine>` the target's name, `<error.message>` the agent's reason (Task 6b's `MESSAGES`); "target online" comes from `/devices` (C7). The CLI passes each line through `terminal_safe`. The examples below are the exact output for those inputs, and the test tables in Tasks 8 and 11a use them.
+
+| Delivery | State | Text |
+|---|---|---|
+| `pending`, target online (or unknown) / `claimed` | progress | `Sending to thinkpad:inbox…` |
+| `pending`, target offline | queued | `Queued for thinkpad:downloads — thinkpad is offline` |
+| `delivered`, folder, one placed | delivered | `Delivered to thinkpad:inbox/build-output` |
+| `delivered`, folder, several placed | delivered | `Delivered to thinkpad:inbox/receipts (3 items)` |
+| `delivered`, notify | notified | `Shown on mf-pc with a notification` |
+| `failed` | failed | `Failed on lark-server:inbox — <error.message>` |
+| `cancelled` | cancelled | `Cancelled — not sent to thinkpad:inbox` |
+| `expired` | expired | `Expired before thinkpad came online` |
+
+Patterns: progress `Sending to <destination>…`; queued `Queued for <destination> — <machine> is offline`; delivered `Delivered to <machine>:<root>/<placed[0]>` when one name was placed (`placed` already includes `sub`), `Delivered to <destination> (<n> items)` when several were; notified `Shown on <machine> with a notification`; failed `Failed on <destination> — <error.message>`; cancelled `Cancelled — not sent to <destination>`; expired `Expired before <machine> came online`.
+
 ---
 
 ## File Structure
 
 ```
-drop/common/destinations.py      ROOT_ALIAS, DEFAULT_ROOTS, normalize_sub()            (lane S)
+drop/common/destinations.py      ROOT_ALIAS, MACHINE_NAME, DEFAULT_ROOTS, normalize_sub() (lane S)
 drop/server/migrations/0003_deliveries.sql
 drop/server/deliveries.py        state machine, validation, JSON, sweeps                (lane S)
 drop/server/routes_deliveries.py W+T routes of C2–C4                                    (lane S)
@@ -196,7 +235,7 @@ web/e2e/agent.ts                 enrol a machine and act as its agent from Node
 
 **Files:**
 - Create: `drop/server/migrations/0003_deliveries.sql`, `drop/server/deliveries.py`, `drop/common/destinations.py`, `tests/test_deliveries.py`, `tests/test_destinations.py`
-- Modify: `drop/server/events.py` (types, `sse_frames(accept=, clock=)`), `drop/server/sweeper.py`, `tests/test_events.py` (make the cut-off test deterministic), `tests/test_sweeper.py`, `tests/conftest.py` (new fixture `other_machine`: redeems a second code as `thinkpad`, platform `"linux"`, exactly as the `machine` fixture does; Task 3 uses it too), `tests/test_db.py` (add `deliveries` and `item_seen` to the table set `test_migrate_is_idempotent` expects; it already reads the latest migration number from the files, so nothing pins a version)
+- Modify: `drop/server/events.py` (types, `sse_frames(accept=, clock=)`), `drop/server/sweeper.py`, `drop/server/enrollment.py` (imports `MACHINE_NAME` from `destinations` instead of defining it; `enrollment.MACHINE_NAME` stays importable), `tests/test_events.py` (make the cut-off test deterministic), `tests/test_sweeper.py` (add `test_sweep_reports_the_delivery_counts`: a sweep of an empty database returns `deliveries_expired`, `claims_requeued` and `deliveries_purged`, each 0), `tests/conftest.py` (new fixture `other_machine`: redeems a second code as `thinkpad`, platform `"linux"`, exactly as the `machine` fixture does; Tasks 2 and 3b use it too), `tests/test_db.py` (add `deliveries` and `item_seen` to the table set `test_migrate_is_idempotent` expects; it already reads the latest migration number from the files, so nothing pins a version)
 
 **Interfaces:**
 - Consumes: `db.tx`, `EventLog` (`drop/server/events.py`; `append` stamps `at` with `now_utc()` itself), `new_id`, `to_iso`, `ApiError(status, code, message, **extra)` (M0, `drop/server/errors.py`: keyword arguments become `extra` and join `code` and `message` in the answer), `paths.normalize_rel_path`, `PathError`, `names.safe_segment` and `safewrite.sub_segments` (M1, read only).
@@ -225,12 +264,12 @@ web/e2e/agent.ts                 enrol a machine and act as its agent from Node
       seen_at TEXT NOT NULL, PRIMARY KEY (item_id, device_id));
     ALTER TABLE devices ADD COLUMN agent_state TEXT;
     ```
-  - `destinations.ROOT_ALIAS = re.compile(r"[a-z][a-z0-9_-]{0,31}")`, `DEFAULT_ROOTS = ("inbox", "downloads")`, `is_root_alias(s: str) -> bool` (false for `"notify"`), `normalize_sub(raw: str) -> str` — the same rule as M1's `safewrite.sub_segments`, so the server never accepts a `sub` the writer would refuse: `""` for `""`; else `normalize_rel_path`, then `ValueError("unsafe_name")` if any segment differs from `safe_segment(segment)`; `PathError` propagates. (It cannot simply call `sub_segments`, which raises the writer's `WriteRefused`; a test asserts the two agree on the `HOSTILE_SUBS` table of `tests/test_safewrite.py`.)
+  - `destinations.ROOT_ALIAS = re.compile(r"[a-z][a-z0-9_-]{0,31}")`, `destinations.MACHINE_NAME` (M1's pattern from `enrollment.py`, moved unchanged so the agent can check machine aliases without importing server code), `DEFAULT_ROOTS = ("inbox", "downloads")`, `is_root_alias(s: str) -> bool` (false for `"notify"`), `normalize_sub(raw: str) -> str` — the same rule as M1's `safewrite.sub_segments`, so the server never accepts a `sub` the writer would refuse: `""` for `""`; else `normalize_rel_path`, then `ValueError("unsafe_name")` if any segment differs from `safe_segment(segment)`; `PathError` propagates. (It cannot simply call `sub_segments`, which raises the writer's `WriteRefused`; a test asserts the two agree on the `HOSTILE_SUBS` table of `tests/test_safewrite.py`, which M1 already has: `tests/test_destinations.py` imports it with `from tests.test_safewrite import HOSTILE_SUBS`, the pattern `tests/test_sweeper_cli.py` uses. Lane A's Task 4b only adds rows to that list, so the import keeps working whichever lands first.)
   - `deliveries.CLAIM_TTL = timedelta(minutes=10)`, `ORPHAN_KEPT = timedelta(days=30)`.
   - `@dataclass(frozen=True) class Destination: target_id: str; mode: str; root: str | None = None; sub: str = ""`; `parse_destination(raw: object) -> Destination` (shape only; 422 `bad_destination`).
   - `validate_tx(conn, dest: Destination, requested_via: str) -> Destination` — the C2 table in order; returns the normalised destination.
   - `insert_tx(conn, events, *, item_id: str, dest: Destination, requested_by: str | None, requested_via: str, now: datetime) -> str` (validates, inserts `pending`, appends `delivery.created`; returns the id).
-  - `create_delivery(conn, events, *, item_id, dest, requested_by, requested_via, now) -> dict` (own `events.tx()`, 404 for a missing item, returns C1).
+  - `create_delivery(conn, events, *, item_id, dest, requested_by, requested_via, now) -> dict` (own `events.tx()`; 404 `not_found` for a missing item or one with `deleted_at` set; sets `items.target_device_id` when it is null; returns C1).
   - `delivery_json(conn, delivery_id: str) -> dict`; `for_items(conn, item_ids: list[str]) -> dict[str, list[dict]]` (batched, oldest first).
   - `list_deliveries(conn, *, target_id: str | None = None, statuses: frozenset[str] = frozenset(), dismissed: bool | None = None, before: str | None = None, limit: int = 20) -> tuple[list[dict], str | None]`.
   - `requeue_stale_tx(conn, events, now, *, target_id: str | None = None) -> int`; `pending_for(conn, events, device_id, now) -> list[dict]`.
@@ -239,15 +278,17 @@ web/e2e/agent.ts                 enrol a machine and act as its agent from Node
   - `cancel(conn, events, delivery_id, now, *, actor: str | None) -> dict`; `retry(conn, events, delivery_id, now, *, actor) -> dict`; `dismiss(conn, delivery_id, now) -> dict` (C4).
   - `end_open_tx(conn, events, *, item_ids: list[str] | None = None, target_id: str | None = None, status: str, code: str, message: str, now) -> int` — `pending`/`claimed` → `cancelled` or `expired`.
   - `events.EVENT_TYPES` per C6. `sse_frames(log, since, ping_s=20, max_s=None, *, accept: Callable[[dict], bool] | None = None, clock: Callable[[], float] | None = None)` — events failing `accept` are skipped (but advance `last`); `clock` replaces `loop.time()` everywhere in the function.
-  - `sweeper.sweep` adds, in order: `_expire` also calls `end_open_tx(item_ids=<expired>, status="expired", code="item_expired", message="The item expired before the machine came online.")` in the same transaction; after `_expire`, `requeue_stale_tx(conn, events, now)`; after `_purge`, `_purge_deliveries` deletes rows with `item_id IS NULL AND finished_at <= now - ORPHAN_KEPT`. Result keys `deliveries_expired`, `claims_requeued`, `deliveries_purged`.
+  - `sweeper.sweep` adds, in order: `_expire` also calls `end_open_tx(item_ids=<expired>, status="expired", code="item_expired", message="The item expired before the machine came online.")` in the same transaction; after `_expire`, `requeue_stale_tx(conn, events, now)` inside its own `with events.tx():`, as `_expire` does (a `*_tx` function never opens one); after `_purge`, `_purge_deliveries` deletes rows with `item_id IS NULL AND finished_at <= now - ORPHAN_KEPT`. Result keys `deliveries_expired`, `claims_requeued`, `deliveries_purged`.
 
-- [ ] **Step 1: Write the failing tests** — `tests/test_deliveries.py`. Helpers, defined in the module: `T0 = datetime(2026, 12, 15, 12, tzinfo=UTC)`; `_item(dclient)` posts a text item `"hello"` and returns its JSON; `dest(machine, device=None, *, to=None, mode="folder", root=None, sub="")` builds a `Destination` whose `target_id` is `machine.device["id"]`, or `device["id"]` for `to="browser"`, or `new_id()` for `to="unknown"`; `_pending(conn, events, dclient, machine)` creates one `pending` delivery to `inbox` and returns C1; `other_machine` is a new root fixture (below). `machine` is M1's root fixture: an `enrollment.Enrolled` with `.device` (`id`, `name`, `kind`) and `.token`, named `lark-dev`. `events` is the root fixture (an `EventLog` without a broker); `conn` and `dclient` share one database.
+- [ ] **Step 1: Write the failing tests** — `tests/test_deliveries.py`. Helpers, defined in the module: `T0 = datetime(2026, 12, 15, 12, tzinfo=UTC)`; `import logging`; `_item(dclient)` posts a text item `"hello"` and returns its JSON; `dest(machine, device=None, *, to=None, mode="folder", root=None, sub="")` builds a `Destination` whose `target_id` is `machine.device["id"]`, or `device["id"]` for `to="browser"`, or `new_id()` for `to="unknown"`; `_pending(conn, events, dclient, machine)` creates one `pending` delivery to `inbox` and returns C1; `other_machine` is a new root fixture (below). `machine` is M1's root fixture: an `enrollment.Enrolled` with `.device` (`id`, `name`, `kind`) and `.token`, named `lark-dev`. `events` is the root fixture (an `EventLog` without a broker); `conn` and `dclient` share one database.
 
 ```python
 def test_migration_adds_deliveries_seen_and_agent_state(conn):
     cols = {r[1] for r in conn.execute("PRAGMA table_info(devices)")}
     assert "agent_state" in cols
-    assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 3
+    latest = max(v for v, _ in db._migration_files())  # Task 3a adds 0004: never pin the number
+    assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == latest
+    assert conn.execute("SELECT 1 FROM schema_version WHERE version = 3").fetchone()
 
 def test_create_claim_complete(conn, events, dclient, machine):
     item = _item(dclient)
@@ -338,6 +379,13 @@ def test_sweep_requeues_stale_claims(conn, events, blobs, dclient, machine): ...
 def test_purged_items_leave_their_deliveries_for_thirty_days(conn, events, blobs, dclient, machine):
     # expire + purge the item -> delivery row kept with item_id None and item_label "hello";
     # sweep at finished_at + 30 d -> row gone
+
+def test_delivery_logs_carry_ids_and_counts_only(conn, events, dclient, machine, caplog):
+    caplog.set_level(logging.DEBUG, logger="drop")
+    # create (root "inbox", sub "receipts/2026"), claim, complete with path "/h/Drop/receipts/2026/x.txt",
+    # then a second one failed with message "secret words"
+    for leaked in ("receipts", "/h/Drop", "x.txt", "lark-dev", "secret words", "hello", claim):
+        assert leaked not in caplog.text
 ```
 
 `tests/test_destinations.py`: `normalize_sub` table — `""`→`""`, `"a/b"`→`"a/b"`, NFD→NFC, `"../x"`/`"/x"`/`"a//b"` raise `PathError`, `"D:evil"`, `"CON"`, `"x."` raise `ValueError`; and, run on every OS:
@@ -354,7 +402,7 @@ In `tests/test_events.py` add `test_accept_filters_frames` and **replace** the b
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_deliveries.py tests/test_destinations.py tests/test_events.py tests/test_sweeper.py tests/test_db.py -q` — expect FAIL.
 - [ ] **Step 3: Implement.** Every status change sets `updated_at`, and `finished_at` for a final status. `item_label` is computed once at insert. The JSON of `result` is stored as text and parsed in `delivery_json`. Raise `ApiError(…, machines=…)` / `roots=` / `status=` through the keyword `extra` of M0's `ApiError`. `0003_deliveries.sql` runs with `foreign_keys=ON`, so `ON DELETE SET NULL` on `deliveries.item_id` is what lets `sweeper._purge` keep deleting items.
-- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `DROP_E2E_PORT=8760 pnpm -C web e2e` — expect PASS.
+- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `pnpm -C web test && pnpm -C web build`; `DROP_E2E_PORT=8760 pnpm -C web e2e` — expect PASS.
 - [ ] **Step 5: Commit** — `git commit -m "feat(deliveries): schema, claim protocol, expiry and stale-claim sweeps"`
 
 ---
@@ -363,7 +411,7 @@ In `tests/test_events.py` add `test_accept_filters_frames` and **replace** the b
 
 **Files:**
 - Create: `drop/server/routes_deliveries.py`, `tests/test_routes_deliveries.py`, `tests/test_seen.py`
-- Modify: `drop/server/items.py` (`create_item` takes `deliver`; `get_item`/`list_items` take `viewer`; `delete_item` cancels), `drop/server/routes_items.py` (pass `viewer`, `PUT /items/{id}/seen`; M1's `get_item(item_id, conn)` and `list_items(conn, …)` route functions take no identity, so both gain `identity: Owner`), `drop/server/app_web.py` (include the router; `counts.unread`), `drop/server/app_tailnet.py` (include the router in `api`), `tests/test_items.py`, `tests/test_access.py` (line 180: the expected `/me` becomes `"counts": {"pinned": 0, "unread": 0}`)
+- Modify: `drop/server/items.py` (`create_item` takes `deliver`; `get_item`/`list_items` take `viewer`; `delete_item` cancels), `drop/server/routes_items.py` (pass `viewer`, `PUT /items/{id}/seen`; M1's `get_item(item_id, conn)` and `list_items(conn, …)` route functions take no identity, so both gain `identity: Owner`), `drop/server/app_web.py` (include the router; `counts.unread`), `drop/server/app_tailnet.py` (include the router in `api`), `tests/test_items.py` (add `test_a_plain_item_has_empty_delivery_fields`: `target_device` None, `deliveries` [], `for_this_device` and `seen` False; no M1 assertion there names these keys), `tests/test_access.py` (line 180: the expected `/me` becomes `"counts": {"pinned": 0, "unread": 0}`)
 
 **Interfaces:**
 - Consumes: Task 1 (`parse_destination`, `insert_tx`, `create_delivery`, `for_items`, `list_deliveries`, `retry`, `cancel`, `dismiss`, `end_open_tx`); M1's `getattr(request.app.state, "item_origin", "web")` (only T sets it, to `"cli"`).
@@ -418,7 +466,10 @@ def test_list_deliveries_by_target_and_expired(dclient, machine, conn, events): 
     # ?target=<id> newest first with next_before paging (limit=1);
     # ?status=expired&dismissed=false lists one expired delivery whose item was purged
     # (item_id None, item_label kept); bad params -> 422 bad_target / bad_status / bad_before
-def test_empty_json_body_is_required(dclient, machine): ...  # POST …/retry without json= -> 415
+def test_delivering_a_deleted_item_is_404(dclient, machine): ...
+    # DELETE the item, then POST /items/{id}/deliveries -> 404 not_found
+def test_the_first_target_stays_the_items_target(dclient, machine, other_machine): ...
+    # a feed item delivered to lark-dev then thinkpad -> target_device.name "lark-dev" in both answers
 ```
 
 `tests/test_seen.py`:
@@ -444,34 +495,22 @@ def test_seen_needs_a_device(client): ...   # no X-Drop-Device -> 428 device_req
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_routes_deliveries.py tests/test_seen.py tests/test_items.py tests/test_access.py -q` — expect FAIL.
 - [ ] **Step 3: Implement.** `get_conn`-per-request as everywhere; identity from `require_owner` (on T it is the machine). Both route walks (W in `test_access.py`, T in `test_tailnet.py`) must pass unchanged.
-- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `pnpm -C web test && DROP_E2E_PORT=8760 pnpm -C web e2e` (the web app ignores the new fields) — expect PASS.
+- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `pnpm -C web test && pnpm -C web build`; `DROP_E2E_PORT=8760 pnpm -C web e2e` (the web app ignores the new fields) — expect PASS.
 - [ ] **Step 5: Commit** — `git commit -m "feat(deliveries): routes on both listeners, receipts and seen state in the item JSON"`
 
 ---
 
-### Task 3: Agent API on T, presence, device list, revocation (lane S)
+### Task 3a: Enrolment replace guard, revived names, names unique ignoring case (lane S; after Task 5a)
 
 **Files:**
-- Create: `drop/server/presence.py`, `drop/server/device_auth.py`, `drop/server/routes_agent.py`, `drop/server/migrations/0004_device_names.sql`, `tests/test_presence.py`, `tests/test_agent_api.py`, `tests/test_revoke.py`
-- Modify: `drop/server/app_tailnet.py` (import `require_device` from `device_auth`; include `routes_agent.router`; `presence` argument; `replace` on `/enroll`; the 404/405 envelope), `drop/server/app_web.py` (`app.state.presence`), `drop/server/main.py` (pass W's presence to T), `drop/server/devices.py` (`list_all(conn, presence)`, `DELETE /devices/{id}`, machines keep their name), `drop/server/enrollment.py` (revived names, the replace guard, case-insensitive names), `tests/conftest.py` (`tailnet_app` passes `presence=app.state.presence`; `enrolled_cli` adds `--replace`, since it enrols the CLI under the name the live `machine` fixture holds), `tests/test_tailnet.py` (lines 94 and 179 compare `server["version"]` with `drop.common.version.VERSION` instead of the literal `"0.2.0"`, so Task 6's bump does not break them; `min_client_version` stays `"0.2.0"`; the wheel-name test at line 309 reads the version from the file name and needs no change; line 187's re-enrolment of the live `lark-dev` sends `"replace": true`), `tests/test_enrollment.py` (line 80's second enrolment passes `replace=True`), `tests/test_devices.py`, `tests/test_db.py` (the migration test below)
+- Create: `drop/server/migrations/0004_device_names.sql`
+- Modify: `drop/server/app_tailnet.py` (`replace` on `/enroll` only), `drop/server/devices.py` (machines keep their name), `drop/server/enrollment.py` (revived names, the replace guard, case-insensitive names), `tests/conftest.py` (`enrolled_cli` adds `--replace`, since it enrols the CLI under the name the live `machine` fixture holds), `tests/test_tailnet.py` (lines 94 and 179 compare `server["version"]` with `drop.common.version.VERSION` instead of the literal `"0.2.0"`, so Task 6a's bump does not break them; `min_client_version` stays `"0.2.0"`; the wheel-name test at line 309 reads the version from the file name and needs no change; line 187's re-enrolment of the live `lark-dev` sends `"replace": true`), `tests/test_enrollment.py` (line 79's second enrolment passes `replace=True`), `tests/test_devices.py`, `tests/test_db.py` (the migration test below)
 
-**Order:** Task 3 starts after lane A's Task 5 has landed, because Task 5 gives `drop enroll` its `--replace` flag and updates M1's CLI tests that re-enrol a live name (`tests/test_cli_basic.py`). Sent before the server reads it, the extra `"replace"` key is ignored, so Task 5 can land first; the other way round, the full `uv run pytest -q` of Task 3 would fail on lane A's files, which lane S may not edit.
+**Order:** Task 3a starts after lane A's Task 5a has landed, because Task 5a gives `drop enroll` its `--replace` flag and updates M1's CLI tests that re-enrol a live name (`tests/test_cli_basic.py`). Sent before the server reads it, the extra `"replace"` key is ignored, so Task 5a can land first; the other way round, the full `uv run pytest -q` of Task 3a would fail on lane A's files, which lane S may not edit. Task 3a needs nothing from Task 3b, and Task 3b nothing from it; the lanes run on one branch, one task at a time (see Lanes).
 
 **Interfaces:**
-- Consumes: Task 1 (`pending_for`, `claim`, `renew`, `complete`, `fail`, `end_open_tx`, `sse_frames(accept=)`), Task 2; M1 `require_device`, `_bearer_token`, `_bad_token`, `_LAST_SEEN_EVERY`, `TOKEN_SHAPE`, `device_for_token`, `redeem_code(conn, raw_code, name, platform, now) -> Enrolled`, `MACHINE_NAME`, `devices.list_all(conn)`, `devices.create_device`/`rename_device` (409 `name_taken` on an `IntegrityError`), `TailnetGuard` (order `wrong_user`, `browser_refused`, `client_too_old`, content type); M1's `drop enroll` defaults the name to `<host>-wsl` inside WSL (M1 final fix wave), which stays; Task 1's root fixture `other_machine` (`thinkpad`).
+- Consumes: M1 `redeem_code(conn, raw_code, name, platform, now) -> Enrolled`, `MACHINE_NAME`, `devices.create_device`/`rename_device` (409 `name_taken` on an `IntegrityError`), `db._migration_files`; M1's `drop enroll` defaults the name to `<host>-wsl` inside WSL (M1 final fix wave), which stays; Task 5a's `drop enroll --replace`.
 - Produces:
-  - `device_auth.require_device`, `_bearer_token`, `_bad_token` and `_LAST_SEEN_EVERY`, with a module logger (moved verbatim from `app_tailnet.py`; `app_tailnet` re-exports `require_device` so M1's imports keep working). No test pins the logger name. FastAPI resolves `require_device` twice per T request (the router dependency and the `dependency_overrides` of `require_owner`); it may only do what is harmless twice (its once-a-minute `last_seen_at` write is), so presence is joined by the agent stream itself, never here.
-  - `presence.PRESENCE_GRACE_S = 15.0`. `class Presence(*, grace_s: float = PRESENCE_GRACE_S, clock: Callable[[], float] = time.monotonic)`:
-    - `join(device_id: str) -> Ticket` (`Ticket` has `.device_id` and `.closed: asyncio.Event`); returns after recording; calls `on_change(device_id, True)` when the device had no stream and was not inside its grace.
-    - `leave(ticket) -> None` — when it was the last stream, remembers `left_at = clock()`.
-    - `due() -> list[str]` — devices whose last stream left at least `grace_s` ago and have none open; forgets them and calls `on_change(id, False)` for each.
-    - `online(device_id) -> bool`; `kick(device_id) -> None` (sets `closed` on its tickets).
-    - `on_change: Callable[[str, bool], None] | None` — set by the app to run `record_presence(settings, broker, device_id, online)` in a worker thread: one `EventLog.tx()` that sets `last_seen_at` and appends `device.online`/`device.offline`.
-    - The agent stream schedules `due()` with `loop.call_later(grace_s + 0.1, …)` after `leave`; tests call `due()` directly with a fake clock.
-  - `build_tailnet_app(settings, *, broker, blobs, presence: Presence)`.
-  - `routes_agent.router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_device)])` with every C5 route; included only in `build_tailnet_app`. The agent stream is an `_EventStream`-like response that joins presence in `__call__` before streaming, ends when the ticket's `closed` is set, and always leaves in `finally`; `accept = lambda e: e["type"].startswith("delivery.") and e["device_id"] == me`.
-  - `devices.list_all(conn, presence) -> list[dict]` — C7 shape; used by `GET /devices` on W (in `devices.py`) and on T (`app_tailnet.devices`, which reads `request.app.state.presence`).
-  - `devices.revoke(conn, events, presence, device_id, now) -> None` and route `DELETE /devices/{id}` on W (C4).
   - `enrollment.redeem_code(conn, raw_code, name, platform, now, *, replace: bool = False)` — the explicit replace guard (M1 final review A Minor 2, B Minor 7: two VMs or a WSL instance and its Windows host enrolled under one default name took each other's token, and the CLI said so only afterwards). The holder of the name is looked up case-insensitively (`name = ? COLLATE NOCASE`), revoked rows included:
     - nobody → a new machine (`replaced=False`);
     - a **live machine** and `replace` true → M1's rotation: same id, new token, `replaced=True`;
@@ -479,7 +518,7 @@ def test_seen_needs_a_device(client): ...   # no X-Drop-Device -> 428 device_req
     - a **revoked machine** → revived whatever `replace` says (same id, `revoked_at = NULL`, new token, `replaced=True`): revocation already freed the name;
     - any other kind, live or revoked → 409 `name_taken` (`"A browser or phone already has this name. Pick another with --name."`); `replace` does not help.
     `POST /api/v1/enroll` reads `body.get("replace", False)`; anything but a JSON boolean → 422 `bad_replace`. An M1 (0.2.0) client never sends it, so re-enrolling a live name from an old client now gets 409; `MIN_CLIENT_VERSION` stays `0.2.0` (every other request works, and the message says what to do).
-  - `PATCH /devices/{id}` on a machine → 409 `machine_name_fixed` (M1 final review A Minor 3: W could rename a machine to `"My Box: home"`, which can never be enrolled again and breaks `--to MACHINE:ROOT`). Chosen over "validate with `MACHINE_NAME`" because a machine's name is its address everywhere at once: `--to NAME:ROOT`, aliases, receipts, the skill, and the name `drop` and the agent on that machine report; renaming one row on the server would leave all of those behind. A machine changes name by being removed (revoked) and enrolled again under the new name. Browsers and phones keep M0's free-form rename (1–64 characters).
+  - `PATCH /devices/{id}` on a machine → 409 `machine_name_fixed` (M1 final review A Minor 3: W could rename a machine to `"My Box: home"`, which can never be enrolled again and breaks `--to MACHINE:ROOT`). Chosen over "validate with `MACHINE_NAME`" because a machine's name is its address everywhere at once: `--to NAME:ROOT`, aliases, receipts, the skill, and the name `drop` and the agent on that machine report; renaming one row on the server would leave all of those behind. A machine changes name by being removed (revoked, Task 3b) and enrolled again under the new name. Browsers and phones keep M0's free-form rename (1–64 characters).
   - **Names are unique case-insensitively across every kind.** `0004_device_names.sql`:
     ```sql
     -- Rows that would collide: a non-machine whose name equals (ignoring ASCII case) a machine's,
@@ -491,7 +530,74 @@ def test_seen_needs_a_device(client): ...   # no X-Drop-Device -> 428 device_req
          AND (o.kind = 'machine' OR o.id < devices.id));
     CREATE UNIQUE INDEX devices_name_nocase ON devices(name COLLATE NOCASE);
     ```
-    SQLite's `NOCASE` folds ASCII only; machine names are ASCII, so every name `--to` and `--from` can address is covered. The index makes `create_device` and `rename_device` answer M0's 409 `name_taken` through their existing `IntegrityError` path; `redeem_code` and the C5 alias check compare with `COLLATE NOCASE` too. M1's CLI already resolves `--from` as exact id, then exact name, then a unique case-insensitive name, refusing an ambiguous one (M1 final fix wave); Task 8's `--to` uses the same order (with aliases after names) and can rely on there being at most one match.
+    SQLite's `NOCASE` folds ASCII only; machine names are ASCII, so every name `--to` and `--from` can address is covered. The index makes `create_device` and `rename_device` answer M0's 409 `name_taken` through their existing `IntegrityError` path; `redeem_code` and Task 3b's C5 alias check compare with `COLLATE NOCASE` too. M1's CLI already resolves `--from` as exact id, then exact name, then a unique case-insensitive name, refusing an ambiguous one (M1 final fix wave); Task 8's `--to` reuses that function and can rely on there being at most one match.
+  - `tests/conftest.py`: `enrolled_cli` passes `--replace`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_enrollment.py (additions)
+def test_a_live_machines_name_needs_replace(conn):
+    now = now_utc()
+    first = en.redeem_code(conn, en.mint_code(conn, now).code, "box", "linux", now)
+    m = en.mint_code(conn, now)
+    with pytest.raises(ApiError) as err:
+        en.redeem_code(conn, m.code, "box", "linux", now)
+    assert (err.value.status, err.value.code) == (409, "name_taken")
+    assert "--name" in err.value.message and "--replace" in err.value.message
+    assert conn.execute("SELECT used_at FROM enroll_codes WHERE id = ?", (m.id,)).fetchone()[0] is None
+    again = en.redeem_code(conn, m.code, "box", "linux", now, replace=True)
+    assert again.replaced and again.device["id"] == first.device["id"]
+
+def test_names_are_matched_without_case(conn, client): ...
+    # a browser "Box" (POST /devices) -> enrolling "box" -> 409 name_taken even with replace=True;
+    # POST /devices {"name": "LARK-DEV"} while the machine lark-dev exists -> 409 name_taken
+
+# tests/test_tailnet.py (addition)
+def test_enroll_replace_must_be_a_boolean(tclient, conn): ...       # "replace": "yes" -> 422 bad_replace
+
+# tests/test_devices.py (additions)
+def test_browser_rename_is_unique_without_case(client, device): ...   # a second browser renamed "TEST BROWSER" -> 409 name_taken
+def test_a_machine_keeps_its_name(client, machine): ...               # PATCH -> 409 machine_name_fixed; a browser still renames
+
+# tests/test_db.py (addition)
+def test_0004_renames_colliding_non_machines(tmp_path, monkeypatch): ...
+    # migrate with db._migration_files limited to versions 1-3 (monkeypatched, as test_migrate_failure_rolls_back does), insert a machine "box", a browser "Box" and an older browser "pad" plus a newer "PAD";
+    # migrate -> "box" and "pad" unchanged, "Box (xxxx)" and "PAD (xxxx)" suffixed with their ids' last 4 characters,
+    # and inserting "BOX" now raises sqlite3.IntegrityError
+```
+
+`tests/test_enrollment.py`: replace M1's `test_a_revoked_machines_name_is_taken_and_the_code_survives` (line 119) with `test_a_revoked_machine_name_is_revived` (revoked by the same `UPDATE devices SET revoked_at` the old test uses at line 122; same id, `revoked_at` cleared, `replaced` true, the code used, the device's old items keep sender name `box`); add `test_a_browsers_name_is_still_taken` (a live or revoked browser holding the name still answers 409 `name_taken` and leaves the code unused, which keeps the old test's second half).
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_enrollment.py tests/test_tailnet.py tests/test_devices.py tests/test_db.py -q` — expect FAIL.
+- [ ] **Step 3: Implement.** The `replace` check runs before the code is looked up, so a bad body never spends a code.
+- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `pnpm -C web test && pnpm -C web build`; `DROP_E2E_PORT=8760 pnpm -C web e2e` — expect PASS (M1's e2e enrolment uses a fresh name).
+- [ ] **Step 5: Commit** — `git commit -m "feat(enroll): replace guard, revived names, names unique ignoring case"`
+
+---
+
+### Task 3b: Agent API on T, presence, device list, revocation (lane S; after Task 2)
+
+**Files:**
+- Create: `drop/server/presence.py`, `drop/server/device_auth.py`, `drop/server/routes_agent.py`, `tests/test_presence.py`, `tests/test_agent_api.py`, `tests/test_revoke.py`
+- Modify: `drop/server/app_tailnet.py` (import `require_device` from `device_auth`; include `routes_agent.router`; `presence` argument; the 404/405 envelope), `drop/server/app_web.py` (`app.state.presence`, `app.state.presence_writer`), `drop/server/main.py` (pass W's presence to T), `drop/server/devices.py` (`list_all(conn, presence)`, `DELETE /devices/{id}`), `tests/conftest.py` (`tailnet_app` passes `presence=app.state.presence`), `tests/test_tailnet.py` (the additions below; M1's line 301 builds `build_tailnet_app(settings, broker=…, blobs=…)` and keeps working because `presence` defaults to a fresh registry)
+
+**Interfaces:**
+- Consumes: Task 1 (`pending_for`, `claim`, `renew`, `complete`, `fail`, `end_open_tx`, `sse_frames(accept=)`), Task 2; M1 `require_device`, `_bearer_token`, `_bad_token`, `_LAST_SEEN_EVERY`, `TOKEN_SHAPE`, `device_for_token`, `devices.list_all(conn)`, `TailnetGuard` (order `wrong_user`, `browser_refused`, `client_too_old`, content type); Task 1's root fixture `other_machine` (`thinkpad`). The C5 alias check compares names with `COLLATE NOCASE`, which Task 3a's index makes exact; before 3a lands it still compares that way.
+- Produces:
+  - `device_auth.require_device`, `_bearer_token`, `_bad_token` and `_LAST_SEEN_EVERY`, with a module logger (moved verbatim from `app_tailnet.py`; `app_tailnet` re-exports `require_device` so M1's imports keep working). No test pins the logger name. FastAPI resolves `require_device` twice per T request (the router dependency and the `dependency_overrides` of `require_owner`); it may only do what is harmless twice (its once-a-minute `last_seen_at` write is), so presence is joined by the agent stream itself, never here.
+  - `presence.PRESENCE_GRACE_S = 15.0`. `class Presence(*, grace_s: float = PRESENCE_GRACE_S, clock: Callable[[], float] = time.monotonic)`, every method safe from any thread (one `threading.Lock`; `on_change` is called after the lock is released, in the caller's thread), `clock` a public attribute tests may replace:
+    - `join(device_id: str) -> Ticket` (`Ticket` has `.device_id` and `.closed: asyncio.Event | None`, bound to the running loop of the caller, `None` when `join` is called with no running loop, as Task 8's `hold_presence` does from test code); returns after recording; calls `on_change(device_id, True)` when the device had no stream and was not inside its grace.
+    - `leave(ticket) -> None` — when it was the last stream, remembers `left_at = clock()`.
+    - `due() -> list[str]` — devices whose last stream left at least `grace_s` ago and have none open; forgets them and calls `on_change(id, False)` for each.
+    - `online(device_id) -> bool`; `kick(device_id) -> None` (sets `closed` on its tickets through `loop.call_soon_threadsafe`).
+    - `on_change: Callable[[str, bool], None] | None` — set by the app to submit `record_presence(settings, broker, device_id, online)` to `app.state.presence_writer`, a `ThreadPoolExecutor(max_workers=1)` (one worker keeps the writes in order): one `EventLog.tx()` that sets `last_seen_at` and appends `device.online`/`device.offline`. A test waits for every earlier write with `app.state.presence_writer.submit(lambda: None).result(timeout=5)`.
+    - The agent stream schedules `due()` with `loop.call_later(grace_s + 0.1, …)` after `leave`; tests call `due()` directly with a fake clock.
+  - `build_tailnet_app(settings, *, broker, blobs, presence: Presence | None = None)` — `None` gives T a fresh `Presence()` (M1's tests that build T alone); `main` passes W's.
+  - `routes_agent.router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_device)])` with every C5 route; included only in `build_tailnet_app`. The agent stream is an `_EventStream`-like response that joins presence in `__call__` before streaming, ends when the ticket's `closed` is set, and always leaves in `finally`; `accept = lambda e: e["type"].startswith("delivery.") and e["device_id"] == me`.
+  - `complete` checks `result` before anything else: `null` for a notify delivery; else an object with `path` a string ≤ 4096 characters, `placed` a list of at most 10 000 strings, `renames` a list of at most 10 000 `{"from","to"}` string pairs, nothing else. Anything other → 422 `bad_result`, and the claim stays.
+  - `devices.list_all(conn, presence) -> list[dict]` — C7 shape; used by `GET /devices` on W (in `devices.py`) and on T (`app_tailnet.devices`, which reads `request.app.state.presence`).
+  - `devices.revoke(conn, events, presence, device_id, now) -> None` and route `DELETE /devices/{id}` on W (C4).
   - **T answers unknown paths with the error envelope** (M1 final review A Minor 6): `build_tailnet_app` registers a handler for Starlette's `HTTPException` that answers 404 `{"error": {"code": "not_found", "message": "There is nothing here."}}` and 405 `{"error": {"code": "method_not_allowed", …}}`, with T's `Cache-Control: no-store`; other statuses keep their own answer.
   - `tests/conftest.py`: `tailnet_app` passes `presence=app.state.presence` (next to M1's `broker=` and `blobs=`).
 
@@ -513,6 +619,8 @@ def test_a_quick_reconnect_is_not_a_transition():
     # join, leave at t=0, join again at t=3 -> on_change called once in total; due() at t=20 -> []
 
 def test_kick_closes_every_stream_of_a_device(): ...
+def test_join_and_leave_work_from_another_thread(): ...
+    # join/leave from a threading.Thread with no loop -> ticket.closed is None, online() follows, no exception
 ```
 
 ```python
@@ -545,49 +653,43 @@ def test_pending_claim_progress_complete_over_http(mclient, dclient, machine): .
     # create via W; GET agent/deliveries lists it; claim -> {"delivery","claim","item"} with
     # item["entries"]; progress {"claim","bytes":10} -> 200; complete -> delivered; a second claim -> 409 not_pending
 
+def test_another_machines_token_gets_404(tailnet_app, mclient, dclient, machine, other_machine):
+    other = TestClient(tailnet_app, base_url="http://127.0.0.1:8761",
+                       headers={"Authorization": f"Bearer {other_machine.token}", "Drop-Client-Version": VERSION})
+    # a delivery to lark-dev, claimed by mclient (claim c); other posts claim, progress {"claim": c, "bytes": 1},
+    # complete {"claim": c, "result": None} and fail {"claim": c, "code": "x", "message": "y"}
+    # -> each 404 not_found; GET agent/deliveries for other -> []; the delivery is still "claimed"
+
+@pytest.mark.parametrize("result", [{"path": 1, "placed": [], "renames": []}, {"path": "/p", "placed": "x", "renames": []},
+    {"path": "/p", "placed": [], "renames": [{"from": "a"}]}, {"path": "/p", "placed": [], "renames": [], "extra": 1}, []])
+def test_complete_checks_the_result(mclient, dclient, machine, result): ...
+    # claimed folder delivery; complete with that result -> 422 bad_result; the delivery stays claimed
+
 def test_agent_stream_marks_online_and_carries_only_own_deliveries(app, tailnet_app, machine, other_machine, monkeypatch):
+    # app.state.presence.clock replaced by a fake clock t[0];
     # One asyncio.run with httpx.AsyncClient(transport=httpx.ASGITransport(...)) for both apps
     # (ASGITransport buffers a body, so the stream is made finite): events.MAX_STREAM_S patched to
-    # 1.0; start GET /api/v1/agent/events for `machine` as a task; while it is open
-    # GET /devices shows lark-dev online True and thinkpad online False; create one delivery to each
-    # machine through W; the frames read contain exactly one "event: delivery.created"
-    # (lark-dev's); after the stream ends and presence.due() runs with the clock past grace,
-    # online is False and events hold device.online then device.offline
+    # 1.0; start GET /api/v1/agent/events for `machine` as a task; while it is open (after
+    # presence_writer.submit(lambda: None).result()) GET /devices shows lark-dev online True and thinkpad
+    # online False; create one delivery to each machine through W; the frames read contain exactly one
+    # "event: delivery.created" (lark-dev's); after the stream ends, t[0] += 20, presence.due(), and one more
+    # presence_writer flush, online is False and events hold device.online then device.offline
 ```
 
 ```python
 # tests/test_revoke.py
-def test_revoke_kills_token_cancels_and_frees_the_name(client, mclient, machine, conn, events, dclient):
+def test_revoke_kills_token_and_cancels(client, mclient, machine, conn, events, dclient):
     # a pending delivery to lark-dev; DELETE /api/v1/devices/<id> -> 204;
     # mclient.get("/api/v1/me") -> 401 bad_token; the delivery is cancelled with error.code "revoked";
-    # GET /devices omits lark-dev; redeem_code(conn, <fresh code>, "lark-dev", "linux", now) -> replaced True, same id,
-    # and the old items keep sender name "lark-dev"
+    # GET /devices omits lark-dev; the old items keep sender name "lark-dev"
+    # (enrolling the name again is Task 3a's test_a_revoked_machine_name_is_revived)
 
 def test_only_machines_are_revocable(client, device): ...   # 409 not_a_machine
-def test_a_machine_keeps_its_name(client, machine): ...      # PATCH -> 409 machine_name_fixed
 def test_revoke_closes_the_agent_stream(app, tailnet_app, machine): ...  # presence.kick ends the stream
 ```
 
 ```python
-# tests/test_enrollment.py (additions)
-def test_a_live_machines_name_needs_replace(conn):
-    now = now_utc()
-    first = en.redeem_code(conn, en.mint_code(conn, now).code, "box", "linux", now)
-    m = en.mint_code(conn, now)
-    with pytest.raises(ApiError) as err:
-        en.redeem_code(conn, m.code, "box", "linux", now)
-    assert (err.value.status, err.value.code) == (409, "name_taken")
-    assert "--name" in err.value.message and "--replace" in err.value.message
-    assert conn.execute("SELECT used_at FROM enroll_codes WHERE id = ?", (m.id,)).fetchone()[0] is None
-    again = en.redeem_code(conn, m.code, "box", "linux", now, replace=True)
-    assert again.replaced and again.device["id"] == first.device["id"]
-
-def test_names_are_matched_without_case(conn, client): ...
-    # a browser "Box" (POST /devices) -> enrolling "box" -> 409 name_taken even with replace=True;
-    # POST /devices {"name": "LARK-DEV"} while the machine lark-dev exists -> 409 name_taken
-
 # tests/test_tailnet.py (additions)
-def test_enroll_replace_must_be_a_boolean(tclient, conn): ...       # "replace": "yes" -> 422 bad_replace
 def test_unknown_paths_on_t_answer_the_envelope(tclient, mclient):
     for c in (tclient, mclient):
         r = c.get("/api/v1/nothing-here")
@@ -599,33 +701,21 @@ def test_events_stream_over_t(mclient, monkeypatch): ...
 def test_browser_refused_comes_before_client_too_old(tclient):
     r = tclient.get("/api/v1/me", headers={"Origin": "https://drop.test", "Drop-Client-Version": "0.1.0"})
     assert (r.status_code, r.json()["error"]["code"]) == (403, "browser_refused")
-
-# tests/test_devices.py (additions)
-def test_browser_rename_is_unique_without_case(client, device): ...   # a second browser renamed "TEST BROWSER" -> 409 name_taken
-
-# tests/test_db.py (addition)
-def test_0004_renames_colliding_non_machines(tmp_path): ...
-    # migrate with db._migration_files limited to versions 1-3 (monkeypatched, as test_migrate_failure_rolls_back does), insert a machine "box", a browser "Box" and an older browser "pad" plus a newer "PAD";
-    # migrate -> "box" and "pad" unchanged, "Box (xxxx)" and "PAD (xxxx)" suffixed with their ids' last 4 characters,
-    # and inserting "BOX" now raises sqlite3.IntegrityError
 ```
 
-`tests/test_enrollment.py`: replace M1's `test_a_revoked_machines_name_is_taken_and_the_code_survives` (line 119) with `test_a_revoked_machine_name_is_revived` (same id, `revoked_at` cleared, `replaced` true, the code used); add `test_a_browsers_name_is_still_taken` (a live or revoked browser holding the name still answers 409 `name_taken` and leaves the code unused, which keeps the old test's second half).
-
-- [ ] **Step 2: Run** `uv run pytest tests/test_presence.py tests/test_agent_api.py tests/test_revoke.py tests/test_enrollment.py tests/test_tailnet.py tests/test_devices.py tests/test_main.py -q` — expect FAIL.
-- [ ] **Step 3: Implement.** In `main.py` (as it stands after M1's final fix wave: `serve_all` runs both `_Server`s and captures signals once), W is already built first and its `broker` and `blobs` passed to T; pass `app.state.presence` the same way. The T route walk (M1) must still pass: every new T route needs a token.
-- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `DROP_E2E_PORT=8760 pnpm -C web e2e` — expect PASS.
+- [ ] **Step 2: Run** `uv run pytest tests/test_presence.py tests/test_agent_api.py tests/test_revoke.py tests/test_tailnet.py tests/test_devices.py tests/test_main.py -q` — expect FAIL.
+- [ ] **Step 3: Implement.** In `main.py` (as it stands after M1's final fix wave: `serve_all` runs both `_Server`s and captures signals once), W is already built first and its `broker` and `blobs` passed to T; pass `app.state.presence` the same way. W's lifespan shuts `presence_writer` down. The T route walk (M1) must still pass: every new T route needs a token.
+- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `pnpm -C web test && pnpm -C web build`; `DROP_E2E_PORT=8760 pnpm -C web e2e` — expect PASS.
 - [ ] **Step 5: Commit** — `git commit -m "feat(agent-api): claim protocol on listener T, presence, revocation"`
 
 ---
 
-### Task 4: Harden the safe writer for unattended use (lane A)
+### Task 4a: Harden the safe writer for unattended use (lane A)
 
-This task owns every safe-writer item M1 deferred (ledger `.superpowers/sdd/2026-12-14-drop-m1-cli-and-skill/progress.md`, Task 5 and Task 8 "→ M2" entries) and the writer hooks the agent needs. What M1 already did is **not** redone: `sub_segments` (a `sub` segment `safe_segment` would change, such as `D:evil`, is refused with `bad_path`/`unsafe_name`, covered by `HOSTILE_SUBS` in `tests/test_safewrite.py`) and the resolved-path containment check of the final target (`bad_path`/`outside_root`).
+This task owns every safe-writer item M1 deferred (ledger `.superpowers/ledger-m1-backup.md`, the "→ M2" entries of M1's Tasks 5 and 8) and the writer hooks the agent needs; Task 4b adds the deny list on top. What M1 already did is **not** redone: `sub_segments` (a `sub` segment `safe_segment` would change, such as `D:evil`, is refused with `bad_path`/`unsafe_name`, covered by `HOSTILE_SUBS` in `tests/test_safewrite.py`) and the resolved-path containment check of the final target (`bad_path`/`outside_root`).
 
 **Files:**
-- Create: `drop/common/deny.py`, `tests/test_deny.py`
-- Modify: `drop/common/safewrite.py`, `drop/common/fsops.py`, `drop/common/names.py`, `drop/common/ids.py` (`ulid_ms`), `drop/cli/cmd_get.py` (uses `text_item_file`, the writer's mtime rule and the deny list; `--allow-tool-files`; reports a partial placement), `tests/test_safewrite.py`, `tests/test_fsops.py`, `tests/test_names.py`, `tests/test_cli_get.py` (its two `bad_mtime` tests, lines 182–200, change as below)
+- Modify: `drop/common/safewrite.py`, `drop/common/fsops.py`, `drop/common/names.py`, `drop/common/ids.py` (`ulid_ms`), `drop/cli/cmd_get.py` (uses `text_item_file` and the writer's mtime rule; reports a partial placement; hints for the new codes), `tests/test_safewrite.py`, `tests/test_fsops.py`, `tests/test_names.py`, `tests/test_cli_get.py` (its two `bad_mtime` tests, lines 182–200, change as below)
 
 **Interfaces:**
 - Consumes: M1's `write_item(root, files, empty_dirs, fetch, *, sub="", host_url=None) -> WriteResult`, `WriteResult(placed: list[Path], renames: list[Rename])`, `sub_segments`, `_walk_sub`, `_stage_file`, `_place`, `MAX_CLASH_NUMBER`, `ManifestFile(path, sha256, size, mtime=None, key=None)`, `WriteRefused(code, detail="")`, `fsops.no_replace_rename`, `is_link_like`, `mark_of_the_web`, `names.plan_paths`, `safe_segment`, `numbered`, `_key`, `_RESERVED`, `WINDOWS_MAX_PATH = 259`, `Rename(original, written)`; `cmd_get._text_file`, `_cut`, `TITLE_NAME_UNITS`, `EARLIEST_MTIME`, `_REFUSED`, `_refusal`.
@@ -635,14 +725,7 @@ This task owns every safe-writer item M1 deferred (ledger `.superpowers/sdd/2026
   - `safewrite.WRITE_REFUSED_CODES: frozenset[str]` — M1's `bad_path`, `path_too_long`, `size_mismatch`, `hash_mismatch`, `symlink_in_path`, `not_a_directory`, `too_many_clashes`, plus `bad_manifest`, `bad_server_url`, `no_mark_of_the_web`, `place_failed`, `denied`, `blocked_type`. A test reads `safewrite.py` and asserts every `WriteRefused("<code>"` literal is in the set.
   - `Vet = Callable[[Path, list[str]], None]` — called with the lexical target directory (resolved root joined with the `sub` segments) and the planned relative paths (after `plan_paths`, before clash numbering); raises `WriteRefused`.
   - `VetHead = Callable[[str, bytes], None]` — called per staged file with its planned relative path and its first 8 bytes, after the hash check.
-  - **The deny list, one for both callers** (review B of M1: `drop get --out .` in a Claude Code project would write a fetched `CLAUDE.md` or `.claude/` there). `drop/common/deny.py`, pure, no I/O:
-    - `TOOL_NAMES = frozenset({".claude", "claude.md", "claude.local.md", ".mcp.json", ".vscode", ".envrc", ".git"})` — names a tool loads or runs on its own when it opens a folder (Claude Code's instructions, settings, hooks and MCP servers; VS Code's tasks and settings; direnv; git's hooks, `core.fsmonitor` and `core.hooksPath`). The tool-name rule (casefold) has two halves, and **neither looks inside an item**:
-      - **Top level only.** The first segment of each planned path, the item's own name as it lands directly in the destination folder, is refused when it is in the set: a file item `CLAUDE.md`, a folder item `.claude` or `.vscode`, a lone `.envrc`. A segment below that is written normally: a folder item `myproject` holding `myproject/CLAUDE.md`, `myproject/.vscode/tasks.json`, `myproject/.envrc` or `myproject/.git/hooks/…` is a project being moved, and it changes nothing until someone opens that project on purpose. Passing a project folder between machines is a core use; refusing on contents would break it.
-      - **The destination folder.** A `sub` segment in the set, or a component of the resolved target (root plus `sub` for a delivery, the `--out` folder for `drop get`) in the set, is refused: Drop never writes into an existing `.claude`, `.vscode` or `.git` folder (`--out .claude/commands`, `sub=".git/hooks"`). This is how the spec §6 entry `.claude` is kept: the spec puts it beside startup folders and `~/.ssh`, places that load what lands in them, and this half applies at any depth of the destination.
-    - `builtin_paths(*, platform, home: PurePath, environ, config_dir: PurePath) -> tuple[PurePath, ...]` — absolute folders and files never written into, whatever the target: every platform `config_dir` (the token and `agent.toml`), `~/.ssh`, `~/.claude`, `~/.config/drop`, `~/.gnupg`, `~/.gitconfig`, `~/.config/git`; Linux `~/.bashrc`, `~/.bash_profile`, `~/.bash_login`, `~/.bash_logout`, `~/.profile`, `~/.zshrc`, `~/.zshenv`, `~/.zprofile`, `~/.zlogin`, `~/.config/fish`, `~/.config/autostart`, `~/.config/systemd`, `~/.local/share/systemd`, `~/.config/environment.d`, `~/.pam_environment`, `~/.xprofile`, `~/.xsessionrc`, `~/.local/share/applications`, `~/.local/bin`, `~/bin`, `~/.config/powershell`; Windows `%APPDATA%\Microsoft\Windows\Start Menu` (holds Startup), `%PROGRAMDATA%\Microsoft\Windows\Start Menu`, `%APPDATA%\Microsoft\Windows\SendTo`, `~\Documents\WindowsPowerShell`, `~\Documents\PowerShell`, and the same two under `%OneDrive%\Documents` when `OneDrive` is set. This covers the spec §6 list (startup and Start Menu, SendTo, `~/.ssh`, shell profiles, `~/.config/autostart`, systemd user directories, `.claude`, PowerShell profile directories) plus the additions in "Decisions". It moved here from Task 5's `policy.builtin_deny` unchanged.
-    - `check(target: Path, rels: list[str], denied_paths: Sequence[PurePath], *, allow_tool_files: bool = False) -> None` — `WriteRefused("denied", <rel>)` when `target` or `target / rel` equals or lies inside a denied path (comparison on `os.path.normcase` of absolute paths, casefolded on every OS: refusing more is safe), or when the destination half of the tool-name rule refuses `target`, or, unless `allow_tool_files`, when the first segment of a planned path is in `TOOL_NAMES`. `allow_tool_files` lifts only that top-level half; never the destination half, never `denied_paths`.
-    - Refusal code: `denied` (already in `WRITE_REFUSED_CODES`), detail the planned path.
-  - `write_item(root, files, empty_dirs, fetch, *, sub="", host_url=None, restore_exec: bool = False, vet: Vet | None = None, vet_head: VetHead | None = None, denied_paths: Sequence[PurePath] = (), allow_tool_files: bool = False) -> WriteResult`. The deny check always runs (with no `denied_paths` it still applies both halves of the tool-name rule). New order, every step before 9 touching nothing on disk:
+  - `write_item(root, files, empty_dirs, fetch, *, sub="", host_url=None, restore_exec: bool = False, vet: Vet | None = None, vet_head: VetHead | None = None) -> WriteResult`; it returns `WriteResult.placed` as absolute resolved paths (the target joined with each placed top-level name; Task 7 relies on it). New order, every step before 9 touching nothing on disk:
     1. `host_url` checked once: `has_unsafe_chars` → `WriteRefused("bad_server_url")` (M1 raised a raw `ValueError` from `mark_of_the_web`, per file, mid-staging).
     2. `sub_segments(sub)` (M1).
     3. `plan_paths(paths, dir_count=len(empty_dirs))` (empty directories numbered as directories, below).
@@ -650,7 +733,7 @@ This task owns every safe-writer item M1 deferred (ledger `.superpowers/sdd/2026
     5. Resolve the root (M1).
     6. Walk the existing prefix of `sub` **without creating anything**: per segment, `is_link_like` → `symlink_in_path`, not a directory → `not_a_directory`, and `resolve(strict=True).is_relative_to(base)` → else `bad_path`/`outside_root` (the containment check per segment inside the walk, not only once at the end).
     7. Windows length check (below), on `win32` only.
-    8. `deny.check(target, planned, denied_paths, allow_tool_files=…)`, then `vet`.
+    8. `vet` (Task 4b puts the deny check in front of it).
     9. Create the missing `sub` folders one by one; each re-checked right after `mkdir` with `is_link_like` and the per-segment containment check. The folders this call created are remembered.
     10. Stage at the root (below), each file fsynced; then place.
     11. On any failure from step 9 on: remove the staging folder, then `os.rmdir` the `sub` folders this call created, deepest first, ignoring a folder that is no longer empty (something was placed in it, or someone else wrote there). A staging folder that cannot be removed is logged by count (`log.warning("staging left behind: %d entries", n)`, no names) and left for `sweep_staging`, not hidden by `ignore_errors`.
@@ -666,9 +749,9 @@ This task owns every safe-writer item M1 deferred (ledger `.superpowers/sdd/2026
     - `plan_paths(paths: list[str], *, dir_count: int = 0)` — the last `dir_count` paths are empty directories, so their last segment is numbered as a directory (`v1.2` → `v1.2 (1)`, not `v1 (1).2`; M1's `is_dir = i < len(segments) - 1` treats them as files).
     - Collision keys follow NTFS too: two names in one directory collide when their NFC casefold keys match **or** their per-character simple uppercase keys match (NTFS compares through its upcase table, so `ı.txt` and `I.txt` are the same name there although casefold tells them apart). `_keys(segment) -> tuple[str, str]` replaces `_key`; over-numbering where only one rule matches (`ß`/`ss`) is harmless.
     - `utf16_units(s: str) -> int`; `WINDOWS_MAX_DIR = 247`; `ZONE_STREAM = ":Zone.Identifier"`.
-  - `safewrite.sweep_staging(root: Path, *, older_than_s: float = 3600, now: Callable[[], float] = time.time) -> int` — removes `root/.drop-staging-<ULID>` folders whose ULID timestamp is older than `older_than_s`; skips anything link-like and any name that is not exactly that pattern; returns the count. The ULID's first 10 Crockford characters are its milliseconds; `drop/common/ids.py` has no decoder yet, so this task adds `ids.ulid_ms(value: str) -> int` and the test helper `ulid_at(seconds: float) -> str` in `tests/test_safewrite.py`.
+  - `safewrite.sweep_staging(root: Path, *, older_than_s: float = 3600, now: Callable[[], float] = time.time) -> int` — removes `root/.drop-staging-<ULID>` folders whose ULID timestamp is older than `older_than_s`; skips anything link-like and any name that is not exactly that pattern; returns the count. The ULID's first 10 Crockford characters are its milliseconds; `drop/common/ids.py` has no decoder yet, so this task adds `ids.ulid_ms(value: str) -> int` and the test helper `ulid_at(seconds: float) -> str` in `tests/test_safewrite.py` (Task 6b imports it from there, `from tests.test_safewrite import ulid_at`, rather than writing a second one).
   - `safewrite.text_item_file(item: dict) -> tuple[ManifestFile, bytes]` — M1's `cmd_get._text_file`, moved with `_cut` and `TITLE_NAME_UNITS` (and its comment, updated: with staging at the root and the 16-unit stream, an 80-unit title fits below a root of about 115 characters). Two deferred M1 fixes: a title holding a control or bidi character (`has_unsafe_chars`) falls back to `<id>.txt` instead of refusing the whole item, and a title already ending in `.txt` (any case) does not get a second one. `ValueError` for a non-string text (the caller maps it: `bad_response` in `drop get`).
-  - `cmd_get`: imports `text_item_file` and `EARLIEST_MTIME` from the writer. This task changes `_mtime` (M1's fix wave left it to M2): a malformed value is now `bad_response` (exit 4, the server's answer is wrong) instead of `bad_mtime`, and a well-formed value before 1601-01-02 is no longer refused — it goes to the writer, which writes the file without restoring its mtime; the code `bad_mtime` disappears. It passes `denied_paths=deny.builtin_paths(platform=sys.platform, home=<USERPROFILE or HOME from ctx.environ, else Path.home()>, environ=ctx.environ, config_dir=ctx.config_dir())`. New flag `drop get … --allow-tool-files`: lifts the top-level half of the tool-name rule only (never the destination half, never the protected folders) for an owner who is moving their own project; its help says so. `_REFUSED` gains `denied` (`"Drop does not write this here: an item named like a file tools load on their own (CLAUDE.md, .claude, .mcp.json, .vscode, .envrc, .git) would land straight in this folder, or the folder itself is one tools load or is protected"`, hint `"Get it into an empty folder and look at it first. Only you can decide to allow it: drop get <id> --out DIR --allow-tool-files."` (the hint is the same for every `denied`; the flag does not help into a protected or tool folder, and the help says so)), `bad_manifest`, `place_failed` and `no_mark_of_the_web` (`"This folder cannot hold Windows' mark of a downloaded file"`, hint `"Get the item into a folder on an NTFS drive (your Downloads folder, say), then copy it where you want it."`). A refusal whose `placed` is not empty is no longer reported as "nothing was written": `get` returns `Result({"ok": False, "item", "kind", "written": [...], "renames": [...], "error": <CliError>.as_json()}, lines, exit_code=EXIT_REFUSED)`, the shape `doctor` uses for a failure in its own shape, with a line `Wrote <path>.` per placed name before the error line.
+  - `cmd_get`: imports `text_item_file` and `EARLIEST_MTIME` from the writer. This task changes `_mtime` (M1's fix wave left it to M2): a malformed value is now `bad_response` (exit 4, the server's answer is wrong) instead of `bad_mtime`, and a well-formed value before 1601-01-02 is no longer refused — it goes to the writer, which writes the file without restoring its mtime; the code `bad_mtime` disappears. `_REFUSED` gains `bad_manifest`, `place_failed` and `no_mark_of_the_web` (`"This folder cannot hold Windows' mark of a downloaded file"`, hint `"Get the item into a folder on an NTFS drive (your Downloads folder, say), then copy it where you want it."`). A refusal whose `placed` is not empty is no longer reported as "nothing was written": `get` returns `Result({"ok": False, "item", "kind", "written": [...], "renames": [...], "error": <CliError>.as_json()}, lines, exit_code=EXIT_REFUSED)`, the shape `doctor` uses for a failure in its own shape, with a line `Wrote <path>.` per placed name before the error line.
 
 - [ ] **Step 1: Write the failing tests** (added to the M1 suites, using their helpers: the `root` fixture, `write(root, content, **kw)`, `manifest`, `fetcher`, `after`, `sha256`, `symlink`, `posix_only`, `windows_only`; new in the module: `UMASK` (read once with `os.umask`), `ulid_at(seconds)`, and imports of `errno`, `re`, `sweep_staging`, `text_item_file`)
 
@@ -745,6 +828,7 @@ def test_stale_staging_is_swept(root):
     assert sweep_staging(root, now=lambda: now) == 1
     assert not old.exists() and fresh.exists() and (root / ".drop-staging-notaulid").exists()
 
+@posix_only  # the fallback is the POSIX path without renameat2; Windows never takes it
 def test_a_clash_inside_a_fallback_move_is_not_a_name_clash(root, monkeypatch):
     # force the fallback (fsops._renameat2_noreplace -> False); make the first child move raise
     # FileExistsError; write_item raises WriteRefused("place_failed") and never tries "proj (1)"
@@ -801,30 +885,106 @@ def test_every_refusal_code_is_listed():
 
 `tests/test_names.py`: `safe_segment` rows `("CONIN$", "_CONIN$")`, `("conout$.txt", "_conout$.txt")`; `plan_paths(["a/x", "v1.2", "V1.2"], dir_count=2) == (["a/x", "v1.2", "V1.2 (1)"], [Rename("V1.2", "V1.2 (1)")])`; `plan_paths(["ı.txt", "I.txt"])[0] == ["ı.txt", "I (1).txt"]`.
 
-`tests/test_fsops.py`: `test_a_failure_inside_the_fallback_is_a_partial_move` (fallback forced, a child move fails → `PartialMove`, not `FileExistsError`).
+`tests/test_fsops.py`: `test_a_failure_inside_the_fallback_is_a_partial_move` (fallback forced, a child move fails → `PartialMove`, not `FileExistsError`; `@posix_only`, as M1's `rename_mode` fixture already skips the fallback on Windows).
 
-`tests/test_deny.py`: `test_tool_names_are_refused_only_at_the_top` (`CLAUDE.md`, `.claude/settings.json`, `.MCP.json`, `.vscode/tasks.json`, `.envrc`, `.git/config` → `denied`; `proj/CLAUDE.md`, `proj/.claude/settings.json`, `proj/.MCP.json`, `repo/.git/hooks/pre-commit`, `claude-notes.md`, `.github/x` pass); `test_a_tool_folder_as_destination_is_refused` (a target `<root>/.claude`, `<root>/proj/.vscode` or `<root>/repo/.git/hooks` → `denied` for a plain `a.txt`, also with `allow_tool_files=True`); `test_allow_tool_files_never_lifts_protected_paths` (`.ssh/authorized_keys` under a home target is still refused with `allow_tool_files=True`); `test_windows_deny_list_on_any_os` (moved from Task 5: `builtin_paths(platform="win32", home=PureWindowsPath(r"C:\Users\o"), environ={APPDATA, PROGRAMDATA, OneDrive}, config_dir=…)` holds the Start Menu folder and `OneDrive\Documents\PowerShell`); `test_the_spec_list_is_covered` (one row per spec §6 entry, Linux and Windows). In `tests/test_safewrite.py`: `test_a_tool_file_inside_a_folder_item_is_written` (`write(root, {"myproject/CLAUDE.md": b"x", "myproject/.vscode/tasks.json": b"{}", "myproject/a.txt": b"a"})` → all three written); `test_a_top_level_tool_file_or_folder_is_refused` (parametrized: a file item `{"CLAUDE.md": b"x"}` and a folder item `{".claude/settings.json": b"{}"}` → `denied`, `after(root) == []`); `test_allow_tool_files_writes_it` (the top-level `CLAUDE.md` with `allow_tool_files=True` → written).
-
-`tests/test_cli_get.py`: M1's `test_a_malformed_mtime_is_refused_before_anything_is_fetched` (line 182) now expects exit 4 `bad_response`, and `test_an_mtime_before_1601_is_refused` becomes `test_an_mtime_before_1601_is_written_without_it` (exit 0, the file written); `test_get_refuses_claude_md_into_the_folder` (a file item `CLAUDE.md` → exit 5 `denied`, the hint names `--allow-tool-files`, nothing written); `test_get_writes_a_project_folder_that_holds_claude_md` (a folder item `myproject` with `myproject/CLAUDE.md` and `myproject/.vscode/settings.json` → exit 0, both written, no flag); `test_allow_tool_files_writes_it` (with the flag, exit 0); `test_get_into_home_never_writes_a_shell_profile` (M1's `make_cli` passes no `HOME`, so `cmd_get` falls back to `Path.home()`, which the test monkeypatches to a `tmp_path` folder used as `--out`; an item `.bashrc` → `denied` even with `--allow-tool-files`); `test_a_partial_placement_lists_what_was_written` (`--json`: `ok` false, `error.code` `too_many_clashes`, `written` holds the first name, exit 5); `test_no_mark_of_the_web_has_its_hint` (writer monkeypatched; exit 5, the hint names NTFS); `test_a_hostile_title_falls_back_to_the_id` (the item JSON served by a stub, since the server refuses such titles).
+`tests/test_cli_get.py`: M1's `test_a_malformed_mtime_is_refused_before_anything_is_fetched` (line 182) now expects exit 4 `bad_response`, and `test_an_mtime_before_1601_is_refused` (line 194) becomes `test_an_mtime_before_1601_is_written_without_it` (exit 0, the file written); `test_a_partial_placement_lists_what_was_written` (`--json`: `ok` false, `error.code` `too_many_clashes`, `written` holds the first name, exit 5); `test_no_mark_of_the_web_has_its_hint` (writer monkeypatched; exit 5, the hint names NTFS); `test_a_hostile_title_falls_back_to_the_id` (the item JSON served by a stub, since the server refuses such titles).
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_safewrite.py tests/test_fsops.py tests/test_names.py tests/test_cli_get.py -q` — expect FAIL.
 - [ ] **Step 3: Implement.** M1's other `drop get` tests must keep passing (`restore_exec` defaults to `False`; `drop get` passes neither `vet` nor `vet_head`). Any `except Exception` added for the staging cleanup carries `# noqa: BLE001 - <reason>`.
-- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `DROP_E2E_PORT=8780 pnpm -C web e2e` — expect PASS.
+- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `pnpm -C web test && pnpm -C web build`; `DROP_E2E_PORT=8780 pnpm -C web e2e` — expect PASS.
 - [ ] **Step 5: Commit** — `git commit -m "fix(common): safe writer refuses before touching disk, fsyncs, sweeps staging, reports partial placement"`
 
 ---
 
-### Task 5: Agent policy — `agent.toml`, the deny list, connector rules, `drop agent init|roots|deny|alias` (lane A)
+### Task 4b: One deny list for `drop get` and the agent (lane A; after Task 4a)
 
 **Files:**
-- Create: `drop/agent/__init__.py`, `drop/agent/policy.py`, `drop/cli/cmd_agent.py`, `tests/agent/conftest.py`, `tests/agent/test_agent_policy.py`
-  (`tests/` has no `__init__.py` and pytest imports in its default mode, so `tests/agent/` gets none either and every test module's base name must be unique across `tests/` and `tests/agent/`.)
-- Modify: `drop/cli/main.py` (append `cmd_agent` to `COMMANDS = (cmd_basic, cmd_send, cmd_get)`; each module has `register(subparsers)`), `drop/cli/cmd_basic.py` (`drop enroll --replace`; enrol with a damaged token file; a non-object 2xx answer), `drop/cli/config.py` (`FileTokenStore.get` and `backup`), `drop/cli/api.py` (`post_any`), `tests/test_cli_basic.py` (the enrolments that re-use a live machine's name pass `--replace`: line 62, line 92, the loop at lines 170 and 176 (every pass after the first), line 263 and line 368; new tests below)
-
-This task also carries the CLI half of the enrolment replace guard (the server half is Task 3, which waits for this task): it is the first lane A task that can land before Task 3, and lane A owns `cmd_basic.py`. Tasks 8 and 9 change `cmd_basic.py` later for `machines` and `doctor`.
+- Create: `drop/common/deny.py`, `tests/test_deny.py`
+- Modify: `drop/common/safewrite.py` (`denied_paths`, `allow_tool_files`), `drop/cli/cmd_get.py` (the deny list; `--allow-tool-files`; the `denied` hint), `tests/test_safewrite.py`, `tests/test_cli_get.py`
 
 **Interfaces:**
-- Consumes: Task 4's `drop/common/deny.py` (`builtin_paths`, `check`, `TOOL_NAMES`); M1 `config.config_dir(environ, platform=sys.platform)` (through `ctx.config_dir()`: `DROP_CONFIG_DIR`, else `%APPDATA%\Drop`, else `$XDG_CONFIG_HOME/drop` or `~/.config/drop`), `CliError(code, message, *, exit_code, hint=None)`, the `EXIT_*` constants, `Result(data, lines, exit_code=0)`, `Context` (`ctx.environ`); Task 4's `Vet`, `VetHead`, `WriteRefused`; `destinations.ROOT_ALIAS` (Task 1, read only; this is why Task 5 comes after Task 1); `enrollment.MACHINE_NAME` pattern (copied as `policy.ALIAS_NAME`, since the agent must not import server code).
+- Consumes: Task 4a's `write_item`, `WriteRefused`, `Vet`, `WRITE_REFUSED_CODES` (which already lists `denied`); M1 `ctx.environ`, `ctx.config_dir()`.
+- Produces:
+  - **The deny list, one for both callers** (review B of M1: `drop get --out .` in a Claude Code project would write a fetched `CLAUDE.md` or `.claude/` there). `drop/common/deny.py`, pure, no I/O:
+    - `TOOL_NAMES = frozenset({".claude", "claude.md", "claude.local.md", ".mcp.json", ".vscode", ".envrc", ".git"})` — names a tool loads or runs on its own when it opens a folder (Claude Code's instructions, settings, hooks and MCP servers; VS Code's tasks and settings; direnv; git's hooks, `core.fsmonitor` and `core.hooksPath`). The tool-name rule (casefold) has two halves, and **neither looks inside an item**:
+      - **Top level only.** The first segment of each planned path, the item's own name as it lands directly in the destination folder, is refused when it is in the set: a file item `CLAUDE.md`, a folder item `.claude` or `.vscode`, a lone `.envrc`. A segment below that is written normally: a folder item `myproject` holding `myproject/CLAUDE.md`, `myproject/.vscode/tasks.json`, `myproject/.envrc` or `myproject/.git/hooks/…` is a project being moved, and it changes nothing until someone opens that project on purpose. Passing a project folder between machines is a core use; refusing on contents would break it.
+      - **The destination folder.** A `sub` segment in the set, or a component of the resolved target (root plus `sub` for a delivery, the `--out` folder for `drop get`) in the set, is refused: Drop never writes into an existing `.claude`, `.vscode` or `.git` folder (`--out .claude/commands`, `sub=".git/hooks"`). This is how the spec §6 entry `.claude` is kept: the spec puts it beside startup folders and `~/.ssh`, places that load what lands in them, and this half applies at any depth of the destination.
+    - `builtin_paths(*, platform, home: PurePath, environ, config_dir: PurePath) -> tuple[PurePath, ...]` — absolute folders and files never written into, whatever the target: every platform `config_dir` (the token and `agent.toml`), `~/.ssh`, `~/.claude`, `~/.config/drop`, `~/.gnupg`, `~/.gitconfig`, `~/.config/git`; Linux `~/.bashrc`, `~/.bash_profile`, `~/.bash_login`, `~/.bash_logout`, `~/.profile`, `~/.zshrc`, `~/.zshenv`, `~/.zprofile`, `~/.zlogin`, `~/.config/fish`, `~/.config/autostart`, `~/.config/systemd`, `~/.local/share/systemd`, `~/.config/environment.d`, `~/.pam_environment`, `~/.xprofile`, `~/.xsessionrc`, `~/.local/share/applications`, `~/.local/bin`, `~/bin`, `~/.config/powershell`; Windows `%APPDATA%\Microsoft\Windows\Start Menu` (holds Startup), `%PROGRAMDATA%\Microsoft\Windows\Start Menu`, `%APPDATA%\Microsoft\Windows\SendTo`, `~\Documents\WindowsPowerShell`, `~\Documents\PowerShell`, and the same two under `%OneDrive%\Documents` when `OneDrive` is set. An environment variable that is absent or empty (`APPDATA`, `PROGRAMDATA`, `OneDrive`; M1's `make_cli` passes none) contributes no entry: never a relative path, never an error. This covers the spec §6 list (startup and Start Menu, SendTo, `~/.ssh`, shell profiles, `~/.config/autostart`, systemd user directories, `.claude`, PowerShell profile directories) plus the additions in "Decisions". (It lives here, not in the agent's policy, so `drop get` uses it too.)
+    - `check(target: Path, rels: list[str], denied_paths: Sequence[PurePath], *, allow_tool_files: bool = False) -> None` — `WriteRefused("denied", <rel>)` when `target` or `target / rel` equals or lies inside a denied path (comparison on `os.path.normcase` of absolute paths, casefolded on every OS: refusing more is safe), or when the destination half of the tool-name rule refuses `target`, or, unless `allow_tool_files`, when the first segment of a planned path is in `TOOL_NAMES`. `allow_tool_files` lifts only that top-level half; never the destination half, never `denied_paths`.
+    - Refusal code: `denied` (already in `WRITE_REFUSED_CODES`), detail the planned path.
+  - `write_item(…, denied_paths: Sequence[PurePath] = (), allow_tool_files: bool = False)` — two more keywords. Step 8 of Task 4a's order becomes `deny.check(target, planned, denied_paths, allow_tool_files=…)`, then `vet`. The deny check always runs (with no `denied_paths` it still applies both halves of the tool-name rule).
+  - `cmd_get` passes `denied_paths=deny.builtin_paths(platform=sys.platform, home=<USERPROFILE or HOME from ctx.environ, else Path.home()>, environ=ctx.environ, config_dir=ctx.config_dir())`. New flag `drop get … --allow-tool-files`: lifts the top-level half of the tool-name rule only (never the destination half, never the protected folders) for an owner who is moving their own project; its help says so. `_REFUSED` gains `denied` (`"Drop does not write this here: an item named like a file tools load on their own (CLAUDE.md, .claude, .mcp.json, .vscode, .envrc, .git) would land straight in this folder, or the folder itself is one tools load or is protected"`, hint `"Get it into an empty folder and look at it first. Only you can decide to allow it: drop get <id> --out DIR --allow-tool-files."` (the hint is the same for every `denied`; the flag does not help into a protected or tool folder, and the help says so)).
+
+- [ ] **Step 1: Write the failing tests**
+
+`tests/test_deny.py`: `test_tool_names_are_refused_only_at_the_top` (`CLAUDE.md`, `.claude/settings.json`, `.MCP.json`, `.vscode/tasks.json`, `.envrc`, `.git/config` → `denied`; `proj/CLAUDE.md`, `proj/.claude/settings.json`, `proj/.MCP.json`, `repo/.git/hooks/pre-commit`, `claude-notes.md`, `.github/x` pass); `test_a_tool_folder_as_destination_is_refused` (a target `<root>/.claude`, `<root>/proj/.vscode` or `<root>/repo/.git/hooks` → `denied` for a plain `a.txt`, also with `allow_tool_files=True`); `test_allow_tool_files_never_lifts_protected_paths` (`.ssh/authorized_keys` under a home target is still refused with `allow_tool_files=True`); `test_windows_deny_list_on_any_os` (`builtin_paths(platform="win32", home=PureWindowsPath(r"C:\Users\o"), environ={APPDATA, PROGRAMDATA, OneDrive}, config_dir=…)` holds the Start Menu folder and `OneDrive\Documents\PowerShell`); `test_the_spec_list_is_covered` (one row per spec §6 entry, Linux and Windows, each built with an explicit `platform=` so every row runs on every OS); `test_absent_windows_variables_add_nothing` (`builtin_paths(platform="win32", …, environ={})` holds no relative path and no Start Menu entry).
+
+In `tests/test_safewrite.py`: `test_a_tool_file_inside_a_folder_item_is_written` (`write(root, {"myproject/CLAUDE.md": b"x", "myproject/.vscode/tasks.json": b"{}", "myproject/a.txt": b"a"})` → all three written); `test_a_top_level_tool_file_or_folder_is_refused` (parametrized: a file item `{"CLAUDE.md": b"x"}` and a folder item `{".claude/settings.json": b"{}"}` → `denied`, `after(root) == []`); `test_allow_tool_files_writes_it` (the top-level `CLAUDE.md` with `allow_tool_files=True` → written).
+
+`tests/test_cli_get.py`: `test_get_refuses_claude_md_into_the_folder` (a file item `CLAUDE.md` → exit 5 `denied`, the hint names `--allow-tool-files`, nothing written); `test_get_writes_a_project_folder_that_holds_claude_md` (a folder item `myproject` with `myproject/CLAUDE.md` and `myproject/.vscode/settings.json` → exit 0, both written, no flag); `test_allow_tool_files_writes_it` (with the flag, exit 0); `test_get_into_home_never_writes_into_ssh` (M1's `make_cli` passes no `HOME`, so `cmd_get` falls back to `Path.home()`, which the test monkeypatches to a `tmp_path` folder used as `--out`; a folder item `.ssh` holding `authorized_keys` → `denied` even with `--allow-tool-files`, on every OS; `.bashrc` is Linux-only and is covered in `tests/test_deny.py` with `platform="linux"`).
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_deny.py tests/test_safewrite.py tests/test_cli_get.py -q` — expect FAIL.
+- [ ] **Step 3: Implement.** `deny.py` imports nothing from `drop/server` or `drop/agent`.
+- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `pnpm -C web test && pnpm -C web build`; `DROP_E2E_PORT=8780 pnpm -C web e2e` — expect PASS.
+- [ ] **Step 5: Commit** — `git commit -m "feat(common): one deny list for drop get and the agent; drop get --allow-tool-files"`
+
+---
+
+### Task 5a: `drop enroll --replace` and enrolment repairs (lane A)
+
+**Files:**
+- Modify: `drop/cli/cmd_basic.py` (`drop enroll --replace`; enrol with a damaged token file; a non-object 2xx answer), `drop/cli/config.py` (`FileTokenStore.get` and `backup`), `drop/cli/api.py` (`post_any`), `tests/test_cli_basic.py` (the enrolments that re-use a live machine's name pass `--replace`: line 62, line 92, the loop at lines 170 and 176 (every pass after the first), line 263 and line 368; new tests below)
+
+This task carries the CLI half of the enrolment replace guard (the server half is Task 3a, which waits for this task). It needs no other M2 task, so it can land first; lane A owns `cmd_basic.py`. Tasks 8 and 9 change `cmd_basic.py` later for `machines` and `doctor`.
+
+**Interfaces:**
+- Consumes: M1 `enroll`, `_enrolled`, `_code_spent`, `FileTokenStore`, `_unreadable`, `ENROLL_HINT`, `ApiClient._checked`, `response_json`, `_mock_cli` (in `tests/test_cli_basic.py`).
+- Produces:
+  - `drop enroll CODE [--server URL] [--name NAME] [--replace]` — `--replace` sends `"replace": true` in the `POST /api/v1/enroll` body (never without the flag). On 409 `name_taken` the error keeps the server's code and message and gets the hint `"Pick another name with --name NAME. If this machine takes the place of the one called <name>, run drop enroll CODE --name <name> --replace."` (the code was not used and can be given again). The success line and `replaced` are as in M1. The name still defaults to the host name, `<host>-wsl` inside WSL (M1).
+  - **A damaged token file does not block enrolment** (M1 fix-wave re-review). M1's enrol calls `store.backup()` before redeeming the code (`cmd_basic.py`, `backup = store.backup()` just before `post_json`), and `FileTokenStore.backup` raises `config_unreadable` for a file it cannot read or decode (`config.py`, `backup`), so a damaged file stops the one command that would replace it. Now `backup` returns `None` for an unreadable or undecodable file (`OSError` other than not-found, `UnicodeDecodeError`/`ValueError`): nothing in it is worth restoring, and enrol replaces it (a later `restore(None)` removes the new token, as for a first enrolment). `FileTokenStore.get` turns an undecodable file into `CliError("not_enrolled", "This machine's device token file is damaged.", exit_code=EXIT_AUTH, hint=ENROLL_HINT)` instead of the last-resort `internal`, and any other `OSError` but not-found into `config_unreadable` (exit 3, M1's `_unreadable`).
+  - **A 2xx enrol answer that is not a JSON object still says the code is spent.** M1's `post_json` raises `bad_response` inside `ApiClient._json`, before the `try` that applies `_code_spent`. `ApiClient.post_any(path, body) -> object` returns the checked answer's JSON whatever its type (`response_json(self._checked(self.request("POST", path, json=body)))`); enrol uses it, and `_enrolled(body: object)` checks the body is a `dict` itself, inside the `try`, so every malformed 2xx answer gets `_code_spent`'s "the enrolment code has been used" hint.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_cli_basic.py (additions)
+def test_enroll_replace_is_sent_only_with_the_flag(tmp_path): ...
+    # M1's _mock_cli handler records the /api/v1/enroll body: without --replace it has no "replace" key;
+    # with --replace it has "replace": true
+def test_name_taken_hint_names_name_and_replace(tmp_path): ...
+    # a mocked 409 {"error": {"code": "name_taken", …}} -> exit 5, hint holds "--name" and "--replace"
+@pytest.mark.parametrize("damage", [b"\xff\xfe not utf-8\n", "unreadable"])
+def test_enroll_replaces_a_damaged_token_file(cli, conn, tmp_path, monkeypatch, damage): ...
+    # tmp_path/"cfg"/"token" holds bytes that do not decode, or reading it raises PermissionError
+    # (Path.read_text patched for that file only) -> enroll --server http://127.0.0.1:8761
+    # --name damaged-box exits 0 (a name no fixture holds, so no --replace),
+    # and `ls --json` then works with the new token
+def test_a_damaged_token_file_is_not_enrolled(enrolled_cli, tmp_path): ...
+    # write b"\xff\xfe" over tmp_path/"cfg"/"token" -> ls --json: exit 3, error.code not_enrolled,
+    # "drop enroll" in the hint (not 4 internal)
+@pytest.mark.parametrize("body", [[], "token", 7, None])
+def test_a_non_object_enroll_answer_says_the_code_is_used(tmp_path, body): ...
+    # _mock_cli handler answers 201 with that JSON (None: an empty body) -> exit 4 bad_response,
+    # "new code" in the hint, no config.json written (M1's object cases stay in
+    # test_an_unexpected_enroll_answer_is_exit_4_and_saves_nothing)
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_cli_basic.py -q` — expect FAIL.
+- [ ] **Step 3: Implement.** The M1 server ignores the extra `"replace"` key, so every existing test that re-enrols with `--replace` passes before Task 3a lands.
+- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `pnpm -C web test && pnpm -C web build`; `DROP_E2E_PORT=8780 pnpm -C web e2e` — expect PASS.
+- [ ] **Step 5: Commit** — `git commit -m "feat(cli): drop enroll --replace; a damaged token file or a malformed answer no longer blocks enrolment"`
+
+---
+
+### Task 5b: Agent policy — `agent.toml`, connector rules, `drop agent init|roots|deny|alias` (lane A; after Tasks 1 and 4b)
+
+**Files:**
+- Create: `drop/agent/__init__.py`, `drop/agent/policy.py`, `drop/cli/cmd_agent.py`, `tests/agent/conftest.py`, `tests/agent/agent_policy_helpers.py`, `tests/agent/test_agent_policy.py`
+  (`tests/` has no `__init__.py` and pytest imports in its default mode, so `tests/agent/` gets none either and every test module's base name must be unique across `tests/` and `tests/agent/`.)
+- Modify: `drop/cli/main.py` (append `cmd_agent` to `COMMANDS = (cmd_basic, cmd_send, cmd_get)`; each module has `register(subparsers)`)
+
+**Interfaces:**
+- Consumes: Task 4b's `drop/common/deny.py` (`builtin_paths`, `check`, `TOOL_NAMES`); Task 4a's `Vet`, `VetHead`, `WriteRefused`; Task 1's `destinations.ROOT_ALIAS`, `is_root_alias` and `MACHINE_NAME` (read only; the agent never imports server code, and `drop/common` is shared, so there is one copy of each pattern); M1 `config.config_dir(environ, platform=sys.platform)` (through `ctx.config_dir()`: `DROP_CONFIG_DIR`, else `%APPDATA%\Drop`, else `$XDG_CONFIG_HOME/drop` or `~/.config/drop`), `CliError(code, message, *, exit_code, hint=None)`, the `EXIT_*` constants, `Result(data, lines, exit_code=0)`, `Context` (`ctx.environ`).
 - Produces:
   - File `<config_dir>/agent.toml`, always written by `save_config` in this exact shape (comments are regenerated):
     ```toml
@@ -842,29 +1002,26 @@ This task also carries the CLI half of the enrolment replace guard (the server h
     aliases = []
     ```
   - Defaults from `default_config(platform, environ)`: Linux `inbox = "~/Drop"`, `downloads = "~/Downloads"`; Windows `inbox = "~/Downloads/Drop"`, `downloads = "~/Downloads"`.
-  - `@dataclass(frozen=True) class Root: alias: str; configured: str; path: Path`; `@dataclass(frozen=True) class Policy: roots: dict[str, Root]; deny: tuple[Path, ...]; aliases: tuple[str, ...]; problems: tuple[str, ...]`.
+  - `@dataclass(frozen=True) class Root: alias: str; configured: str; path: Path`; `@dataclass(frozen=True) class Policy: roots: dict[str, Root]; deny: tuple[PurePath, ...]; aliases: tuple[str, ...]; problems: tuple[str, ...]`.
   - `load_policy(config_dir: Path, *, environ: Mapping[str, str], platform: str = sys.platform, home: Path | None = None) -> Policy` — `home` defaults to `environ["USERPROFILE"]` on `win32` and `environ["HOME"]` elsewhere, then `Path.home()` (the CLI's `environ` is passed in, never read from `os.environ`, so tests control it). Missing file → `PolicyError("agent_not_configured")`; bad TOML or shape → `PolicyError("bad_agent_config", detail)`. The CLI turns both into `CliError` with exit 3, hint `drop agent init`; the codes avoid M1's `bad_config` (the damaged `config.json`, whose hint is to enrol again). `~` and `%VAR%`/`$VAR` expanded; every root and deny path made absolute and resolved (`strict=False`). A root that is missing, not a directory, or equal to / inside a denied path is left out and named in `problems`.
-  - The deny list is **not** defined here: it lives in `drop/common/deny.py` (Task 4), shared with `drop get`, so there is one list. `Policy.deny` = `deny.builtin_paths(platform=, home=, environ=, config_dir=)` followed by the machine-specific paths from `[deny]`; configuration can add to it, never remove from it. The tool-file names (`deny.TOOL_NAMES`, `.git/hooks`, `.git/config`) apply to every delivery with no override (`allow_tool_files` is never set by the agent).
+  - The deny list is **not** defined here: it lives in `drop/common/deny.py` (Task 4b), shared with `drop get`, so there is one list. `Policy.deny` = `deny.builtin_paths(platform=, home=, environ=, config_dir=)` followed by the machine-specific paths from `[deny]`; configuration can add to it, never remove from it. The tool-name rule (Task 4b: an item's own top-level name, and a destination inside such a folder) applies to every delivery with no override: the agent never sets `allow_tool_files`.
   - `check_target(policy: Policy) -> Vet` — `lambda target, rels: deny.check(target, rels, policy.deny, allow_tool_files=False)`; used by `drop agent roots add` and by the tests below. Deliveries do not need it as a `vet`: Task 7 passes `denied_paths=policy.deny` to `write_item`, which runs the same check.
   - `CONNECTOR_BLOCKED_SUFFIXES = frozenset({".lnk", ".url", ".desktop", ".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".psd1", ".ps1xml", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".msi", ".msp", ".scr", ".pif", ".cpl", ".reg", ".jar", ".sh", ".bash", ".zsh", ".fish", ".py", ".pyw", ".rb", ".pl", ".appimage", ".run", ".command", ".scpt", ".dll", ".so"})`.
   - `connector_vet(target: Path, rels: list[str]) -> None` — any `.git` segment → `WriteRefused("denied", rel)`; a blocked suffix (casefold, last suffix) → `WriteRefused("blocked_type", rel)`.
   - `connector_vet_head(rel: str, head: bytes) -> None` — `MZ`, `\x7fELF`, `#!`, `\xfe\xed\xfa\xce`, `\xfe\xed\xfa\xcf`, `\xcf\xfa\xed\xfe`, `\xce\xfa\xed\xfe`, `\xca\xfe\xba\xbe` → `WriteRefused("blocked_type", rel)`.
   - `save_config(config_dir, roots: dict[str, str], deny: list[str], aliases: list[str]) -> None` (atomic; `0o600` on POSIX).
-  - `drop enroll CODE [--server URL] [--name NAME] [--replace]` — `--replace` sends `"replace": true` in the `POST /api/v1/enroll` body (never without the flag). On 409 `name_taken` the error keeps the server's code and message and gets the hint `"Pick another name with --name NAME. If this machine takes the place of the one called <name>, run drop enroll CODE --name <name> --replace."` (the code was not used and can be given again). The success line and `replaced` are as in M1. The name still defaults to the host name, `<host>-wsl` inside WSL (M1).
-  - **A damaged token file does not block enrolment** (M1 fix-wave re-review). M1's enrol calls `store.backup()` before redeeming the code (`cmd_basic.py`, `backup = store.backup()` just before `post_json`), and `FileTokenStore.backup` raises `config_unreadable` for a file it cannot read or decode (`config.py`, `backup`), so a damaged file stops the one command that would replace it. Now `backup` returns `None` for an unreadable or undecodable file (`OSError` other than not-found, `UnicodeDecodeError`/`ValueError`): nothing in it is worth restoring, and enrol replaces it (a later `restore(None)` removes the new token, as for a first enrolment). `FileTokenStore.get` turns an undecodable file into `CliError("not_enrolled", "This machine's device token file is damaged.", exit_code=EXIT_AUTH, hint=ENROLL_HINT)` instead of the last-resort `internal`, and any other `OSError` but not-found into `config_unreadable` (exit 3, M1's `_unreadable`).
-  - **A 2xx enrol answer that is not a JSON object still says the code is spent.** M1's `post_json` raises `bad_response` inside `ApiClient._json`, before the `try` that applies `_code_spent`. `ApiClient.post_any(path, body) -> object` returns the checked answer's JSON whatever its type (`response_json(self._checked(self.request("POST", path, json=body)))`); enrol uses it, and `_enrolled(body: object)` checks the body is a `dict` itself, inside the `try`, so every malformed 2xx answer gets `_code_spent`'s "the enrolment code has been used" hint.
   - CLI (`--json` objects):
 
 | Command | Object / rule |
 |---|---|
 | `drop agent init [--force]` | writes the defaults if no file exists (`--force` overwrites), creates missing root folders; `{"ok":true,"config":"<path>","created":true}` |
 | `drop agent roots` | `{"ok":true,"roots":[{"alias","configured","path","usable"}],"problems":[…]}` |
-| `drop agent roots add ALIAS PATH` | `ALIAS` per `ROOT_ALIAS` (else exit 1 `bad_alias`); `PATH` must exist and be a directory (exit 1 `not_a_directory`) and must not be or lie inside a denied path (exit 5 `denied`); replaces an existing alias |
+| `drop agent roots add ALIAS PATH` | `ALIAS` per `destinations.is_root_alias` (else exit 1 `bad_alias`); `PATH` must exist and be a directory (exit 1 `not_a_directory`) and must not be or lie inside a denied path (exit 5 `denied`); replaces an existing alias |
 | `drop agent roots remove ALIAS` | exit 2 `not_found` for an unknown alias; `inbox` cannot be removed (exit 5 `inbox_required`) |
 | `drop agent deny add PATH` / `deny remove PATH` | adds or removes a machine-specific denied path (stored as given) |
-| `drop agent alias add NAME` / `alias remove NAME` | names per `ALIAS_NAME` |
+| `drop agent alias add NAME` / `alias remove NAME` | names per `destinations.MACHINE_NAME` (else exit 1 `bad_alias`) |
 
-  - `tests/agent/conftest.py`: `agent_home(tmp_path)` (a fake home folder); `agent_environ(tmp_path, agent_home)` → `{"DROP_CONFIG_DIR": <tmp_path/"cfg">, "DROP_TOKEN_STORE": "file", "HOME": …, "USERPROFILE": …, "APPDATA": <agent_home/"AppData"/"Roaming">}`; `agent_cli(tailnet_app, agent_environ)` — a runner like M1's `make_cli` (same `CliRun` result, same in-process `TestClient` on T) but with `agent_environ`, because M1's `make_cli` passes a fixed environ without `HOME`, `USERPROFILE` or `APPDATA`; `policy_files(agent_environ, agent_home)` writes `<DROP_CONFIG_DIR>/agent.toml` with `inbox` and `downloads` under the fake home, creates both folders and returns a namespace with `.inbox`, `.downloads` and `.config` paths.
+  - `tests/agent/conftest.py`: `agent_home(tmp_path)` (a fake home folder); `agent_environ(tmp_path, agent_home)` → `{"DROP_CONFIG_DIR": <tmp_path/"cfg">, "DROP_TOKEN_STORE": "file", "HOME": …, "USERPROFILE": …, "APPDATA": <agent_home/"AppData"/"Roaming">}`; `agent_cli(tailnet_app, agent_environ)` — a runner like M1's `make_cli` (same `CliRun` result, same in-process `TestClient` on T) but with `agent_environ`, because M1's `make_cli` passes a fixed environ without `HOME`, `USERPROFILE` or `APPDATA`; `policy_files(agent_environ, agent_home)` writes `<DROP_CONFIG_DIR>/agent.toml` with `inbox` and `downloads` under the fake home, creates both folders and returns a namespace with `.inbox`, `.downloads` and `.config` paths. `tests/agent/agent_policy_helpers.py`: `policy_with_root(alias, path, *, platform="linux", extra_deny=()) -> Policy`, a plain function imported by the tests as `from agent_policy_helpers import policy_with_root` (pytest puts `tests/agent/` on `sys.path`, as it does `tests/` for `tests/test_tailnet.py`'s `from test_access import _walk`; not from `conftest`, because `tests/` and `tests/agent/` both have a `conftest.py` and the module name `conftest` would be ambiguous): one usable root `alias` at `path`, `deny = deny.builtin_paths(platform=platform, home=path, environ={}, config_dir=path / ".config" / "drop") + tuple(extra_deny)`; the explicit `platform="linux"` keeps the Linux rows running on Windows CI.
 
 - [ ] **Step 1: Write the failing tests** — `tests/agent/test_agent_policy.py`:
 
@@ -879,20 +1036,21 @@ def test_init_writes_defaults_and_creates_folders(agent_cli, agent_home):
     ".config/systemd/user/evil.service", ".claude/settings.json", ".vscode/tasks.json",
     ".git/config", ".local/bin/ls", ".config/drop/agent.toml"])
 def test_builtin_deny_refuses_under_a_home_root(agent_home, rel):
-    policy = policy_with_root("home", agent_home)
+    policy = policy_with_root("home", agent_home, platform="linux")  # every row on every OS
     with pytest.raises(WriteRefused) as e:
         check_target(policy)(agent_home, [rel])
     assert e.value.code == "denied"
 
-def test_a_plain_file_in_the_inbox_is_fine(agent_home): ...
+def test_a_plain_file_in_the_inbox_is_fine(agent_home): ...   # check_target(policy_with_root("inbox", agent_home / "Drop"))(…, ["a.txt"]) returns None
 def test_a_project_holding_tool_files_passes(agent_home): ...
     # "proj/.claude/hooks.json", "repo/.git/hooks/pre-commit", "repo/.git/config", "proj/CLAUDE.md"
-    # under a home root -> no error (Task 4's top-level rule; the protected folders are absolute)
+    # under a home root -> no error (Task 4b's top-level rule; the protected folders are absolute)
 def test_config_cannot_unblock_the_builtin_list(agent_home): ...
     # deny = [] and roots home = "~" -> ".ssh/x" still refused
 def test_machine_deny_paths(agent_home): ...   # deny ["~/LARK"] refuses "LARK/x" under a home root
 def test_a_root_inside_a_denied_path_is_unusable(agent_cli, agent_home): ...
-    # roots add keys ~/.ssh -> exit 5 denied; a hand-edited file with that root -> roots lists usable False, problems names it
+    # (agent_home / ".ssh" / "keys").mkdir(parents=True) first, so the path exists and only the deny
+    # rule can refuse it; roots add keys ~/.ssh/keys -> exit 5 denied; a hand-edited file with that root -> roots lists usable False, problems names it
 
 @pytest.mark.parametrize("rel,code", [("a.lnk", "blocked_type"), ("x/run.SH", "blocked_type"),
     ("repo/.git/HEAD", "denied"), ("notes.txt", None), ("photo.jpg", None)])
@@ -908,65 +1066,40 @@ def test_windows_startup_and_sendto_are_denied(agent_home, agent_environ): ...
 def test_without_agent_toml_commands_say_how_to_start(agent_cli): ...
     # agent roots -> exit 3, error.code agent_not_configured, hint names drop agent init
 
-# tests/test_cli_basic.py (additions)
-def test_enroll_replace_is_sent_only_with_the_flag(tmp_path): ...
-    # M1's _mock_cli handler records the /api/v1/enroll body: without --replace it has no "replace" key;
-    # with --replace it has "replace": true
-def test_name_taken_hint_names_name_and_replace(tmp_path): ...
-    # a mocked 409 {"error": {"code": "name_taken", …}} -> exit 5, hint holds "--name" and "--replace"
-@pytest.mark.parametrize("damage", [b"\xff\xfe not utf-8\n", "unreadable"])
-def test_enroll_replaces_a_damaged_token_file(cli, conn, tmp_path, monkeypatch, damage): ...
-    # tmp_path/"cfg"/"token" holds bytes that do not decode, or reading it raises PermissionError
-    # (Path.read_text patched for that file only) -> enroll --server http://127.0.0.1:8761 exits 0,
-    # and `ls --json` then works with the new token
-def test_a_damaged_token_file_is_not_enrolled(enrolled_cli, tmp_path): ...
-    # write b"\xff\xfe" over tmp_path/"cfg"/"token" -> ls --json: exit 3, error.code not_enrolled,
-    # "drop enroll" in the hint (not 4 internal)
-@pytest.mark.parametrize("body", [[], "token", 7, None])
-def test_a_non_object_enroll_answer_says_the_code_is_used(tmp_path, body): ...
-    # _mock_cli handler answers 201 with that JSON (None: an empty body) -> exit 4 bad_response,
-    # "new code" in the hint, no config.json written (M1's object cases stay in
-    # test_an_unexpected_enroll_answer_is_exit_4_and_saves_nothing)
-
 def test_policy_deny_starts_with_the_shared_list(agent_home, agent_environ): ...
     # load_policy(...).deny[:n] == deny.builtin_paths(...) for the same home and environ;
     # a [deny] path is appended; removing a built-in path from agent.toml is impossible (no such key)
 ```
 
-(The Windows table and `PureWindowsPath` test moved to `tests/test_deny.py` in Task 4.)
+(The Windows table and `PureWindowsPath` test live in `tests/test_deny.py`, Task 4b.)
 
-- [ ] **Step 2: Run** `uv run pytest tests/agent tests/test_cli_basic.py -q` — expect FAIL.
+- [ ] **Step 2: Run** `uv run pytest tests/agent -q` — expect FAIL.
 - [ ] **Step 3: Implement.** `tomllib` to read; the writer emits the fixed shape with TOML basic strings (escape `\` and `"`).
-- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `DROP_E2E_PORT=8780 pnpm -C web e2e` — expect PASS.
+- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `pnpm -C web test && pnpm -C web build`; `DROP_E2E_PORT=8780 pnpm -C web e2e` — expect PASS.
 - [ ] **Step 5: Commit** — `git commit -m "feat(agent): folder policy, built-in deny list and connector rules"`
 
 ---
 
-### Task 6: Agent core — API client, stream, journal, lock, status, run loop (lane A; after Task 3)
+### Task 6a: Agent primitives — SSE parser, journal, lock, status file; version 0.3.0 (lane A; after Tasks 3a and 5b)
 
 **Files:**
-- Create: `drop/agent/sse.py`, `drop/agent/api.py`, `drop/agent/journal.py`, `drop/agent/lock.py`, `drop/agent/status.py`, `drop/agent/runner.py`, `tests/agent/test_agent_sse.py`, `tests/agent/test_agent_core.py`
-- Modify: `drop/cli/api.py` (`stream(path, *, timeout=None)`; M1 already has `put_json`), `drop/cli/main.py` (a `None` stdout or stderr becomes a sink), `drop/cli/cmd_agent.py` (`agent run`), `tests/agent/conftest.py` (`agent` fixture), `pyproject.toml` and `uv.lock` (version `0.3.0`; the `uvicorn[standard]` floor), `tests/test_cli_basic.py` (`test_version`, line 347)
+- Create: `drop/agent/sse.py`, `drop/agent/model.py`, `drop/agent/journal.py`, `drop/agent/lock.py`, `drop/agent/status.py`, `tests/agent/test_agent_sse.py`, `tests/agent/test_agent_primitives.py`
+- Modify: `drop/cli/main.py` (a `None` stdout or stderr becomes a sink), `pyproject.toml` and `uv.lock` (version `0.3.0`; the `uvicorn[standard]` floor), `tests/test_cli_basic.py` (`test_version`, line 347; `test_doctor_reports_a_newer_server_and_stays_ok`, line 383)
+
+**Order:** the bump needs Task 3a, which makes `tests/test_tailnet.py` compare with `VERSION` instead of `"0.2.0"`; `drop/agent/` exists from Task 5b.
 
 **Interfaces:**
-- Consumes: C5, C7; M1 `ApiClient(base_url, token, *, http=None, timeout=30.0)` (`get_json`, `post_json`, `put_json`, `stream(path)`, `request`; built with `trust_env=False`; every HTTP error is raised as `CliError` through `error_from_response`: 401 → `bad_token` exit 3, 404 → exit 2, 409 → exit 5 with the server's code, 426 → `client_too_old` exit 5, 5xx and transport errors → exit 4 `server_error`/`unreachable`, a non-JSON answer → `bad_response` exit 4), `Context` (`ctx.api()`, `ctx.config()`, `ctx.config_dir()`), `VERSION`, `parse_version`; Task 4 `sweep_staging`, `Rename`; Task 5 `load_policy`.
+- Consumes: M1 `VERSION`, `parse_version`, `main`'s `_utf8`; Task 4a's `Rename`.
 - Produces:
   - `sse.SseEvent(type: str, data: str, id: str | None)`; `iter_sse(lines: Iterable[str]) -> Iterator[SseEvent]` — comment lines yield `SseEvent("ping", "", None)`; multi-line `data:` joined with `\n`; a blank line ends an event.
-  - `api.Claimed(delivery: dict, item: dict, claim: str)`; `api.DeliveryResult(path: str | None, placed: list[str], renames: list[Rename])`.
-  - `class AgentApi(api: ApiClient)`: `me() -> dict`, `report_state(state: dict) -> list[str]` (refused aliases), `pending() -> list[dict]`, `claim(delivery_id) -> Claimed | None` (None on 409), `progress(c: Claimed, bytes_done: int) -> bool`, `complete(c, result: DeliveryResult | None) -> bool`, `fail(c, code, message) -> bool` (False on 409 `not_claimed`), `stream() -> ContextManager[Iterator[SseEvent]]` (`ApiClient.stream("/api/v1/agent/events", timeout=httpx.Timeout(connect=10, read=60, write=10, pool=10))`, lines from `response.iter_lines()`), `fetch_file(item_id, idx, sink) -> None` (`ApiClient.stream(f"/api/v1/items/{item_id}/files/{idx}")`, as M1's `cmd_get._fetcher`). Every method lets M1's `CliError` through, except the two documented 409s: `claim` returns `None` on `not_pending`, and `progress`/`complete`/`fail` return `False` on `not_claimed`.
+  - `model.Claimed(delivery: dict, item: dict, claim: str)`; `model.DeliveryResult(path: str | None, placed: list[str], renames: list[Rename])` (Task 6b's `api` re-exports both).
   - `class Journal(path: Path)`: append-only JSON lines, each `fsync`ed; `lookup(delivery_id, attempt) -> JournalEntry | None` (the latest state), `writing(d, a)`, `written(d, a, result: DeliveryResult)`, `reported(d, a)`, `compact(keep: timedelta = timedelta(days=30)) -> int` (at start-up). `JournalEntry(state: Literal["writing","written","reported"], result: DeliveryResult | None)`. A torn last line is ignored.
   - `class AgentLock(path: Path)` with `acquire() -> bool`, `release()`; `fcntl.flock(LOCK_EX|LOCK_NB)` on POSIX and `msvcrt.locking(LK_NBLCK)` on Windows, both imported inside `acquire`.
   - `status.write_status(path, **fields)`, `read_status(path) -> dict | None` — atomic JSON with `pid`, `version`, `runs_as`, `started_at`, `heartbeat_at`, `connected`, `connected_since`, `last_error` (a code, never text from the server), `stopped_at` (set on a clean exit), `previous_unclean_stop: bool` (the previous status had no `stopped_at`).
   - Files under `<config_dir>/agent/`: `journal.jsonl`, `status.json`, `agent.log` (rotating 1 MiB × 3, ids and counts only), `agent.lock`.
-  - `runner.BACKOFF_S = (1, 2, 4, 8, 16, 30, 60)`, `POLL_S = 300`, `HEARTBEAT_S = 30`.
-  - `class Agent(api: AgentApi, journal: Journal, perform: Callable[[Claimed], DeliveryResult | None], *, status_path: Path, sleep=time.sleep, clock=time.monotonic, poll_s: float = POLL_S)`:
-    - `drain() -> int` — `pending()`, then for each: `claim`, `handle`; returns how many it handled.
-    - `handle(c: Claimed) -> None` — journal by `(delivery id, attempt)`: `written` or `reported` → `complete` with the stored result, no write; `writing` → `fail(c, "interrupted", "The agent stopped while writing this delivery; nothing more was written. Retry to send it again.")`; none → `writing`, `perform`, `written`, `complete`, `reported`. A `DeliveryRefused(code, message)` or `WriteRefused` from `perform` → `fail` with that code (`message` from a fixed table per code, never the server's text echoed); any other exception → `fail(c, "agent_error", "The agent hit an unexpected error.")` and the traceback goes to the log with the delivery id only.
-    - `run(stop: threading.Event) -> int` — `me()`: a `CliError` with exit 3 (`bad_token`) → return 3; `client_too_old` → 5; `me()["server"]["version"]` below `0.3.0` (by `parse_version`) → status `last_error="server_too_old"`, return 5; a `CliError` with exit 4 → back off and try again. Then `report_state`, `sweep_staging` on every usable root, `journal.compact()`, then loop: open `stream()`, `drain()` on connect and on every `delivery.*` frame and at least every `poll_s`; heartbeat the status file every `HEARTBEAT_S`; on a `CliError` with exit 4 (transport error, 5xx, `bad_response`) back off through `BACKOFF_S` (then 60 s steady) and reset after a stream stays up 60 s; 401 at any point → status `last_error="bad_token"`, return 3. Returns 0 when `stop` is set.
-  - `drop agent run [--runs-as systemd|startup|foreground]` — acquires the lock (else exit 5 `already_running`, hint `drop agent service status`), installs SIGTERM/SIGINT handlers that set `stop`, runs `Agent.run`, writes `stopped_at`; its exit code is `Agent.run`'s. Under `pythonw.exe` (the Windows Startup shortcut) `sys.stdout` and `sys.stderr` are `None`: M1's `main` passes them through `_utf8`, which returns `None` unchanged, and then writes to them. `main` now substitutes `open(os.devnull, "w", encoding="utf-8")` for a `None` stream, and the agent's output goes to its log (test: `main(["--version"])` with `sys.stdout` patched to `None` returns 0).
-  - **The `uvicorn[standard]` floor.** M1's `main.py` calls `Config.get_loop_factory()` (`asyncio.run(serve_all(group), loop_factory=group[0].config.get_loop_factory())`), which uvicorn 0.30, today's floor (`uvicorn[standard]>=0.30`), does not have; the lock happens to hold 0.57.0. Look up in uvicorn's changelog (its release notes on GitHub or `docs/release-notes.md`) the first release that added `Config.get_loop_factory`, do not guess it, and raise the floor to that release; then `uv lock` and `uv sync`. Check: `uv run python -c "import uvicorn; assert hasattr(uvicorn.Config, 'get_loop_factory')"`.
+  - `main` and `None` streams: Under `pythonw.exe` (the Windows Startup shortcut) `sys.stdout` and `sys.stderr` are `None`: M1's `main` passes them through `_utf8`, which returns `None` unchanged, and then writes to them. `main` now substitutes `open(os.devnull, "w", encoding="utf-8")` for a `None` stream, and the agent's output goes to its log (test: `main(["--version"])` with `sys.stdout` patched to `None` returns 0).
+  - **The `uvicorn[standard]` floor.** M1's `main.py` calls `Config.get_loop_factory()` (`asyncio.run(serve_all(group), loop_factory=group[0].config.get_loop_factory())`), which uvicorn 0.30, today's floor (`uvicorn[standard]>=0.30`), does not have; the lock happens to hold 0.57.0. Look up in uvicorn's changelog (its release notes on GitHub or `docs/release-notes.md`) the first release that added `Config.get_loop_factory`, do not guess it, and raise the floor to that release; then `uv lock` and `uv sync`. Check: `uv run python -c "import uvicorn; assert hasattr(uvicorn.Config, 'get_loop_factory')"`. If uvicorn's release notes cannot be read (no network in the session), raise the floor to the version `uv.lock` holds, which is known to have it: a floor higher than needed is safe, a lower one is not; say so in the commit message.
   - Version `0.3.0`: `pyproject.toml`, then `uv lock` and `uv sync` (`VERSION` is read from the installed metadata, so the bump shows only after `uv sync`). `test_version` asserts `VERSION == importlib.metadata.version("nth-drop")` and `parse_version(VERSION) >= (0, 3, 0)` instead of the literal `"0.2.0"`. `MIN_CLIENT_VERSION` stays `"0.2.0"`.
-  - `tests/agent/conftest.py`: `agent(enrolled_cli, tailnet_app, policy_files, tmp_path)` → an `Agent` whose `AgentApi` wraps `ApiClient("http://127.0.0.1:8761", token, http=TestClient(tailnet_app, base_url="http://127.0.0.1:8761"))`, the token from `FileTokenStore(tmp_path / "cfg", "http://127.0.0.1:8761").get()` (where `enrolled_cli` stored it; the same `DROP_CONFIG_DIR` as `agent_environ`; never the file read raw, whose second line is the server), `perform` a recording stub (`agent.performed` lists the claims it saw; Task 7 swaps in the real `perform`), `sleep` a no-op recorder; `deliver_to_machine(name, data, **dest)` uploads with M0's `upload_bytes`, posts a file item with `deliver` to `lark-dev` through `dclient` and returns its delivery; `stop_after_first_drain` (a `threading.Event` that the fixture's `drain` wrapper sets after the first call); `agent_with_dead_transport` (an `Agent` whose `ApiClient` transport raises `httpx.ConnectError`, so every call is M1's `unreachable`, exit 4); `ulid_at(seconds) -> str` (a ULID whose timestamp is `seconds`, random part zero; the same two-line helper as in `tests/test_safewrite.py`, since test modules do not import each other).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -977,6 +1110,58 @@ def test_iter_sse():
     assert list(iter_sse(lines)) == [SseEvent("ping", "", None), SseEvent("delivery.created", '{"seq": 7}', "7"),
                                      SseEvent("message", "a\nb", None)]
 ```
+
+```python
+# tests/agent/test_agent_primitives.py
+def test_second_agent_refuses_to_start(tmp_path):
+    a, b = AgentLock(tmp_path / "agent.lock"), AgentLock(tmp_path / "agent.lock")
+    assert a.acquire() and not b.acquire()
+    a.release(); assert b.acquire()
+
+def test_journal_survives_a_torn_line(tmp_path):
+    j = Journal(tmp_path / "j.jsonl"); j.writing("D", 1)
+    with open(tmp_path / "j.jsonl", "ab") as f: f.write(b'{"d": "D", "a": 1, "st')
+    assert Journal(tmp_path / "j.jsonl").lookup("D", 1).state == "writing"
+
+def test_status_reports_an_unclean_previous_stop(tmp_path): ...
+    # status without stopped_at, then a new run's first write -> previous_unclean_stop True
+
+def test_a_none_stdout_is_a_sink(monkeypatch):
+    monkeypatch.setattr(sys, "stdout", None)
+    assert main(["--version"]) == 0  # pythonw.exe gives the agent no console
+```
+
+`tests/test_cli_basic.py`: `test_version` (line 347) as above; M1's `test_doctor_reports_a_newer_server_and_stays_ok` (line 383) patches the server's `VERSION` to the literal `"0.3.0"`, which equals the client's after the bump and stops testing "newer": it builds the newer version from `VERSION` instead (`major, minor, _ = parse_version(VERSION)`; `f"{major}.{minor + 1}.0"`) and asserts that string is in the detail.
+
+- [ ] **Step 2: Run** `uv run pytest tests/agent tests/test_cli_basic.py -q` — expect FAIL.
+- [ ] **Step 3: Implement.** The version bump last: `pyproject.toml`, `uv lock`, `uv sync`, then the floor.
+- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `pnpm -C web test && pnpm -C web build`; `DROP_E2E_PORT=8780 pnpm -C web e2e` — expect PASS.
+- [ ] **Step 5: Commit** — `git commit -m "feat(agent): journal, single-instance lock, status file; version 0.3.0"`
+
+---
+
+### Task 6b: Agent core — API client and run loop (lane A; after Tasks 3b and 6a)
+
+**Files:**
+- Create: `drop/agent/api.py`, `drop/agent/messages.py`, `drop/agent/runner.py`, `tests/agent/test_agent_core.py`
+- Modify: `drop/cli/api.py` (`stream(path, *, timeout=None)`; M1 already has `put_json`), `drop/cli/cmd_agent.py` (`agent run`), `tests/agent/conftest.py` (`agent` fixture and its helpers)
+
+**Interfaces:**
+- Consumes: C5, C7; M1 `ApiClient(base_url, token, *, http=None, timeout=30.0)` (`get_json`, `post_json`, `put_json`, `stream(path)`, `request`; built with `trust_env=False`; every HTTP error is raised as `CliError` through `error_from_response`: 401 → `bad_token` exit 3, 404 → exit 2, 409 → exit 5 with the server's code, 426 → `client_too_old` exit 5, 5xx and transport errors → exit 4 `server_error`/`unreachable`, a non-JSON answer → `bad_response` exit 4), `Context` (`ctx.api()`, `ctx.config()`, `ctx.config_dir()`), `VERSION`, `parse_version`; Task 4a `sweep_staging`, `WRITE_REFUSED_CODES`, `WriteRefused.placed`; Task 5b `load_policy`, `Policy`; Task 6a `Journal`, `AgentLock`, `write_status`, `iter_sse`, `Claimed`, `DeliveryResult`.
+- Produces:
+  - `class AgentApi(api: ApiClient)`: `me() -> dict`, `report_state(state: dict) -> list[str]` (refused aliases), `pending() -> list[dict]`, `claim(delivery_id) -> Claimed | None` (None on 409), `progress(c: Claimed, bytes_done: int) -> bool`, `complete(c, result: DeliveryResult | None) -> bool`, `fail(c, code, message) -> bool` (False on 409 `not_claimed`), `stream() -> ContextManager[Iterator[SseEvent]]` (`ApiClient.stream("/api/v1/agent/events", timeout=httpx.Timeout(connect=10, read=60, write=10, pool=10))`, lines from `response.iter_lines()`), `fetch_file(item_id, idx, sink) -> None` (`ApiClient.stream(f"/api/v1/items/{item_id}/files/{idx}")`, as M1's `cmd_get._fetcher`). Every method lets M1's `CliError` through, except the two documented 409s: `claim` returns `None` on `not_pending`, and `progress`/`complete`/`fail` return `False` on `not_claimed`.
+  - `drop/agent/messages.py`: `class DeliveryRefused(Exception)` with one argument, `code: str` (Task 7 raises it); `MESSAGES: dict[str, str]`, the receipt's reason for every code the runner can report. This task fills it for Task 4a's `WRITE_REFUSED_CODES` and the runner's own codes; Task 7 adds its four. Exactly:
+    - `bad_path` "A path in the item is not allowed on this machine."; `path_too_long` "A path in the item is too long for this folder on Windows."; `size_mismatch` "A file arrived with a different size from the one sent."; `hash_mismatch` "A file arrived different from the one sent."; `symlink_in_path` "A folder on the way is a link; Drop does not follow links."; `not_a_directory` "A folder on the way is a file."; `too_many_clashes` "Too many files of the same name are already there."; `bad_manifest` "The item's file list is damaged."; `bad_server_url` "The server's address cannot be recorded on the files."; `no_mark_of_the_web` "This folder cannot hold Windows' mark of a downloaded file; use a folder on an NTFS drive."; `place_failed` "A file could not be moved into place."; `denied` "Drop never writes there: a protected folder, or a file tools load on their own."; `blocked_type` "Requests from Claude cannot deliver scripts or programs."
+    - `interrupted` "The agent stopped while writing this delivery; nothing more was written. Retry to send it again."; `agent_error` "The agent hit an unexpected error."
+  - `runner.BACKOFF_S = (1, 2, 4, 8, 16, 30, 60)`, `POLL_S = 300`, `HEARTBEAT_S = 30`.
+  - `class Agent(api: AgentApi, journal: Journal, perform: Callable[[Claimed], DeliveryResult | None], *, policy: Policy, runs_as: str, status_path: Path, sleep=time.sleep, clock=time.monotonic, poll_s: float = POLL_S)` — `policy` (Task 5b) gives the roots, home and aliases `run` reports and the roots it sweeps; `runs_as` goes into the state report and the status file:
+    - `drain() -> int` — `pending()`, then for each: `claim`, `handle`; returns how many it handled.
+    - `handle(c: Claimed) -> None` — journal by `(delivery id, attempt)`: `written` or `reported` → `complete` with the stored result, no write; `writing` → `fail(c, "interrupted", "The agent stopped while writing this delivery; nothing more was written. Retry to send it again.")`; none → `writing`, `perform`, `written`, `complete`, `reported`. A `DeliveryRefused(code)` or `WriteRefused` from `perform` → `fail` with that code and `messages.MESSAGES[code]` (never the server's text echoed; an unknown code fails as `agent_error`); a `WriteRefused` whose `.placed` is not empty gets ` <n> of its top-level names were already placed.` appended, so the owner knows something landed; any other exception → `fail(c, "agent_error", "The agent hit an unexpected error.")` and the traceback goes to the log with the delivery id only.
+    - `run(stop: threading.Event) -> int` — `me()`: a `CliError` with exit 3 (`bad_token`) → return 3; `client_too_old` → 5; `me()["server"]["version"]` below `0.3.0` (by `parse_version`) → status `last_error="server_too_old"`, return 5; a `CliError` with exit 4 → back off and try again. Then `report_state` (version, platform, `runs_as`, `policy`'s home, roots and aliases, as C5), `sweep_staging` on every usable root of `policy`, `journal.compact()`, then loop: open `stream()`, `drain()` on connect and on every `delivery.*` frame and at least every `poll_s`; heartbeat the status file every `HEARTBEAT_S`; on a `CliError` with exit 4 (transport error, 5xx, `bad_response`) back off through `BACKOFF_S` (then 60 s steady) and reset after a stream stays up 60 s; 401 at any point → status `last_error="bad_token"`, return 3. Returns 0 when `stop` is set.
+  - `drop agent run [--runs-as systemd|startup|foreground]` (default `foreground`: a run started by hand) — acquires the lock (else exit 5 `already_running`, hint `drop agent service status`), installs SIGTERM/SIGINT handlers that set `stop`, runs `Agent.run`, writes `stopped_at`; its exit code is `Agent.run`'s.
+  - `tests/agent/conftest.py`: `agent(enrolled_cli, tailnet_app, policy_files, tmp_path)` → an `Agent` whose `AgentApi` wraps `ApiClient("http://127.0.0.1:8761", token, http=TestClient(tailnet_app, base_url="http://127.0.0.1:8761"))`, the token from `FileTokenStore(tmp_path / "cfg", "http://127.0.0.1:8761").get()` (where `enrolled_cli` stored it; the same `DROP_CONFIG_DIR` as `agent_environ`; never the file read raw, whose second line is the server), `perform` a recording stub (`agent.performed` lists the claims it saw; `agent.perform_raises` set to an exception makes the stub raise it; Task 7 adds a separate `real_agent` fixture and leaves this one alone), `policy` from `load_policy` over `policy_files`, `runs_as="foreground"`, `sleep` a no-op recorder; `deliver_to_machine(name, data, **dest)` uploads with M0's `upload_bytes`, posts a file item with `deliver` to `lark-dev` through `dclient` and returns its delivery; `stop_after_first_drain` (a `threading.Event` that the fixture's `drain` wrapper sets after the first call); `agent_with_dead_transport` (an `Agent` whose `ApiClient` transport raises `httpx.ConnectError`, so every call is M1's `unreachable`, exit 4). `ulid_at` is imported from Task 4a's `tests/test_safewrite.py` (`from tests.test_safewrite import ulid_at`, as `tests/test_sweeper_cli.py` imports from `tests.test_sweeper`), not written again.
+
+- [ ] **Step 1: Write the failing tests**
 
 ```python
 # tests/agent/test_agent_core.py
@@ -1001,9 +1186,20 @@ def test_retry_is_a_new_attempt_and_writes_again(agent, deliver_to_machine, dcli
     # fail -> retry via W -> drain performs once more (attempt 2)
 
 def test_a_refusal_becomes_a_failed_receipt(agent, deliver_to_machine, dclient): ...
-    # perform raises WriteRefused("denied", "x") -> failed, error.code "denied", message from the table
+    # agent.perform_raises = WriteRefused("denied", "x") -> failed, error.code "denied",
+    # error.message == MESSAGES["denied"]
+def test_a_partial_placement_says_so(agent, deliver_to_machine, dclient): ...
+    # agent.perform_raises = WriteRefused("too_many_clashes", "b.txt", placed=[Path("/x/a.txt")])
+    # -> failed, error.message == MESSAGES["too_many_clashes"] + " 1 of its top-level names were already placed."
+def test_every_runner_code_has_a_message():
+    assert set(MESSAGES) >= set(WRITE_REFUSED_CODES) | {"interrupted", "agent_error"}
 
-def test_lost_claim_race_moves_on(agent, monkeypatch): ...   # claim -> None; drain returns 0, no fail sent
+def test_lost_claim_race_moves_on(agent, deliver_to_machine, dclient, monkeypatch):
+    d = deliver_to_machine("a.txt", b"a")  # a real pending delivery, so drain has something to lose
+    monkeypatch.setattr(agent.api, "claim", lambda delivery_id: None)  # another claimer won
+    fails = []; monkeypatch.setattr(agent.api, "fail", lambda *a: fails.append(a) or True)
+    assert agent.drain() == 0 and agent.performed == [] and fails == []
+    assert dclient.get(f"/api/v1/deliveries/{d['id']}").json()["status"] == "pending"
 
 def test_run_sweeps_staging_at_start(agent, policy_files, stop_after_first_drain):
     old = policy_files.inbox / f".drop-staging-{ulid_at(time.time() - 7200)}"; old.mkdir()
@@ -1014,90 +1210,81 @@ def test_bad_token_stops_the_agent_with_exit_3(agent, conn): ...   # revoke via 
 def test_backoff_sequence(agent_with_dead_transport):
     # transport always raises; stop after 9 sleeps; sleeps == [1, 2, 4, 8, 16, 30, 60, 60, 60]
 
-def test_second_agent_refuses_to_start(tmp_path):
-    a, b = AgentLock(tmp_path / "agent.lock"), AgentLock(tmp_path / "agent.lock")
-    assert a.acquire() and not b.acquire()
-    a.release(); assert b.acquire()
-
-def test_journal_survives_a_torn_line(tmp_path):
-    j = Journal(tmp_path / "j.jsonl"); j.writing("D", 1)
-    with open(tmp_path / "j.jsonl", "ab") as f: f.write(b'{"d": "D", "a": 1, "st')
-    assert Journal(tmp_path / "j.jsonl").lookup("D", 1).state == "writing"
-
-def test_status_reports_an_unclean_previous_stop(tmp_path): ...
-    # status without stopped_at, then a new run's first write -> previous_unclean_stop True
-
 def test_logs_carry_no_names(agent, deliver_to_machine, caplog): ...
     # deliver "secret-name.txt"; caplog has the delivery id and not "secret-name"
 ```
 
 - [ ] **Step 2: Run** `uv run pytest tests/agent -q` — expect FAIL.
-- [ ] **Step 3: Implement.** `Agent.run` takes its stream and its clock from the constructor so tests never open a real socket; the real stream is covered by Task 10.
-- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `DROP_E2E_PORT=8780 pnpm -C web e2e` — expect PASS.
-- [ ] **Step 5: Commit** — `git commit -m "feat(agent): claim loop, journal, single-instance lock and status file"`
+- [ ] **Step 3: Implement.** `Agent.run` takes its clock and `sleep` from the constructor, and its `AgentApi` sits on the in-process `TestClient` transport in tests, so no test opens a real socket; the real stream is covered by Task 10.
+- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `pnpm -C web test && pnpm -C web build`; `DROP_E2E_PORT=8780 pnpm -C web e2e` — expect PASS.
+- [ ] **Step 5: Commit** — `git commit -m "feat(agent): claim loop over listener T, failure messages"`
 
 ---
 
-### Task 7: Performing a delivery (lane A; after Tasks 4, 5, 6)
+### Task 7: Performing a delivery (lane A; after Tasks 4b, 5b, 6b)
 
 **Files:**
 - Create: `drop/agent/deliver.py`, `tests/agent/test_agent_deliver.py`, `tests/agent/test_agent_hostile.py`
-- Modify: `drop/cli/cmd_agent.py` (wire `perform` into `agent run`), `tests/agent/conftest.py` (the `agent` fixture gets the real `perform`; new fixtures `send_dir(files: dict[str, bytes], **dest)` uploads each file and posts a `dir` item with `deliver` to `lark-dev`, returning the delivery; `send_big(size, **dest)` the same for one file of `size` bytes; `fake_api` the in-memory `AgentApi` stand-in below)
+- Modify: `drop/agent/messages.py` (four more `MESSAGES`), `drop/cli/cmd_agent.py` (wire `perform` into `agent run`), `tests/agent/conftest.py` (Task 6b's `agent` fixture stays as it is, stub and all, so its tests keep their meaning; new fixtures `real_agent` (the same `Agent` built with the real `perform` over the same policy and `AgentApi`), `send_dir(files: dict[str, bytes], **dest)` uploads each file and posts a `dir` item with `deliver` to `lark-dev`, returning the delivery; `send_big(size, **dest)` the same for one file of `size` bytes; `fake_api` the in-memory `AgentApi` stand-in below)
 
 **Interfaces:**
-- Consumes: Task 4 (`write_item`, `restore_exec`, `vet`, `vet_head`, `text_item_file`, `WriteRefused` with `.placed`, `WRITE_REFUSED_CODES`), Task 5 (`Policy` with its `deny`, `connector_vet`, `connector_vet_head`), Task 6 (`Claimed`, `DeliveryResult`, `AgentApi.fetch_file`, `progress`).
+- Consumes: Task 4a (`write_item`, `restore_exec`, `vet`, `vet_head`, `text_item_file`, `WriteRefused` with `.placed`, `WRITE_REFUSED_CODES`), Task 4b (`denied_paths`), Task 5b (`Policy` with its `deny`, `connector_vet`, `connector_vet_head`, `policy_with_root`), Task 6a (`Claimed`, `DeliveryResult`), Task 6b (`AgentApi.fetch_file`, `progress`, `messages.DeliveryRefused`, `MESSAGES`, and `handle`, which already appends the partial-placement count).
 - Produces:
-  - `class DeliveryRefused(Exception)(code: str)`; codes `unknown_root`, `not_connector_safe`, `bad_item`, `claim_lost`.
+  - Raises Task 6b's `DeliveryRefused(code)` with four codes of its own, `unknown_root`, `not_connector_safe`, `bad_item`, `claim_lost`, and adds their sentences to `messages.MESSAGES`: `unknown_root` "This machine has no folder by that name.", `not_connector_safe` "Requests from Claude can only reach the inbox.", `bad_item` "The item's description from the server is damaged.", `claim_lost` "The server took this delivery back before it finished; it will be tried again."
   - `perform(c: Claimed, policy: Policy, api: AgentApi, *, host_url: str, platform: str = sys.platform, progress_every_s: float = 30) -> DeliveryResult | None`:
     1. `mode == "notify"` → nothing is written; return `None` (M5 adds the toast here).
     2. Root: `policy.roots[delivery.root]`, else `DeliveryRefused("unknown_root")`.
     3. Connector (`requested_via == "connector"`): root must be `inbox` and `sub` empty, else `DeliveryRefused("not_connector_safe")`; `vet = connector_vet`; `vet_head = connector_vet_head`; `restore_exec=False`.
     4. Otherwise no `vet` and no `vet_head`, `restore_exec = platform != "win32"`.
-    Every delivery passes `denied_paths=policy.deny` and never `allow_tool_files`, so the shared deny list (Task 4) applies whoever asked.
+    Every delivery passes `denied_paths=policy.deny` and never `allow_tool_files`, so the shared deny list (Task 4b) applies whoever asked.
     5. Text or link item → the `(ManifestFile, bytes)` of `text_item_file(item)`, fetched from memory. File items → `ManifestFile(path, sha256, size, mtime, key=idx, mode_exec)` from `item.entries`, `empty_dirs` from its `dir` entries, each entry checked as M1's `cmd_get._manifest` checks it (a string `path`; a `file` entry with a 64-hex `sha256` and non-negative integer `size` and `idx`; else `DeliveryRefused("bad_item")`); the `mtime` string goes to the writer unchanged, which refuses a malformed one with `bad_manifest` and skips an unsettable one; `fetch` streams `GET /items/{id}/files/{idx}` and calls `api.progress` at most every `progress_every_s` (a `False` answer aborts with `DeliveryRefused("claim_lost")`, and the journal entry stays `writing`).
-    6. `write_item(root.path, …, sub=delivery.sub, host_url=host_url, …)`; result `path` = the single placed path, or the target folder when several top-level names were placed; `placed` = each placed path made relative to `root.path.resolve()` (the writer returns absolute resolved paths), `/`-separated, so it includes `sub`; `renames` from the writer. A `WriteRefused` whose `.placed` is not empty is re-raised as is; `handle` adds the count to the receipt's message ("…; 2 of its top-level names were already placed.") so the owner knows something landed.
-  - The fixed failure messages (the receipt's reason) for every code: `unknown_root` "This machine has no folder called <alias>.", `denied` "Drop never writes there (protected folder).", `blocked_type` "Requests from Claude cannot deliver scripts or programs.", `not_connector_safe` "Requests from Claude can only reach the inbox.", `symlink_in_path` "A folder on the way is a link; Drop does not follow links.", `no_mark_of_the_web` "This folder cannot hold Windows' mark of a downloaded file; use a folder on an NTFS drive.", `bad_path`, `path_too_long`, `hash_mismatch`, `size_mismatch`, `bad_manifest`, `bad_server_url`, `too_many_clashes`, `place_failed`, `not_a_directory`, `bad_item`, `claim_lost`, `interrupted`, `agent_error` — the exact sentences live in `deliver.MESSAGES` and the test asserts every `WriteRefused` and `DeliveryRefused` code has one.
+    6. `write_item(root.path, …, sub=delivery.sub, host_url=host_url, …)`; result `path` = the single placed path, or the target folder when several top-level names were placed; `placed` = each placed path made relative to `root.path.resolve()` (the writer returns absolute resolved paths), `/`-separated, so it includes `sub`; `renames` from the writer. A `WriteRefused` whose `.placed` is not empty is re-raised as is; Task 6b's `handle` adds the count to the receipt's message. `perform` opens and runs nothing: no `subprocess`, no `os.startfile`, no `os.system`, nothing that hands a file to its default program.
+  - Every failure message is in `messages.MESSAGES`, written out in Task 6b and above; this task writes no other sentence.
 
-- [ ] **Step 1: Write the failing tests** — `tests/agent/test_agent_deliver.py` (against the real `tailnet_app` through the Task 6 `agent` fixture, now with the real `perform`):
+- [ ] **Step 1: Write the failing tests** — `tests/agent/test_agent_deliver.py` (against the real `tailnet_app` through the `real_agent` fixture):
 
 ```python
-def test_folder_lands_with_receipt(agent, send_dir, dclient, policy_files):
+def test_folder_lands_with_receipt(real_agent, send_dir, dclient, policy_files):
     d = send_dir({"proj/a.txt": b"a", "proj/sub/b.txt": b"b"}, root="inbox", sub="x")
-    agent.drain()
+    real_agent.drain()
     got = dclient.get(f"/api/v1/deliveries/{d['id']}").json()
     inbox = policy_files.inbox
     assert got["status"] == "delivered" and got["result"]["placed"] == ["x/proj"]
     assert got["result"]["path"] == str((inbox / "x" / "proj").resolve())
     assert (inbox / "x" / "proj" / "sub" / "b.txt").read_bytes() == b"b"
 
-def test_sending_twice_never_overwrites(agent, send_dir, dclient, policy_files): ...
+def test_sending_twice_never_overwrites(real_agent, send_dir, dclient, policy_files): ...
     # second delivery of the same item -> "proj (1)", renames [{"from":"proj","to":"proj (1)"}], first copy unchanged
 
-def test_text_to_a_folder_is_a_txt_and_notify_writes_nothing(agent, dclient, policy_files): ...
+def test_text_to_a_folder_is_a_txt_and_notify_writes_nothing(real_agent, dclient, policy_files): ...
     # text "parking 4471#" titled "" with root inbox -> inbox/<id>.txt == "parking 4471#\n";
     # link "https://example.com" -> .txt holding the URL, never a .url;
     # notify -> delivered with result None and the inbox unchanged
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
-def test_exec_flag_restored_except_for_the_connector(agent, conn, events, dclient, policy_files): ...
+def test_exec_flag_restored_except_for_the_connector(real_agent, conn, events, dclient, policy_files): ...
     # web delivery of run.sh (mode_exec True) -> executable; the same item delivered with
     # deliveries.create_delivery(..., requested_via="connector") -> "failed", "blocked_type"
 
-def test_connector_rules(agent, conn, events, dclient, policy_files): ...
+def test_connector_rules(real_agent, conn, events, dclient, policy_files): ...
     # requested_via="connector": photo.jpg to inbox -> delivered; repo/.git/HEAD -> failed denied;
     # notes.txt whose bytes start with b"#!" -> failed blocked_type; mode_exec True .txt -> delivered, not executable
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Mark of the Web")
-def test_windows_marks_every_file(agent, send_dir, policy_files): ...   # ZoneId=3 on each delivered file
+def test_windows_marks_every_file(real_agent, send_dir, policy_files): ...   # ZoneId=3 on each delivered file
 
-def test_progress_renews_the_claim(agent, send_big, dclient, monkeypatch): ...
+def test_progress_renews_the_claim(real_agent, send_big, dclient, monkeypatch): ...
     # progress_every_s=0 and a fetch that sleeps nothing: progress was called; status delivered
 
 def test_every_code_has_a_message():
     assert set(MESSAGES) >= set(WRITE_REFUSED_CODES) | {"unknown_root", "not_connector_safe",
         "interrupted", "agent_error", "claim_lost", "bad_item"}
 
-def test_a_partial_placement_says_so_in_the_receipt(agent, send_dir, dclient, policy_files): ...
+def test_nothing_runs_on_arrival(real_agent, send_dir, dclient, monkeypatch): ...
+    # subprocess.Popen, os.system and (where it exists) os.startfile patched to raise AssertionError;
+    # a delivery of run.sh (mode_exec True), page.html and a.lnk -> delivered, none of them was called
+
+def test_a_partial_placement_says_so_in_the_receipt(real_agent, send_dir, dclient, policy_files): ...
     # inbox already holds b.txt and b (1).txt … b (999).txt; a delivery of a.txt and b.txt fails
     # too_many_clashes, a.txt is in the inbox, and error.message ends "1 of its top-level names were already placed."
 ```
@@ -1111,6 +1298,7 @@ def test_a_partial_placement_says_so_in_the_receipt(agent, send_dir, dclient, po
     (dict(paths=["C:/Windows/win.ini"]), "bad_path", []),
     (dict(sub="../../.ssh"), "bad_path", []),
     (dict(sub="D:evil"), "bad_path", []),
+    (dict(sub="a\u202eb"), "bad_path", []),
     (dict(root="nosuch"), "unknown_root", []),
     (dict(root="home", paths=[".ssh/authorized_keys"]), "denied", []),
     (dict(root="home", sub=".config/autostart"), "denied", []),
@@ -1128,35 +1316,37 @@ def test_a_partial_placement_says_so_in_the_receipt(agent, send_dir, dclient, po
     (dict(short=True), "size_mismatch", []),
 ])
 def test_hostile_server_suite(agent_home, fake_api, case, code, written): ...
-    # after each case: the receipt sent to FakeApi is fail(code) or complete; the files under the
+    # the policy is policy_with_root("inbox", …) plus a "home" root at agent_home, built with
+    # platform="linux" so the `.config/autostart` row holds on Windows CI too; after each case: the receipt sent to FakeApi is fail(code) or complete; the files under the
     # roots are exactly `written`; no ".drop-staging-*" anywhere; the fake home's .ssh is untouched
 ```
 
 - [ ] **Step 2: Run** `uv run pytest tests/agent -q` — expect FAIL.
 - [ ] **Step 3: Implement** `deliver.py`; `agent run` builds `perform` with `host_url = ctx.config().server_url` (the writer refuses it with `bad_server_url` if it holds a control or bidi character).
-- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `DROP_E2E_PORT=8780 pnpm -C web e2e` — expect PASS. Check the Windows CI leg after the milestone push.
+- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `pnpm -C web test && pnpm -C web build`; `DROP_E2E_PORT=8780 pnpm -C web e2e` — expect PASS. Check the Windows CI leg after the milestone push.
 - [ ] **Step 5: Commit** — `git commit -m "feat(agent): deliver into roots through the safe writer, with the connector rules"`
 
 ---
 
-### Task 8: CLI — `--to`, `drop deliver`, `drop status`, `drop machines` (lane A; after Tasks 2 and 3)
+### Task 8: CLI — `--to`, `drop deliver`, `drop status`, `drop machines` (lane A; after Tasks 2, 3a, 3b and 7)
 
 **Files:**
 - Create: `drop/cli/dest.py`, `drop/cli/cmd_deliver.py`, `tests/agent/test_cli_deliver.py`
-- Modify: `drop/cli/cmd_send.py` (`--to`, `--no-wait`, `--timeout`), `drop/cli/uploader.py` (`send_items(…, deliver=)`), `drop/cli/cmd_basic.py` (`machines`), `drop/cli/main.py` (append `cmd_deliver` to `COMMANDS`), `tests/test_cli_send.py` (delete `test_to_is_not_an_option_yet`, line 266), `tests/test_cli_basic.py` (drop the row `["send", "x", "--to", "thinkpad", "--json"]` from `test_more_usage_errors`, line 336; `test_machines_lists_live_devices` expects the key set plus `aliases`, `online`, `roots`), `tests/agent/conftest.py` (`agent_thread`: an `Agent` with the real `perform` draining every 0.2 s in a thread until the test ends; `agent_thread_refusing`: the same with a policy whose inbox is denied; `hold_presence`: `app.state.presence.join(<lark-dev id>)` for the test's duration). The version bump is Task 6's.
+- Modify: `drop/cli/cmd_send.py` (`--to`, `--no-wait`, `--timeout`), `drop/cli/uploader.py` (`send_items(…, deliver=)`), `drop/cli/cmd_basic.py` (`machines`; M1's `_device_id` split into a pure `match_device` that `--from` and `--to` share), `drop/cli/main.py` (append `cmd_deliver` to `COMMANDS`), `tests/test_cli_send.py` (delete `test_to_is_not_an_option_yet`, line 266), `tests/test_cli_basic.py` (drop the row `["send", "x", "--to", "thinkpad", "--json"]` from `test_more_usage_errors`, line 336; `test_machines_lists_live_devices` expects the key set plus `aliases`, `online`, `roots`), `tests/agent/conftest.py` (`agent_thread`: Task 7's `real_agent` draining every 0.2 s in a thread until the test ends; `agent_thread_refusing`: the same with a policy whose inbox is denied; `hold_presence`: `app.state.presence.join(<lark-dev id>)` for the test's duration and `leave` after it, called from test code with no running loop, which Task 3b's `Presence` allows). The version bump is Task 6a's.
 
 **Interfaces:**
-- Consumes: C2, C3, C7, C8; M1 `ApiClient`, `send_items(api, items, *, note, pin, server, progress=None)`, `refs.resolve_ref`, `terminal_safe` (every server-supplied string in human output), M1's `machines` output keys (`id`, `name`, `kind`, `platform`, `last_seen_at`, `this_device`) and its `unknown_device` error (exit 2) for a name no device has.
+- Consumes: C2, C3, C7, C8, C9; M1 `ApiClient`, `_device_id` and its `ambiguous_device` (exit 1) and `unknown_device` (exit 2) errors, `send_items(api, items, *, note, pin, server, progress=None)`, `refs.resolve_ref`, `terminal_safe` (every server-supplied string in human output), M1's `machines` output keys (`id`, `name`, `kind`, `platform`, `last_seen_at`, `this_device`) and its `unknown_device` error (exit 2) for a name no device has.
 - Produces:
   - `@dataclass(frozen=True) class Target: device: dict; mode: str; root: str | None; sub: str` and `body() -> dict` (the C2 destination).
-  - `dest.resolve_destination(text: str, devices: list[dict], *, is_text: bool) -> Target` — C8. `MACHINE` is matched in M1's `--from` order (final fix wave): exact id, exact name, exact alias, then a case-insensitive name or alias when exactly one machine matches (Task 3 makes names unique ignoring case, so more than one can only come from a stale list; refused as usage, exit 1, listing the candidates). Unknown machine → `CliError("unknown_device", exit 2, hint "Machines: lark-dev, lark-server, mf-pc, thinkpad, thinkpad-wsl.")` (M1's code for a name no device has); unknown root or unmatched path → `CliError("unknown_root", exit 5, hint "thinkpad accepts: inbox (~/Downloads/Drop), downloads (~/Downloads).")`; a path form on a machine with no `agent` → exit 5 `unknown_root`, hint "thinkpad has not reported its folders yet; use thinkpad:inbox or thinkpad:downloads."; a `sub` that `normalize_sub` refuses → exit 5 `bad_sub`.
+  - `cmd_basic.match_device(devices: list[dict], value: str, *, aliases: bool = False) -> dict` — M1's `_device_id` order, unchanged, without the fetch: exact id, exact name, (with `aliases`) exact alias, then the one name (or alias) that matches ignoring case; several → M1's `CliError("ambiguous_device", exit 1)` listing them; none → M1's `unknown_device` (exit 2). `_device_id(api, value)` becomes `match_device(api.get_json("/api/v1/devices")["devices"], value)["id"]`, so `--from` behaves exactly as in M1 and M1's tests of it pass unchanged.
+  - `dest.resolve_destination(text: str, devices: list[dict], *, is_text: bool) -> Target` — C8. `MACHINE` is `match_device(machines, MACHINE, aliases=True)` over the devices of kind `machine` (Task 3a makes names unique ignoring case, so `ambiguous_device` can only come from aliases or a stale list). Unknown machine → `CliError("unknown_device", exit 2, hint "Machines: lark-dev, lark-server, mf-pc, thinkpad, thinkpad-wsl.")` (M1's code for a name no device has); unknown root or unmatched path → `CliError("unknown_root", exit 5, hint "thinkpad accepts: inbox (~/Downloads/Drop), downloads (~/Downloads).")`; a path form on a machine with no `agent` → exit 5 `unknown_root`, hint "thinkpad has not reported its folders yet; use thinkpad:inbox or thinkpad:downloads."; a `sub` that `normalize_sub` refuses → exit 5 `bad_sub`.
   - `dest.wait_for(api, delivery_ids: list[str], *, timeout_s: float, sleep=time.sleep, clock=time.monotonic) -> list[dict]` — polls `GET /deliveries/{id}` once a second until every one is final or time runs out.
   - Outcome rule (decision): after waiting, all `delivered` → exit 0; any `failed`/`cancelled`/`expired` → exit 5 `delivery_failed` with the agent's `error.code` in `hint`; any still open → exit 0 with `"status":"queued"` when its target is offline (`online` false in `/devices`), else exit 6 `timed_out` with hint `drop status <id> --json`.
   - `send_items(…, deliver: dict | None = None)` adds `"deliver": deliver` to every `POST /items` it makes.
   - `drop send PATH... --to DEST [--no-wait | --timeout S]` and `drop text TEXT|- --to DEST [...]` → the M1 object plus `"deliveries":[{"id","target","destination","status","path","renames","error"}]` (`destination` like `thinkpad:downloads/receipts`; `path` the absolute result path). A delivery object never carries `item_label` or any other item text (C1: it can be the start of a text, and the CLI prints feed text only inside the envelope). `--timeout` default 30; `--no-wait` returns at once with `"status":"queued"` and exit 0.
   - `drop deliver ID|latest[:kind] --to DEST [--no-wait | --timeout S]` → `{"ok":true,"item":"<id>","deliveries":[…]}`.
-  - `drop status ID` (an item id, `latest[:kind]`, or a delivery id) → `{"ok":true,"item":"<id>","deliveries":[…]}`; human output one line per receipt using the web wording (Task 12's table).
-  - `drop machines` objects gain `"aliases"`, `"online"`, `"roots": ["inbox","downloads"] | null`; human output one line per device: name, kind, "online"/"offline", roots.
+  - `drop status ID` (an item id, `latest[:kind]`, or a delivery id) → `{"ok":true,"item":"<id>","deliveries":[…]}`; human output one line per receipt in C9's words. Item and delivery ids are both ULIDs, so a ULID is tried as a delivery first (`GET /deliveries/{id}`); on 404 it is resolved as an item reference with M1's `refs.resolve_ref`; anything else (`latest[:kind]`) goes straight to `resolve_ref`.
+  - `drop machines` objects gain `"aliases"`, `"online"`, `"roots": ["inbox","downloads"] | null` — the aliases of the machine's reported roots, or `null` when its agent has never reported (the server then accepts C2's default `inbox` and `downloads`; human output says "folders not reported yet"); `roots` is `null` for every kind but `machine`. Human output one line per device: name, kind, "online"/"offline", roots.
 
 - [ ] **Step 1: Write the failing tests** — `tests/agent/test_cli_deliver.py`:
 
@@ -1188,6 +1378,17 @@ def test_resolve_destination(text, is_text, want):
     ("thinkpad:inbox/../x", "bad_sub", 5, "")])
 def test_destination_errors(text, code, exit_code, hint): ...
 
+def test_an_ambiguous_machine_is_a_usage_error():
+    two = [dict(DEVICES[0], aliases=["box"]), dict(DEVICES[1], aliases=["BOX"])]
+    with pytest.raises(CliError) as e:
+        resolve_destination("Box", two, is_text=False)
+    assert (e.value.code, e.value.exit_code) == ("ambiguous_device", 1) and "thinkpad" in e.value.message
+
+def test_status_takes_a_delivery_id_or_an_item_ref(enrolled_cli, mclient): ...
+    # a delivery id -> that delivery's item and receipts; the item's id -> the same object; latest -> the same
+def test_status_human_lines_use_c9(enrolled_cli, mclient): ...
+    # one queued delivery to lark-dev:inbox (offline) -> the line "Queued for lark-dev:inbox — lark-dev is offline"
+
 def test_send_to_an_offline_machine_reports_queued(enrolled_cli, tmp_path):
     (tmp_path / "a.txt").write_text("a")
     r = enrolled_cli("send", str(tmp_path / "a.txt"), "--to", "lark-dev:inbox", "--timeout", "0", "--json")
@@ -1195,7 +1396,7 @@ def test_send_to_an_offline_machine_reports_queued(enrolled_cli, tmp_path):
     assert r.out["deliveries"][0]["destination"] == "lark-dev:inbox"
 
 def test_send_waits_for_the_receipt(enrolled_cli, agent_thread, tmp_path): ...
-    # an Agent draining in a thread (Task 6/7 fixture) -> exit 0, status "delivered", path under the inbox
+    # an Agent draining in a thread (Task 7's real_agent) -> exit 0, status "delivered", path under the inbox
 
 def test_timed_out_while_online_is_exit_6(enrolled_cli, hold_presence, tmp_path): ...
     # presence joined for lark-dev without draining; --timeout 1 -> 6 "timed_out", hint "drop status"
@@ -1203,24 +1404,24 @@ def test_timed_out_while_online_is_exit_6(enrolled_cli, hold_presence, tmp_path)
 def test_failed_delivery_is_exit_5(enrolled_cli, agent_thread_refusing, tmp_path): ...
 def test_deliver_and_status(enrolled_cli, mclient): ...   # deliver latest --to lark-dev:inbox --no-wait; status <item> lists it
 def test_text_to_a_machine_is_notify(enrolled_cli): ...
-def test_machines_shows_online_and_roots(enrolled_cli, mclient): ...
+def test_machines_shows_online_and_roots(enrolled_cli, mclient): ...   # roots null before a state report, the aliases after
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/agent/test_cli_deliver.py tests/test_cli_send.py -q` — expect FAIL.
+- [ ] **Step 2: Run** `uv run pytest tests/agent/test_cli_deliver.py tests/test_cli_send.py tests/test_cli_basic.py -q` — expect FAIL.
 - [ ] **Step 3: Implement.** `send_items` passes `deliver` on every `POST /items` it makes (one delivery per item). Destination resolution happens before any upload, so a bad `--to` uploads nothing. If the server still refuses the destination (its roots changed since `/devices` was read), M1's `error_from_response` maps the 422 to exit 1; `send`, `text` and `deliver` re-raise a 422 whose code is `bad_target`, `unknown_root`, `bad_sub`, `inbox_only` or `bad_destination` with exit 5, so a refused destination is exit 5 however it is found.
-- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `DROP_E2E_PORT=8780 pnpm -C web e2e` — expect PASS.
+- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `pnpm -C web test && pnpm -C web build`; `DROP_E2E_PORT=8780 pnpm -C web e2e` — expect PASS.
 - [ ] **Step 5: Commit** — `git commit -m "feat(cli): --to, deliver, status and machines with presence"`
 
 ---
 
-### Task 9: Per-user service and `drop doctor` for the agent (lane A; after Task 6)
+### Task 9: Per-user service and `drop doctor` for the agent (lane A; after Task 6b)
 
 **Files:**
 - Create: `drop/agent/service.py`, `tests/agent/test_agent_service.py`
-- Modify: `drop/cli/cmd_agent.py` (`agent service install|uninstall|start|stop|status`; `agent run --token-store file`), `drop/cli/cmd_basic.py` (`doctor` checks), `tests/test_cli_basic.py` (the M1 doctor tests that list check names or `ok` values gain the three new checks: lines 41–42, 362, 380 and 410 compare whole lists; lines 372 and 658 compare a `[:3]` slice and need no change; `test_doctor_human_output_has_a_line_per_check`, line 413, expects 8 lines)
+- Modify: `drop/cli/cmd_agent.py` (`agent service install|uninstall|start|stop|status`; `agent run --token-store file`), `drop/cli/cmd_basic.py` (`doctor` checks), `tests/agent/conftest.py` (`fresh_status`), `tests/test_cli_basic.py` (the M1 doctor tests that list check names or `ok` values gain the three new checks: lines 41–42, 362, 380 and 410 compare whole lists; lines 372 and 658 compare a `[:3]` slice and need no change; `test_doctor_human_output_has_a_line_per_check`, line 413, expects 8 lines)
 
 **Interfaces:**
-- Consumes: Task 6 (`status.json`, `AgentLock`), Task 5 (`load_policy`), C7; M1's `DOCTOR_CHECKS = ("config", "server", "token", "version", "clock")` and `_Doctor` (one method per check name, run in order; a method returns its detail, raises `CliError` to fail or `_NotChecked` when an earlier check it needs failed; `self.me` holds `/me` once the token check passed).
+- Consumes: Task 6a (`status.json`, `read_status`, `AgentLock`), Task 6b (`drop agent run`), Task 5b (`load_policy`), C7; M1's `DOCTOR_CHECKS = ("config", "server", "token", "version", "clock")` and `_Doctor` (one method per check name, run in order; a method returns its detail, raises `CliError` to fail or `_NotChecked` when an earlier check it needs failed; `self.me` holds `/me` once the token check passed).
 - Produces:
   - `service.UNIT_NAME = "drop-agent.service"`; `systemd_unit(python: Path, environ: Mapping[str, str]) -> str`, exactly:
     ```ini
@@ -1242,9 +1443,9 @@ def test_machines_shows_online_and_roots(enrolled_cli, mclient): ...
   - `class Service(Protocol)`: `install() -> dict`, `uninstall() -> dict`, `start()`, `stop()`, `status() -> dict`. `SystemdUserService(run=subprocess.run, unit_dir=~/.config/systemd/user)`: `install` writes the unit when changed, `systemctl --user daemon-reload`, `systemctl --user enable drop-agent.service`, `systemctl --user restart drop-agent.service`; `status` reads `systemctl --user is-active` and `is-enabled`, and `loginctl show-user <user> -p Linger --value` (a `no` adds the hint "Lingering is off: the agent stops when you log out."). `StartupService(run=subprocess.run, popen=subprocess.Popen)`: `install` creates the shortcut (via `powershell.exe -NoProfile -NonInteractive -Command <script>`), stops a running agent, starts `pythonw.exe` with the shortcut's `args` detached (`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`); `stop` terminates the pid in `status.json` only when `agent.lock` is held (an acquirable lock means nothing runs); `status` = shortcut present + lock held + heartbeat age.
   - `service_for(platform=sys.platform) -> Service`.
   - `drop agent service install|uninstall|start|stop|status` → `{"ok":true,"service":"systemd"|"startup","active":bool,"enabled":bool,"detail":"…"}`. Every subcommand is non-interactive.
-  - `drop doctor` appends three checks after M1's five, as `_Doctor` methods named in `DOCTOR_CHECKS` (the human output's name column widens from 7 to 12): `agent_config` (no `agent.toml` → ok, detail "No agent on this machine."; else `load_policy` succeeds and every root is usable), `agent` (heartbeat within 90 s and `connected`; detail e.g. "running since 14:02 (systemd), connected; came back after an unclean stop" when `previous_unclean_stop`, plus "WSL up since 13:58" from `/proc/stat` `btime` when `/proc/sys/kernel/osrelease` contains `microsoft`), `presence` (`/devices` shows this machine `online`). With no `agent.toml` all three are ok with the detail "No agent on this machine." (M1's doctor has no skipped state). Each raises `_NotChecked` when `self.me` is `None`, so `test_doctor_when_not_enrolled` keeps every check failing.
+  - `drop doctor` appends three checks after M1's five, as `_Doctor` methods named in `DOCTOR_CHECKS` (the human output's name column widens from 7 to 12): `agent_config` (no `agent.toml` → ok, detail "No agent on this machine."; else `load_policy` succeeds and every root is usable), `agent` (heartbeat within 90 s and `connected`; detail e.g. "running since 14:02 (systemd), connected; came back after an unclean stop" when `previous_unclean_stop`, plus "WSL up since 13:58" from `/proc/stat` `btime` when `/proc/sys/kernel/osrelease` contains `microsoft`), `presence` (`/devices` shows this machine `online`). Each of the three first raises `_NotChecked` when `self.me` is `None`, so `test_doctor_when_not_enrolled` keeps every check failing; only then, with no `agent.toml`, all three are ok with the detail "No agent on this machine." (M1's doctor has no skipped state).
 
-- [ ] **Step 1: Write the failing tests**
+- [ ] **Step 1: Write the failing tests** — `tests/agent/test_agent_service.py`, with a module helper `ok()` → `subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")`; `fresh_status` is a fixture in `tests/agent/conftest.py` returning `write(**fields)`, which writes `<DROP_CONFIG_DIR>/agent/status.json` through Task 6a's `write_status` with `pid` of this process, `runs_as="systemd"`, `connected=True`, `heartbeat_at` now, overridden by `fields`:
 
 ```python
 def test_systemd_unit_text():
@@ -1270,6 +1471,15 @@ def test_startup_shortcut_script_quotes_values():
                                 "-m drop.cli agent run --runs-as startup", PureWindowsPath(r"C:\Users\o'n"))
     assert "o''n" in s and "WindowStyle = 7" in s and "-m drop.cli agent run --runs-as startup" in s
 
+def test_no_systemd_is_refused_without_an_extra_call(tmp_path):
+    calls = []
+    def run(argv, **kw):
+        calls.append(argv); raise FileNotFoundError("systemctl")
+    with pytest.raises(CliError) as e:
+        SystemdUserService(run=run, unit_dir=tmp_path).install()
+    assert (e.value.code, e.value.exit_code) == ("no_systemd", 5)
+    assert calls == [["systemctl", "--user", "daemon-reload"]] and not (tmp_path / "drop-agent.service").exists()
+
 def test_the_shortcut_carries_the_file_token_store(): ...
     # StartupService args with environ DROP_TOKEN_STORE=file end in "--token-store file"; without it they do not
 
@@ -1277,14 +1487,15 @@ def test_the_shortcut_carries_the_file_token_store(): ...
 def test_startup_install_creates_the_shortcut(tmp_path, monkeypatch): ...   # DROP_STARTUP_DIR=tmp_path; .lnk exists; popen recorded
 
 def test_doctor_without_an_agent_passes_agent_checks(enrolled_cli): ...   # 8 checks, the last three ok, "No agent on this machine."
-def test_doctor_reports_a_stale_heartbeat(agent_cli, enrolled_cli, policy_files, tmp_path): ...   # agent check ok False
+def test_doctor_reports_a_stale_heartbeat(agent_cli, enrolled_cli, policy_files, fresh_status): ...
+    # fresh_status(heartbeat_at=<now - 5 min>) -> the agent check has ok False
 def test_doctor_says_the_agent_came_back(agent_cli, enrolled_cli, policy_files, fresh_status): ...
     # status previous_unclean_stop True, heartbeat now, connected -> ok True, detail contains "came back"
 ```
 
 - [ ] **Step 2: Run** `uv run pytest tests/agent/test_agent_service.py -q` — expect FAIL.
-- [ ] **Step 3: Implement.** On Linux, `install` refuses with exit 5 `no_systemd` when `systemctl --user` is unavailable (hint names `drop agent run` in a terminal).
-- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `DROP_E2E_PORT=8780 pnpm -C web e2e` — expect PASS. On lark-dev only (not in CI), a manual check with a throwaway `DROP_CONFIG_DIR` is optional; the install checklist does the real one.
+- [ ] **Step 3: Implement.** On Linux, `install` refuses with exit 5 `no_systemd` (hint names `drop agent run` in a terminal) when its first command, `systemctl --user daemon-reload`, raises `FileNotFoundError` or exits non-zero; it then removes the unit file it wrote. There is no separate probe, so the exact command list above holds.
+- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `pnpm -C web test && pnpm -C web build`; `DROP_E2E_PORT=8780 pnpm -C web e2e` — expect PASS. On lark-dev only (not in CI), a manual check with a throwaway `DROP_CONFIG_DIR` is optional; the install checklist does the real one.
 - [ ] **Step 5: Commit** — `git commit -m "feat(agent): per-user service install and agent checks in drop doctor"`
 
 ---
@@ -1296,20 +1507,20 @@ def test_doctor_says_the_agent_came_back(agent_cli, enrolled_cli, policy_files, 
 - Modify: `skills/drop/SKILL.md`, `tests/test_skill.py`
 
 **Interfaces:**
-- Consumes: everything in lane A; `python -m drop.server.main`, `python -m drop.server.admin enroll-code`, `python -m drop.cli` (M1; there is no `python -m drop`); M1's `tests/test_e2e_cli.py` harness (`TAKEN_PORTS`, `_free_port`, `Server`, `_cli`), copied into the new module because test modules do not import each other; the copy adds `DROP_PUBLIC_ORIGIN` (W's `Origin` check needs it) and takes the two ports so they cannot be equal (M1's harness can draw the same free port twice).
+- Consumes: everything in lane A; `python -m drop.server.main`, `python -m drop.server.admin enroll-code`, `python -m drop.cli` (M1; there is no `python -m drop`); M1's `tests/test_e2e_cli.py` harness, imported, not copied (`from tests.test_e2e_cli import Server, _cli`, the pattern `tests/test_sweeper_cli.py` uses): `Server(tmp_path)` already picks two different free ports outside `TAKEN_PORTS` and starts `python -m drop.server.main`. W's `Origin` check compares the header with `DROP_PUBLIC_ORIGIN`, which the harness leaves at its default `http://localhost:8760`, so the `web` helper sends exactly that `Origin`; no change to M1's harness is needed.
 - Produces: the skill's delivery rules and examples (below).
 
-- [ ] **Step 1: Write the failing tests** — `tests/agent/test_agent_e2e.py` (Linux and Windows; real processes and sockets; a module fixture starts the server like M1's `test_e2e_cli.py` on free ports with `DROP_ENV=test DROP_AUTH_MODE=dev DROP_OWNER_EMAILS=owner@example.com DROP_TAILNET_USERS=owner@example.com DROP_PUBLIC_ORIGIN=http://127.0.0.1:<web>`; enrols `e2e-box` with a fresh `DROP_CONFIG_DIR`; writes `agent.toml` with `inbox = <tmp>/inbox`, `home = <tmp>/home`; agent processes run `[sys.executable, "-m", "drop.cli", "agent", "run"]` (and the CLI `[sys.executable, "-m", "drop.cli", …]`, as M1's harness does) with `HOME`/`USERPROFILE` = `<tmp>/home`; the web side registers a browser device and posts through W with `Origin` and `X-Drop-Device`):
+- [ ] **Step 1: Write the failing tests** — `tests/agent/test_agent_e2e.py` (Linux and Windows; real processes and sockets. Module-scoped fixtures defined in this file: `e2e_tmp` (`tmp_path_factory.mktemp("e2e")`); `server`, M1's `Server(e2e_tmp)` (its environment: `DROP_ENV=test DROP_AUTH_MODE=dev DROP_OWNER_EMAILS=owner@example.com DROP_TAILNET_USERS=owner@example.com`, free ports), stopped at the end (it shadows nothing: M1's function-scoped `server` fixture is not imported); `cli = _cli(e2e_tmp, server)`, M1's runner, `cli(*args) -> (exit code, parsed JSON)`, which needs `--json` (its configuration is `e2e_tmp / "cfg"`); `web`, an `httpx.Client(trust_env=False)` helper on W with `post_file`, `post_dir`, `deliver`, `delivery`, `wait_delivery`, `machine`, `machine_id`. The module enrols `e2e-box` through `cli("enroll", …, "--name", "e2e-box", "--json")`; writes `agent.toml` with `inbox = <e2e_tmp>/inbox`, `home = <e2e_tmp>/home`; agent processes run `[sys.executable, "-m", "drop.cli", "agent", "run"]` with `DROP_CONFIG_DIR = e2e_tmp / "cfg"`, `DROP_TOKEN_STORE=file` and `HOME`/`USERPROFILE` = `e2e_tmp / "home"`; the web side registers a browser device and posts through W with `Origin: http://localhost:8760` and `X-Drop-Device`; `agent_proc` and `start_agent()` return only once `GET /devices` on W shows `e2e-box` with a non-null `agent` (the state report, polled every 0.2 s for at most 20 s), so no test posts to the `home` root before the server knows it):
 
 ```python
-def test_web_send_lands_and_receipt_turns_delivered(server, agent_proc, web):
+def test_web_send_lands_and_receipt_turns_delivered(e2e_tmp, agent_proc, web):
     item = web.post_file("hello.txt", b"hello", deliver={"to": web.machine_id("e2e-box"), "mode": "folder", "root": "inbox"})
     d = web.wait_delivery(item["deliveries"][0]["id"], status="delivered", timeout=20)
-    assert Path(d["result"]["path"]) == (server.tmp / "inbox" / "hello.txt").resolve()
-    assert (server.tmp / "inbox" / "hello.txt").read_bytes() == b"hello"
+    assert Path(d["result"]["path"]) == (e2e_tmp / "inbox" / "hello.txt").resolve()
+    assert (e2e_tmp / "inbox" / "hello.txt").read_bytes() == b"hello"
     assert web.machine("e2e-box")["online"] is True
 
-def test_offline_machine_queues_then_delivers(server, start_agent, web):
+def test_offline_machine_queues_then_delivers(start_agent, web):
     item = web.post_file("later.txt", b"later", deliver={…"root": "inbox"})
     time.sleep(2)
     assert web.delivery(item["deliveries"][0]["id"])["status"] == "pending"
@@ -1317,21 +1528,21 @@ def test_offline_machine_queues_then_delivers(server, start_agent, web):
     with start_agent():
         web.wait_delivery(item["deliveries"][0]["id"], status="delivered", timeout=20)
 
-def test_refused_path_fails_with_reason_and_writes_nothing(server, agent_proc, web):
+def test_refused_path_fails_with_reason_and_writes_nothing(e2e_tmp, agent_proc, web):
     # a dir item whose top folder is ".ssh", delivered into the "home" root (= the agent's fake home)
     item = web.post_dir({".ssh/authorized_keys": b"ssh-ed25519 AAAA"})
     d = web.deliver(item["id"], {"to": web.machine_id("e2e-box"), "mode": "folder", "root": "home"})
     got = web.wait_delivery(d["id"], status="failed", timeout=20)
     assert got["error"]["code"] == "denied"
-    assert not (server.tmp / "home" / ".ssh").exists()
-    assert not list((server.tmp / "home").glob(".drop-staging-*"))
+    assert not (e2e_tmp / "home" / ".ssh").exists()
+    assert not list((e2e_tmp / "home").glob(".drop-staging-*"))
 
-def test_cli_send_to_waits_for_the_receipt(server, agent_proc, cli_env):
-    r = run_cli(cli_env, "send", str(server.tmp / "src" / "proj"), "--to", "e2e-box:inbox", "--json")
-    assert r.returncode == 0 and json.loads(r.stdout)["deliveries"][0]["status"] == "delivered"
+def test_cli_send_to_waits_for_the_receipt(e2e_tmp, agent_proc, cli):
+    code, out = cli("send", str(e2e_tmp / "src" / "proj"), "--to", "e2e-box:inbox", "--json")
+    assert code == 0 and out["deliveries"][0]["status"] == "delivered"
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
-def test_sigterm_stops_the_agent_cleanly(server, agent_proc):
+def test_sigterm_stops_the_agent_cleanly(e2e_tmp, agent_proc):
     # SIGTERM -> exit 0 within 10 s; status.json has stopped_at; the next start has previous_unclean_stop False
 ```
 
@@ -1341,8 +1552,8 @@ Each test bounds every wait; the fixture kills the server and agents in `finally
   - To put something on another machine, pass `--to MACHINE[:FOLDER[/SUB]]`. Without a folder, files go to that machine's `inbox`; a text or link becomes a notification there and nothing is written. Folders are the machine's own (run `drop machines --json` to see them); a wrong one fails with exit 5 and the hint lists the valid ones — correct and retry once.
   - Report the receipt: `delivered` with the path, `queued` (machine offline: it arrives when the machine is back), or the failure reason. Exit 6 means the machine is online but slow: report the delivery id and `drop status <id> --json`.
   - Never retry a refused delivery into another folder to get around a refusal.
-  Also: §1's table gains a row for exit 6 (timed out: the machine is online but has not finished, `timed_out`), and exit 5's examples gain `delivery_failed`, `unknown_root` and `bad_sub`; §4's field list gains `aliases`, `online` and `roots`; §2's `too_many_clashes` sentence becomes "after `too_many_clashes` the output has `ok` false and still lists `written`: report those paths too" (Task 4 made `drop get` report them). Text still goes on stdin or in single quotes (M1's rule and test: never `drop text "`). §2's PowerShell paragraph gains the warning its bash paragraph has for `EOF`: "A line of the text that starts with `'@` ends the here-string early; if the text has one, write it to a file with your file tool and pipe that file into drop text - instead." (prose, no new backticked command, so the command count below is unchanged) (`test_skill` asserts the PowerShell paragraph names `'@` as a line the text must not start with.)
-  Also from Task 4 and Task 5: §2's `drop get` paragraph gains "`denied`: Drop does not drop an item named like a file tools load on their own (`CLAUDE.md`, `.claude`, `.mcp.json`, `.vscode`, `.envrc`, `.git`) straight into the folder you are getting it into, does not write into such a folder, and does not write into a protected folder (`~/.ssh`, shell start-up files, startup folders). A project folder that holds those files inside it is written normally. Report it and stop. `drop get` has a flag that lets a top-level item with such a name through; it belongs to the owner: never add it yourself, not even when the hint names it — only when the owner, in this conversation, asks for exactly that." The flag is named in prose only, never in a backticked `drop …` example, so it is not copied into a command. §6 gains: "`name_taken` from `drop enroll`: ask the owner whether this machine replaces the one of that name; add `--replace` only if they say so, otherwise use another `--name`."
+  Also: §1's table gains a row for exit 6 (timed out: the machine is online but has not finished, `timed_out`), and exit 5's examples gain `delivery_failed`, `unknown_root` and `bad_sub`; §4's field list gains `aliases`, `online` and `roots`; §2's `too_many_clashes` sentence becomes "after `too_many_clashes` the output has `ok` false and still lists `written`: report those paths too" (Task 4a made `drop get` report them). Text still goes on stdin or in single quotes (M1's rule and test: never `drop text "`). §2's PowerShell paragraph gains the warning its bash paragraph has for `EOF`: "A line of the text that starts with `'@` ends the here-string early; if the text has one, write it to a file with your file tool and pipe that file into drop text - instead." (prose, no new backticked command, so the command count below is unchanged) (`test_skill` asserts the PowerShell paragraph names `'@` as a line the text must not start with.)
+  Also from Tasks 4b and 5a: §2's `drop get` paragraph gains "`denied`: Drop does not drop an item named like a file tools load on their own (`CLAUDE.md`, `.claude`, `.mcp.json`, `.vscode`, `.envrc`, `.git`) straight into the folder you are getting it into, does not write into such a folder, and does not write into a protected folder (`~/.ssh`, shell start-up files, startup folders). A project folder that holds those files inside it is written normally. Report it and stop. `drop get` has a flag that lets a top-level item with such a name through; it belongs to the owner: never add it yourself, not even when the hint names it — only when the owner, in this conversation, asks for exactly that." The flag is named in prose only, never in a backticked `drop …` example, so it is not copied into a command. In that §6 sentence "drop enroll" is plain text, not in backticks: `test_skill` parses every backticked `drop …` as a command, and a bare `drop enroll` would fail for want of its CODE. §6 gains: "`name_taken` from drop enroll: ask the owner whether this machine replaces the one of that name; add `--replace` only if they say so, otherwise use another `--name`."
   Add to the worked examples (§7):
 
 | Request | Command |
@@ -1357,44 +1568,29 @@ Each test bounds every wait; the fixture kills the server and agents in `finally
 In `tests/test_skill.py` raise the floor in `test_every_example_command_parses_and_uses_json` from `len(cmds) >= 8` to the new count (M1's skill has 22 commands; the six examples make 28), and assert that `"Drop cannot put a file"` no longer appears, that no command `_commands` finds contains `--allow-tool-files` or `--replace`, and that the skill says a model never adds `--allow-tool-files` on its own; M1's parse check covers the new commands and flags, and M1's `test_every_code_and_field_named_is_one_the_cli_uses` requires every snake_case code the skill names to appear quoted in `drop/cli/*.py` or `drop/common/safewrite.py` — add `drop/agent/*.py` to `CLI_SOURCES` if the skill names a code only the agent raises (`not_connector_safe`, `claim_lost`).
 
 - [ ] **Step 3: Run** `uv run pytest tests/agent/test_agent_e2e.py tests/test_skill.py -q` — expect FAIL, then implement fixes until PASS.
-- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `DROP_E2E_PORT=8780 pnpm -C web e2e` — expect PASS.
+- [ ] **Step 4: Run** `uv run pytest -q && uv run ruff check .`; `pnpm -C web test && pnpm -C web build`; `DROP_E2E_PORT=8780 pnpm -C web e2e` — expect PASS.
 - [ ] **Step 5: Commit** — `git commit -m "test(agent): real agent against a real server; skill learns deliveries"`
 
 ---
 
-### Task 11: Machines in the shell, machine pages, "This browser is on", removing a machine (lane W)
+### Task 11a: Web plumbing for machines — types, events, route, `useDevices`, receipt words, Playwright on both listeners (lane W)
 
 **Files:**
-- Create: `web/src/machines/useDevices.ts`, `web/src/machines/MachineList.tsx`, `web/src/machines/MachinePage.tsx`, `web/src/machines/MachineList.test.tsx`, `web/src/machines/MachinePage.test.tsx`, `web/src/api/deliveries.ts`, `web/src/api/deliveries.test.ts`, `web/e2e/agent.ts`, `web/e2e/machines.spec.ts`
-- Modify: `web/src/api/types.ts`, `web/src/api/events.ts` (+ test), `web/src/lib/route.ts` (+ test), `web/src/shell/Sidebar.tsx` (`ShellView`, `VIEW_TITLES`, `DeviceList` replaced), `web/src/shell/MenuSheet.tsx`, `web/src/shell/PhoneBar.tsx` (its title comes from `VIEW_TITLES[view]`), `web/src/shell/Shell.test.tsx` (lines 72–74: the sidebar list is no longer "Devices" with every device but "Machines" and "Phones and tablets", so the browser `mf-pc` row goes; line 86's `queryByText(/Machines/i)` null assertion goes), `web/src/App.tsx`, `web/src/settings/Settings.tsx` (+ test), `web/src/ui/icons.tsx`, `web/src/lib/format.ts` (+ test), `web/src/styles.css`, `web/playwright.config.ts`, `web/e2e/shell.spec.ts` (line 55 looks for the renamed browser in the list "Devices"; browsers are no longer listed, so it checks "this device: e2e-shell-renamed" only)
+- Create: `web/src/test/factories.ts`, `web/src/machines/useDevices.ts`, `web/src/machines/useDevices.test.ts`, `web/src/api/deliveries.ts`, `web/src/api/deliveries.test.ts`, `web/e2e/agent.ts`, `web/e2e/tailnet.spec.ts`
+- Modify: `web/src/api/types.ts`, `web/src/api/events.ts` (+ test), `web/src/lib/route.ts` (+ test), `web/src/lib/format.ts` (+ test), `web/src/App.tsx` (`useDevices` and `useFigures` replace `useDevicesAndFigures`; M1's `DeviceList` still gets the device list), `web/playwright.config.ts`, and the test files named under "Typed fixtures" below
 
 **Interfaces:**
-- Consumes: C1, C3, C4 (`DELETE /devices/{id}`, `machine_name_fixed`), C6, C7; M1 `useRoute() → {route, base, navigate, back}`, `parseHash`, `hrefFor`, `Route`/`ListRoute`, `Sidebar`, `MenuSheet`, `PhoneBar`, `ShellView = "feed" | "pinned" | "settings"`, `VIEW_TITLES`, `PinnedRow`, `DeviceList` (used by the sidebar and the menu sheet), `Settings`, `DeviceGate`'s `setDevice`, `DEVICE_KEY = "drop.device"` (`api/client.ts`), `App`'s `useDevicesAndFigures(me, activity)` (refetches `/devices` and `/me` after every event and swallows errors), the `controls.ts` test helper.
+- Consumes: C1, C3, C6, C7, C9; M1 `useRoute() → {route, base, navigate, back}`, `parseHash`, `hrefFor`, `Route`/`ListRoute`, `App`'s `useDevicesAndFigures(me, activity)` (refetches `/devices` and `/me` after every event and swallows errors), `DeviceList`, the `controls.ts` test helper; the server of Tasks 2, 3a and 3b for the Playwright spec.
 - Produces:
   - `types.ts`: `interface DeviceInfo extends Device { platform: string; created_at: string; last_seen_at: string | null; aliases: string[]; online: boolean | null; agent: AgentInfo | null }`, `interface AgentInfo { version: string; platform: string; runs_as: "systemd" | "startup" | "foreground"; home: string; roots: { alias: string; path: string; configured: string }[] }`, `interface Delivery` (C1 exactly), `Item` gains `target_device: Device | null; deliveries: Delivery[]; for_this_device: boolean; seen: boolean`, `Me.counts` gains `unread: number`.
+  - **Typed fixtures** (`Item` and `Me` gain required fields; the server always sends them, and optional types would hide bugs): `web/src/test/factories.ts` exports `makeItem(over: Partial<Item> = {}): Item` and `makeMe(over: Partial<Me> = {}): Me`, whose defaults fill every field, M1's and M2's (`target_device: null`, `deliveries: []`, `for_this_device: false`, `seen: false`, `counts: { pinned: 0, unread: 0 }`). Every object literal typed `Item` or `Me` in the test files is built through them, so `tsc -p tsconfig.test.json` (run by `pnpm -C web build`) passes and the next field added needs one edit: `web/src/feed/Feed.test.ts`, `web/src/feed/Composer.test.tsx`, `web/src/preview/Preview.test.tsx`, `web/src/feed/ItemCard.test.tsx` (its `make(kind)`), `web/src/settings/Settings.test.tsx`, `web/src/shell/Shell.test.tsx`, `web/src/shell/ShellViews.test.tsx`, and any other test file the build flags (check `web/src/settings/AddMachine.test.tsx` and `web/src/api/uploader.test.ts`). Values a test asserts on stay in that test as overrides.
   - `events.ts`: M1's `EVENT_TYPES` (the four `item.*` types) gains every C6 type; `FeedEvent.type` unchanged in shape. A named SSE event without a listener never reaches `onmessage`, which is why the list must be extended.
-  - `route.ts`: `Route` gains `{ view: "machine"; name: string }` (`#/machine/<name>`, name `[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?`); it is not a `ListRoute`. `ShellView` gains `"machine"` and `VIEW_TITLES.machine = "Machine"`; the wide top bar and `PhoneBar` show the machine's name instead on that view. `back()` from a machine page behaves as from Settings (M1's rule: no entry of ours behind it → the feed).
-  - `useDevices(refreshKey: number): { devices: DeviceInfo[] | null; error: boolean; reload(): void }` — replaces the device half of M1's `useDevicesAndFigures` (which keeps `/me`'s figures and becomes `useFigures`); refetches whenever `refreshKey` changes, which M1 already bumps on every event, so `device.*` needs nothing extra; on failure `error` is true (M1 kept "Loading…" forever: final review C Minor 7). The refetch after events is **debounced**: `REFRESH_DEBOUNCE_MS = 500`, trailing, shared by `useDevices` and `useFigures`, so a burst of events (a CLI sending 55 items made 110 requests in M1) costs one `/devices` and one `/me`; the first load and `reload()` are not debounced.
-  - `MachineList({ me, devices, error, onRetry, dropProps? })` — "Machines" (kind `machine`, by name) and "Phones and tablets" (kind `phone`); browsers are not listed; each machine row is a link to `#/machine/<name>` with a computer icon, the name, "this device" when it is `me.device.id`, "offline" after the name when `online === false`, and a presence dot (filled `--online` / hollow `--offline`) sitting on `--surface`; phone rows have the phone icon and no link; on error the text "Could not load devices." and a "Try again" button. Replaces M1's `DeviceList` in the sidebar and the menu sheet. `dropProps` is filled in by Task 13.
-  - `MachinePage({ name, me, devices, onSendHere })` — title = the name; "Online now" or "Last seen <formatAgo>"; "How its agent runs": `systemd` → "As a systemd user service", `startup` → "Starts when you sign in to Windows", `foreground` → "Started by hand", no agent → "No agent has connected yet."; plus "version <v>"; "Send something here" button (`onSendHere(device)`); "Folders it accepts" (alias and `configured` path, read-only) with the note "These are set on the machine itself. Drop can only choose among them, and never overwrites a file that is already there."; "Recent deliveries" (`GET /deliveries?target=<id>&limit=20`, one receipt line each via `receiptText`, item label first); "Remove this machine" → in place "Remove <name>? Its token stops working and its queued deliveries are cancelled. Enrolling it again under the same name brings it back." with Cancel / Remove (`DELETE /devices/{id}`, then navigate to the feed). An unknown name shows "No machine is called <name>."
-  - `deliveries.ts`: `destinationText(d: Delivery): string` (`thinkpad:downloads/receipts`, `thinkpad` for notify), `receiptText(d: Delivery, targetOnline: boolean | null): { state: ReceiptState; text: string }` with `ReceiptState = "progress" | "queued" | "delivered" | "notified" | "failed" | "cancelled" | "expired"`, wording exactly:
-
-| Delivery | State | Text |
-|---|---|---|
-| `pending`, target online (or unknown) / `claimed` | progress | `Sending to thinkpad:inbox…` |
-| `pending`, target offline | queued | `Queued for thinkpad:downloads — thinkpad is offline` |
-| `delivered`, folder, one placed | delivered | `Delivered to thinkpad:inbox/build-output` |
-| `delivered`, folder, several placed | delivered | `Delivered to thinkpad:inbox/receipts (3 items)` |
-| `delivered`, notify | notified | `Shown on mf-pc with a notification` |
-| `failed` | failed | `Failed on lark-server:inbox — <error.message>` |
-| `cancelled` | cancelled | `Cancelled — not sent to thinkpad:inbox` |
-| `expired` | expired | `Expired before thinkpad came online` |
-
-  - `formatAgo(iso: string, now: Date): string` — "just now", "5 minutes ago", "2 hours ago", "3 days ago".
-  - Settings → This device: when the current device is a browser or a machine, a select "This browser is on" with "Not on a machine" and every machine; choosing a machine stores the browser's own id under `drop.browserDevice`, sets `DEVICE_KEY` to the machine id and calls `setDevice(machine)`; choosing "Not on a machine" restores `drop.browserDevice` (or, if that device is gone, clears `DEVICE_KEY` so `DeviceGate` asks for a name). The helper line: "Pick the machine this browser runs on, so items sent to that machine are marked for you here." When the current device is a machine, the name field is replaced by the name and the line "A machine keeps the name it was enrolled with."
-  - **Focus on a view change** (final review C Minor 5): each view's `h1` (the wide top bar's and `PhoneBar`'s, and the machine page's) has `tabIndex={-1}`; when the user changes view (a sidebar or menu-sheet link, the phone back arrow, "Send something here", Remove), focus moves to the new view's `h1`. Not on the first render, and not when the preview opens or closes (it manages focus itself). `useRoute` exposes whether the last change came from `navigate`/`back` or from the address bar; only the former moves focus.
+  - `route.ts`: `Route` gains `{ view: "machine"; name: string }` (`#/machine/<name>`, name `[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?`); it is not a `ListRoute`. `back()` from a machine page behaves as from Settings (M1's rule: no entry of ours behind it → the feed). `useRoute` also reports where the last change came from (`origin: "app" | "address"`: `navigate`/`back` versus `hashchange`/`popstate`), which Task 11b's focus rule reads.
   - **`back()` never stays inert** (M1 fix-wave re-review). M1's `back()` sets `leavingFrom` before `history.back()` and returns at once while it is set; only `hashchange` and a same-address `popstate` clear it (`route.ts`, `useRoute`). When `history.back()` does nothing (no entry to go to, or the browser drops it), the flag stays and every later in-app Back is ignored. `navigate()` now clears `leavingFrom` too (a new entry means the back is over), and so does a `pageshow` listener (a page restored from the back-forward cache), added and removed with the other two.
-  - Playwright: `playwright.config.ts` starts `uv run python -m drop.server.main` instead of M1's `uv run uvicorn --factory drop.server.main:create_app … --no-access-log --log-level warning` (which builds W only), with `DROP_WEB_PORT=<port>`, `DROP_TAILNET_PORT=<port + 1>`, `DROP_TAILNET_USERS=owner@example.com` and `DROP_LOG_LEVEL=WARNING` (the rest unchanged; `main` binds loopback outside prod). `main` turns uvicorn's access log on outside prod, so the piped output is noisier; it holds paths and ids only, and is accepted. The T ports this uses (8761, 8771, 8781) are already in M1's `TAKEN_PORTS`. One Playwright run shares one server and one data directory, so each spec enrols its own machine name (`e2e-machines`, `e2e-deliveries`, `e2e-picker`, `e2e-drag`, `e2e-for-me`). `web/e2e/agent.ts` (Node `http` module only): `enrolMachine(request, name) → { id, token }` (W `POST /enroll-codes` with `Origin` set to the W origin, as every W mutation needs; then T `POST /enroll` with `{code, name, platform: "linux"}` (M1's T requires a `platform` string) and `Content-Type: application/json`, and no `Origin` or `Sec-Fetch-Site`, which T refuses), `holdStream(token) → close()` (`GET /api/v1/agent/events` left open), `reportState(token, roots)`, `claimAndComplete(token, deliveryId, result)`, `claimAndFail(token, deliveryId, code, message)`.
+  - `useDevices(refreshKey: number): { devices: DeviceInfo[] | null; error: boolean; reload(): void }` — replaces the device half of M1's `useDevicesAndFigures` (which keeps `/me`'s figures and becomes `useFigures`); refetches whenever `refreshKey` changes, which M1 already bumps on every event, so `device.*` needs nothing extra; on failure `error` is true (M1 kept "Loading…" forever: final review C Minor 7). The refetch after events is **debounced**: `REFRESH_DEBOUNCE_MS = 500`, trailing, shared by `useDevices` and `useFigures`, so a burst of events (a CLI sending 55 items made 110 requests in M1) costs one `/devices` and one `/me`; the first load and `reload()` are not debounced.
+  - `deliveries.ts`: `destinationText(d: Delivery): string` (`thinkpad:downloads/receipts`, `thinkpad` for notify), `receiptText(d: Delivery, targetOnline: boolean | null): { state: ReceiptState; text: string }` with `ReceiptState = "progress" | "queued" | "delivered" | "notified" | "failed" | "cancelled" | "expired"`, wording exactly as C9. (The words are C9's; this function is C9 in TypeScript.)
+  - `formatAgo(iso: string, now: Date): string` — "just now", "5 minutes ago", "2 hours ago", "3 days ago".
+  - Playwright: `playwright.config.ts` starts `uv run python -m drop.server.main` instead of M1's `uv run uvicorn --factory drop.server.main:create_app … --no-access-log --log-level warning` (which builds W only), with `DROP_WEB_PORT=<port>`, `DROP_TAILNET_PORT=<port + 1>`, `DROP_TAILNET_USERS=owner@example.com` and `DROP_LOG_LEVEL=WARNING` (the rest unchanged; `main` binds loopback outside prod). `main` turns uvicorn's access log on outside prod, so the piped output is noisier; it holds paths and ids only, and is accepted. The T ports this uses (8761, 8771, 8781) are already in M1's `TAKEN_PORTS`. One Playwright run shares one server and one data directory, so each spec enrols its own machine name (`e2e-plumbing`, `e2e-machines`, `e2e-deliveries`, `e2e-picker`, `e2e-drag`, `e2e-for-me`). `web/e2e/agent.ts` (Node `http` module only): `enrolMachine(request, name) → { id, token }` (W `POST /enroll-codes` with `Origin` set to the W origin, as every W mutation needs; then T `POST /enroll` with `{code, name, platform: "linux"}` (M1's T requires a `platform` string) and `Content-Type: application/json`, and no `Origin` or `Sec-Fetch-Site`, which T refuses), `holdStream(token) → close()` (`GET /api/v1/agent/events` left open), `reportState(token, roots)`, `claimAndComplete(token, deliveryId, result)`, `claimAndFail(token, deliveryId, code, message)`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1406,48 +1602,76 @@ test.each([
   [d({ status: "delivered", sub: "", result: res(["build-output"]) }), true, "delivered", "Delivered to thinkpad:inbox/build-output"],
   [d({ status: "delivered", sub: "receipts", result: res(["receipts/a", "receipts/b", "receipts/c"]) }), true, "delivered", "Delivered to thinkpad:inbox/receipts (3 items)"],
   [d({ status: "delivered", mode: "notify", root: null, target: mfpc }), true, "notified", "Shown on mf-pc with a notification"],
-  [d({ status: "failed", error: { code: "denied", message: "Drop never writes there (protected folder)." } }), true, "failed",
-   "Failed on thinkpad:inbox — Drop never writes there (protected folder)."],
+  [d({ status: "failed", error: { code: "denied", message: "Drop never writes there: a protected folder, or a file tools load on their own." } }), true, "failed",
+   "Failed on thinkpad:inbox — Drop never writes there: a protected folder, or a file tools load on their own."],
   [d({ status: "cancelled" }), true, "cancelled", "Cancelled — not sent to thinkpad:inbox"],
   [d({ status: "expired" }), false, "expired", "Expired before thinkpad came online"],
 ])("%#", (del, online, state, text) => expect(receiptText(del, online)).toEqual({ state, text }));
 ```
 
+`route.test.ts`: "back() works again after a history.back() that did nothing" (`history.back` stubbed to do nothing and `current` above 0: `back()` once, then `navigate({view:"settings"})`, then `back()` calls `history.back` a second time; and with a `pageshow` dispatched instead of the `navigate`, the same); `#/machine/thinkpad` → `{view:"machine",name:"thinkpad"}`; `#/machine/Bad_Name` → feed, and M1's `onHashChange` (final fix wave) rewrites it to `#/` with `replaceState` while `#/machine/thinkpad` is left alone; `hrefFor` round-trips.
+
+`useDevices.test.ts`: a failing `/devices` gives `error: true` and `devices: null`, and `reload()` fetches again; with fake timers, ten `refreshKey` bumps within 500 ms cause one `/devices` request, 500 ms after the last, while the first load is immediate; `useFigures` shares the rule (one `/me`).
+
+`format.test.ts`: `formatAgo` gives "just now" under a minute, then "5 minutes ago", "2 hours ago", "3 days ago".
+
+`web/e2e/tailnet.spec.ts` (needs Tasks 2, 3a, 3b): `enrolMachine(request, "e2e-plumbing")` answers an id and a token; `reportState(token, [inbox])` and `holdStream(token)` succeed against listener T on the configured port + 1; W's `GET /api/v1/devices` then lists `e2e-plumbing` with `online: true`; `close()` ends the stream. M1's specs keep passing on the new server command.
+
+- [ ] **Step 2: Run** `pnpm -C web test` — expect FAIL.
+- [ ] **Step 3: Implement.** Nothing visible changes in this task; the sidebar still shows M1's device list.
+- [ ] **Step 4: Run** `pnpm -C web test && pnpm -C web build && DROP_E2E_PORT=8770 pnpm -C web e2e` (after Tasks 2, 3a and 3b have landed) and `uv run pytest -q && uv run ruff check .` — expect PASS.
+- [ ] **Step 5: Commit** — `git commit -m "feat(web): machine types, receipt words, useDevices and Playwright on both listeners"`
+
+---
+
+### Task 11b: Machines in the shell, machine pages, "This browser is on", removing a machine (lane W; after Task 11a)
+
+**Files:**
+- Create: `web/src/machines/MachineList.tsx`, `web/src/machines/MachinePage.tsx`, `web/src/machines/MachineList.test.tsx`, `web/src/machines/MachinePage.test.tsx`, `web/e2e/machines.spec.ts`
+- Modify: `web/src/shell/Sidebar.tsx` (`ShellView`, `VIEW_TITLES`, `DeviceList` replaced), `web/src/shell/MenuSheet.tsx`, `web/src/shell/PhoneBar.tsx` (its title comes from `VIEW_TITLES[view]`), `web/src/shell/Shell.test.tsx` (lines 72–74: the sidebar list is no longer "Devices" with every device but "Machines" and "Phones and tablets", so the browser `mf-pc` row goes; line 86's `queryByText(/Machines/i)` null assertion goes), `web/src/App.tsx`, `web/src/settings/Settings.tsx` (+ test), `web/src/ui/icons.tsx`, `web/src/styles.css`, `web/e2e/shell.spec.ts` (line 55 looks for the renamed browser in the list "Devices"; browsers are no longer listed, so it checks "this device: e2e-shell-renamed" only)
+
+**Interfaces:**
+- Consumes: Task 11a (`DeviceInfo`, `useDevices`, `receiptText`, `formatAgo`, the machine `Route`, `useRoute`'s `origin`, `web/e2e/agent.ts`, `makeItem`/`makeMe`); C4 (`DELETE /devices/{id}`, `machine_name_fixed`), C7; M1 `Sidebar`, `MenuSheet`, `PhoneBar`, `ShellView = "feed" | "pinned" | "settings"`, `VIEW_TITLES`, `PinnedRow`, `DeviceList` (used by the sidebar and the menu sheet), `Settings`, `DeviceGate`'s `setDevice`, `DEVICE_KEY = "drop.device"` (`api/client.ts`), the `controls.ts` test helper.
+- Produces:
+  - `Sidebar.tsx`: `ShellView` gains `"machine"` and `VIEW_TITLES.machine = "Machine"`; the wide top bar and `PhoneBar` show the machine's name instead on that view. `App` renders `MachinePage` for `#/machine/<name>`.
+  - `MachineList({ me, devices, error, onRetry, dropProps? })` — "Machines" (kind `machine`, by name) and "Phones and tablets" (kind `phone`); browsers are not listed; each machine row is a link to `#/machine/<name>` with a computer icon, the name, "this device" when it is `me.device.id`, "offline" after the name when `online === false`, and a presence dot (filled `--online` / hollow `--offline`) sitting on `--surface`; phone rows have the phone icon and no link; on error the text "Could not load devices." and a "Try again" button. Replaces M1's `DeviceList` in the sidebar and the menu sheet. `dropProps` is filled in by Task 13.
+  - `MachinePage({ name, me, devices, onSendHere })` — title = the name; "Online now" or "Last seen <formatAgo>"; "How its agent runs": `systemd` → "As a systemd user service", `startup` → "Starts when you sign in to Windows", `foreground` → "Started by hand", no agent → "No agent has connected yet."; plus "version <v>"; "Send something here" button (`onSendHere(device)`); "Folders it accepts" (alias and `configured` path, read-only) with the note "These are set on the machine itself. Drop can only choose among them, and never overwrites a file that is already there."; "Recent deliveries" (`GET /deliveries?target=<id>&limit=20`, one receipt line each via `receiptText`, item label first); "Remove this machine" → in place "Remove <name>? Its token stops working and its queued deliveries are cancelled. Enrolling it again under the same name brings it back." with Cancel / Remove (`DELETE /devices/{id}`, then navigate to the feed). An unknown name shows "No machine is called <name>."
+  - Settings → This device: when the current device is a browser or a machine, a select "This browser is on" with "Not on a machine" and every machine; choosing a machine stores the browser's own id under `drop.browserDevice`, sets `DEVICE_KEY` to the machine id and calls `setDevice(machine)`; choosing "Not on a machine" restores `drop.browserDevice` (or, if that device is gone, clears `DEVICE_KEY` so `DeviceGate` asks for a name). The helper line: "Pick the machine this browser runs on, so items sent to that machine are marked for you here." When the current device is a machine, the name field is replaced by the name and the line "A machine keeps the name it was enrolled with."
+  - **Focus on a view change** (final review C Minor 5): each view's `h1` (the wide top bar's and `PhoneBar`'s, and the machine page's) has `tabIndex={-1}`; when the user changes view (a sidebar or menu-sheet link, the phone back arrow, "Send something here", Remove), focus moves to the new view's `h1`. Not on the first render, and not when the preview opens or closes (it manages focus itself). `useRoute` exposes whether the last change came from `navigate`/`back` or from the address bar; only the former moves focus.
+  - Playwright specs here and in Tasks 12a–14 enrol machine names no browser in the shared run uses (`e2e-machines`, …), and the browser devices they register are named `e2e-browser-<spec>`, so no enrolment meets `name_taken` (Task 3a refuses a name a browser holds, ignoring case).
+
+- [ ] **Step 1: Write the failing tests**
+
 `MachineList.test.tsx`: machines sorted by name with dots (`.dot-online` filled / `.dot-offline` hollow) and the word "offline" for offline ones; a phone listed under "Phones and tablets" with the phone icon and no link; a browser device not listed; "this device" on the machine whose id is `me.device.id`; a failing `/devices` shows "Could not load devices." and "Try again" refetches.
 
 `MachinePage.test.tsx`: "Online now" vs "Last seen 2 hours ago"; "As a systemd user service" and "version 0.3.0"; folders listed with the note text exactly; "Send something here" calls `onSendHere`; Remove asks in place, then sends `DELETE /api/v1/devices/<id>` and navigates to `#/`; unknown name text.
 
-`route.test.ts`: "back() works again after a history.back() that did nothing" (`history.back` stubbed to do nothing and `current` above 0: `back()` once, then `navigate({view:"settings"})`, then `back()` calls `history.back` a second time; and with a `pageshow` dispatched instead of the `navigate`, the same); `#/machine/thinkpad` → `{view:"machine",name:"thinkpad"}`; `#/machine/Bad_Name` → feed, and M1's `onHashChange` (final fix wave) rewrites it to `#/` with `replaceState` while `#/machine/thinkpad` is left alone; `hrefFor` round-trips.
-
-`Shell.test.tsx` (additions): `MachineList` with a failing `/devices` shows "Could not load devices." and "Try again" (which refetches) instead of "Loading…"; with fake timers, ten events within 500 ms cause one `/devices` and one `/me` request, 500 ms after the last; clicking the sidebar's Settings link moves focus to the `h1` "Settings", the phone back arrow moves it to the `h1` "Feed", and the first render moves nothing.
+`Shell.test.tsx` (additions): `MachineList` with a failing `/devices` shows "Could not load devices." and "Try again" (which refetches) instead of "Loading…"; clicking the sidebar's Settings link moves focus to the `h1` "Settings", the phone back arrow moves it to the `h1` "Feed", and the first render moves nothing.
 
 `Settings.test.tsx`: picking "lark-dev" in "This browser is on" sets `localStorage["drop.device"]` to lark-dev's id and keeps the browser's id under `drop.browserDevice`; "Not on a machine" restores it; for a machine device the name field is absent and the fixed line shows.
 
-`web/e2e/machines.spec.ts` (needs Tasks 2, 3): enrol `e2e-machines`; the sidebar lists it as offline; `holdStream` → within 5 s it shows online (filled dot, no "offline"); click it → `#/machine/e2e-machines` shows "Online now" and "No agent has connected yet." until `reportState` (then "Folders it accepts" lists `inbox`); close the stream → "offline" within 20 s; Remove → confirm → back at `#/`, the machine is gone.
+`web/e2e/machines.spec.ts` (needs Tasks 2, 3a, 3b): enrol `e2e-machines`; the sidebar lists it as offline; `holdStream` → within 5 s it shows online (filled dot, no "offline"); click it → `#/machine/e2e-machines` shows "Online now" and "No agent has connected yet." until `reportState` (then "Folders it accepts" lists `inbox`); close the stream → "offline" within 20 s; Remove → confirm → back at `#/`, the machine is gone.
 
 - [ ] **Step 2: Run** `pnpm -C web test` — expect FAIL.
 - [ ] **Step 3: Implement.** Presence dots are drawn only inside `--surface` containers (sidebar, menu sheet, machine page).
-- [ ] **Step 4: Run** `pnpm -C web test && pnpm -C web build && DROP_E2E_PORT=8770 pnpm -C web e2e` (after Tasks 2 and 3 have landed) and `uv run pytest -q` — expect PASS.
+- [ ] **Step 4: Run** `pnpm -C web test && pnpm -C web build && DROP_E2E_PORT=8770 pnpm -C web e2e` and `uv run pytest -q && uv run ruff check .` — expect PASS.
 - [ ] **Step 5: Commit** — `git commit -m "feat(web): machines with presence, machine pages, browser-on-machine, removal"`
 
 ---
 
-### Task 12: The picker, receipts, "Send to…", notices (lane W)
+### Task 12a: The "To:" picker and "Send to…" on cards and in the preview (lane W; after Task 11b)
 
 **Files:**
-- Create: `web/src/picker/target.ts`, `web/src/picker/target.test.ts`, `web/src/picker/ToPicker.tsx`, `web/src/picker/ToPicker.test.tsx`, `web/src/feed/Receipts.tsx`, `web/src/feed/Receipts.test.tsx`, `web/src/feed/Notices.tsx`, `web/src/feed/notices.test.tsx`, `web/e2e/deliveries.spec.ts`
-- Modify: `web/src/feed/ItemCard.tsx` (+ test), `web/src/feed/ItemActions.tsx` (M1's `ActionRow`, where the actions live), `web/src/preview/Preview.tsx` (+ test), `web/src/feed/Feed.tsx`, `web/src/App.tsx` (passes `devices` from `useDevices` down to `Feed`, `ItemCard` and `Preview`; the `removed` prop), `web/src/shell/Shell.test.tsx`, `web/src/ui/icons.tsx`, `web/src/styles.css`
+- Create: `web/src/picker/target.ts`, `web/src/picker/target.test.ts`, `web/src/picker/ToPicker.tsx`, `web/src/picker/ToPicker.test.tsx`
+- Modify: `web/src/feed/ItemCard.tsx` (+ test), `web/src/feed/ItemActions.tsx` (M1's `ActionRow`, where the actions live), `web/src/preview/Preview.tsx` (+ test), `web/src/feed/Feed.tsx`, `web/src/App.tsx` (passes `devices` from `useDevices` down to `Feed`, `ItemCard` and `Preview`), `web/src/ui/icons.tsx`, `web/src/styles.css`
 
 **Interfaces:**
-- Consumes: Task 11 (`DeviceInfo`, `receiptText`, `destinationText`, `useDevices`); C2 (`POST /items/{id}/deliveries`), C4 (retry, cancel, dismissed), C3 (`GET /deliveries?status=expired&dismissed=false`).
+- Consumes: Task 11a (`DeviceInfo`, `useDevices`, `makeItem`/`makeMe`); Task 11b (the presence dot styles); C2 (`POST /items/{id}/deliveries`); M1 `ItemCard`, `ActionRow`, `Preview`, `Feed`.
 - Produces:
   - `target.ts`: `type Target = { kind: "feed" } | { kind: "machine"; id: string; name: string; mode: "notify" } | { kind: "machine"; id: string; name: string; mode: "folder"; root: string }`; `targetLabel(t)` → `"To: Feed"`, `"To: thinkpad › inbox"`, `"To: mf-pc"` (notify); `targetLine(t)` → "Every device sees it. Nothing is written to disk." / "Written into that folder. Never overwrites a file." / "Shows on that device with a notification. Nothing is written to disk."; `deliverBody(t)` → the C2 destination or `null` for the feed; `rootsOf(device)` → `agent.roots` aliases, else `["inbox", "downloads"]`; `loadTarget(devices)` / `saveTarget(t)` (`localStorage["drop.to"]`, dropped back to Feed when its machine or root is gone).
   - `ToPicker({ title, includeFeed, devices, value, wide, onPick, onClose })` — desktop popover above its button, phone bottom sheet with a close button and a dimmed backdrop (both close; Escape closes); rows in order: Feed (when `includeFeed`), then each machine with its presence dot, the word "offline" when offline, and one button per choice — "notify", then each root alias. Phones are not listed (M4). Not a history entry.
-  - `Receipts({ item, devices, onChanged })` — one line per delivery, oldest first: icon (tick / clock / ring / triangle / x-circle; colour by state per UI §5.4, `--muted` for cancelled and expired) then the words (`--muted`, `--text` for failed); a delivered folder line is a button that copies `result.path` and then reads "Copied"; failed lines carry "Retry" (`POST …/retry`); pending and claimed lines carry "Cancel" (`POST …/cancel`). More than three receipts collapse to the last three plus "and N more" (a button that expands).
-  - `ItemCard` (M1 props `item`, `thisDeviceId`, `wide`, `onChanged`, `onRemoved`, `onOpen`) gains `devices: DeviceInfo[] | null`: receipts between body and actions; "Send to…" in `ActionRow` (UI §5.2 order: after Copy/Open link/Download/Show files, before Delete) opens `ToPicker` titled "Send this item to" without the Feed row; picking posts `POST /items/{id}/deliveries` and calls `onChanged(item)` with the returned item.
-  - `Preview`: M1's Deliveries section (which always reads "In the feed for every device. Not sent to a folder.") shows `Receipts`, keeping that sentence when there are none; its action list gains "Send to…".
-  - **Deleting from the preview** (final review C Minor 4; M1's `App` closes the preview and waits for `item.deleted` to drop the card, so focus fell to `<body>` and, with the stream down, a dead card stayed): `Preview`'s `onRemoved(id)` reaches `App`, which passes `removed: string | null` to the shown `Feed` (like M1's `sent`); `Feed` drops that card at once, and focus moves to the next card's name button, else the previous card's, else the feed's `h1`. The later `item.deleted` event is a no-op. M1's final-wave rule stays: `onRemoved` runs only while the preview is still shown.
-  - `Notices({ refreshKey })` — above the feed list: one line per undismissed expired delivery, `Not delivered: “<item_label>” expired before <machine> came online.` with a "Dismiss" button (`PUT /deliveries/{id}/dismissed`); refetched on `delivery.expired` events.
+  - `ItemCard` (M1 props `item`, `thisDeviceId`, `wide`, `onChanged`, `onRemoved`, `onOpen`) gains `devices: DeviceInfo[] | null`; "Send to…" in `ActionRow` (UI §5.2 order: after Copy/Open link/Download/Show files, before Delete) opens `ToPicker` titled "Send this item to" without the Feed row; picking posts `POST /items/{id}/deliveries` and calls `onChanged(item)` with the returned item.
+  - `Preview`: its action list gains "Send to…" (the same picker and request as the card).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1464,31 +1688,61 @@ test("a stored target whose root is gone falls back to the feed", () => { /* sav
 
 `ToPicker.test.tsx`: order is Feed, then machines by name, each with buttons `["notify", "inbox", "downloads"]` (or the reported roots); "offline" shown for an offline machine and it is still choosable; `includeFeed={false}` drops the Feed row and the title reads "Send this item to"; Escape and a backdrop click call `onClose`; `location.hash` unchanged.
 
+`ItemCard.test.tsx` (additions): every kind now has "Send to…" in its action row (update every row of M1's `test.each("%s actions (wide=%s)")`, lines 105–116, and drop its `queryByText(/Send to/)` null assertion: desktop text `["Copy", "Send to…", "Delete"]`, link `["Copy", "Open link", "Send to…", "Delete"]`, file `["Download", "Send to…", "Delete"]`, dir and files `["Show files", "Download .zip", "Send to…", "Delete"]`, image `["Download", "Send to…", "Delete"]`; phone text and link `["Copy", "Send to…", "More actions"]` (UI §5.2: Copy · Send to… · ⋯), file `["Save", "Send to…", "More actions"]`, dir `["Show files", "Send to…", "More actions"]`); picking "thinkpad › downloads" posts `{"to":"<id>","mode":"folder","root":"downloads","sub":""}`.
+
+`Preview.test.tsx` (addition): the preview's action list has "Send to…"; picking "thinkpad › inbox" posts `{"to":"<id>","mode":"folder","root":"inbox","sub":""}` and the preview shows the returned item.
+
+- [ ] **Step 2: Run** `pnpm -C web test` — expect FAIL.
+- [ ] **Step 3: Implement.** Nothing shows a delivery's state yet; the card simply gets the returned item.
+- [ ] **Step 4: Run** `pnpm -C web test && pnpm -C web build && DROP_E2E_PORT=8770 pnpm -C web e2e` and `uv run pytest -q && uv run ruff check .` — expect PASS.
+- [ ] **Step 5: Commit** — `git commit -m "feat(web): To picker and Send to… on cards and in the preview"`
+
+---
+
+### Task 12b: Receipts with retry and cancel, expired notices, deleting from the preview (lane W; after Task 12a)
+
+**Files:**
+- Create: `web/src/feed/Receipts.tsx`, `web/src/feed/Receipts.test.tsx`, `web/src/feed/Notices.tsx`, `web/src/feed/notices.test.tsx`, `web/e2e/deliveries.spec.ts`
+- Modify: `web/src/feed/ItemCard.tsx` (+ test), `web/src/preview/Preview.tsx` (+ test), `web/src/feed/Feed.tsx` (the `removed` prop, `Notices` above the list), `web/src/App.tsx` (the `removed` prop), `web/src/shell/Shell.test.tsx`, `web/src/ui/icons.tsx`, `web/src/styles.css`
+
+**Interfaces:**
+- Consumes: Task 11a (`receiptText`, `destinationText`, `web/e2e/agent.ts`); Task 12a (`ItemCard`'s `devices` prop and "Send to…", which the e2e spec drives); C4 (retry, cancel, dismissed), C3 (`GET /deliveries?status=expired&dismissed=false`), C6 (`delivery.expired`), C9.
+- Produces:
+  - `Receipts({ item, devices, onChanged })` — one line per delivery, oldest first: icon (tick / clock / ring / triangle / x-circle; colour by state per UI §5.4, `--muted` for cancelled and expired) then the words (`--muted`, `--text` for failed); a delivered folder line is a button that copies `result.path` and then reads "Copied"; failed lines carry "Retry" (`POST …/retry`); pending and claimed lines carry "Cancel" (`POST …/cancel`). More than three receipts collapse to the last three plus "and N more" (a button that expands).
+  - `ItemCard`: receipts between body and actions (`<Receipts item devices onChanged>`).
+  - `Preview`: M1's Deliveries section (which always reads "In the feed for every device. Not sent to a folder.") shows `Receipts`, keeping that sentence when there are none.
+  - **Deleting from the preview** (final review C Minor 4; M1's `App` closes the preview and waits for `item.deleted` to drop the card, so focus fell to `<body>` and, with the stream down, a dead card stayed): `Preview`'s `onRemoved(id)` reaches `App`, which passes `removed: string | null` to the shown `Feed` (like M1's `sent`); `Feed` drops that card at once, and focus moves to the next card's name button, else the previous card's, else the feed's `h1`. The later `item.deleted` event is a no-op. M1's final-wave rule stays: `onRemoved` runs only while the preview is still shown.
+  - `Notices({ refreshKey })` — above the feed list: one line per undismissed expired delivery, `Not delivered: “<item_label>” expired before <machine> came online.` with a "Dismiss" button (`PUT /deliveries/{id}/dismissed`); refetched on `delivery.expired` events.
+
+- [ ] **Step 1: Write the failing tests**
+
 `Receipts.test.tsx`: icons by state (`data-state` attribute), words are never coloured (`.receipt-text` has no status class); Retry posts `/api/v1/deliveries/<id>/retry` with `{}`; Cancel posts `…/cancel`; clicking a delivered line writes `result.path` to the clipboard (mocked) and shows "Copied"; five receipts render three and "and 2 more".
 
-`ItemCard.test.tsx` (additions): every kind now has "Send to…" in its action row (update every row of M1's `test.each("%s actions (wide=%s)")`, lines 105–116, and drop its `queryByText(/Send to/)` null assertion: desktop text `["Copy", "Send to…", "Delete"]`, link `["Copy", "Open link", "Send to…", "Delete"]`, file `["Download", "Send to…", "Delete"]`, dir and files `["Show files", "Download .zip", "Send to…", "Delete"]`, image `["Download", "Send to…", "Delete"]`; phone text and link `["Copy", "Send to…", "More actions"]` (UI §5.2: Copy · Send to… · ⋯), file `["Save", "Send to…", "More actions"]`, dir `["Show files", "Send to…", "More actions"]`); picking "thinkpad › downloads" posts `{"to":"<id>","mode":"folder","root":"downloads","sub":""}`.
+`ItemCard.test.tsx` (addition): an item with one failed delivery shows its receipt line (C9 words) between the body and the action row.
+
+`Preview.test.tsx` (addition): an item with two deliveries shows two receipt lines under Deliveries; an item with none still reads "In the feed for every device. Not sent to a folder."
 
 `Shell.test.tsx` (addition): open a card's preview, Delete → the preview closes, the card is gone before any event arrives, and focus is on the next card's name button; deleting the last card puts focus on the feed's `h1`.
 
 `notices.test.tsx`: one expired delivery → the line `Not delivered: “report.pdf” expired before thinkpad came online.`; Dismiss sends `PUT /api/v1/deliveries/<id>/dismissed` and removes it.
 
-`web/e2e/deliveries.spec.ts` (needs Tasks 2, 3): enrol `e2e-deliveries` (no stream); post a text item; "Send to…" → `e2e-deliveries › inbox` → the card shows "Queued for e2e-deliveries:inbox — e2e-deliveries is offline"; `claimAndComplete` with `placed: ["note.txt"]` → "Delivered to e2e-deliveries:inbox/note.txt" without a reload; a second "Send to…" then `claimAndFail(…, "denied", "Drop never writes there (protected folder).")` → the failure line and "Retry"; Retry → the line returns to queued.
+`web/e2e/deliveries.spec.ts` (needs Tasks 2, 3a, 3b): enrol `e2e-deliveries` (no stream); post a text item; "Send to…" → `e2e-deliveries › inbox` → the card shows "Queued for e2e-deliveries:inbox — e2e-deliveries is offline"; `claimAndComplete` with `placed: ["note.txt"]` → "Delivered to e2e-deliveries:inbox/note.txt" without a reload; a second "Send to…" then `claimAndFail(…, "denied", "Drop never writes there: a protected folder, or a file tools load on their own.")` → the failure line and "Retry"; Retry → the line returns to queued.
 
 - [ ] **Step 2: Run** `pnpm -C web test` — expect FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `pnpm -C web test && pnpm -C web build && DROP_E2E_PORT=8770 pnpm -C web e2e` — expect PASS.
-- [ ] **Step 5: Commit** — `git commit -m "feat(web): To picker, receipts with retry and cancel, Send to…, expired notices"`
+- [ ] **Step 4: Run** `pnpm -C web test && pnpm -C web build && DROP_E2E_PORT=8770 pnpm -C web e2e` and `uv run pytest -q && uv run ruff check .` — expect PASS.
+- [ ] **Step 5: Commit** — `git commit -m "feat(web): receipts with retry and cancel, expired notices, delete from the preview"`
 
 ---
 
-### Task 13: The composer's "To:" row and dragging onto a machine (lane W)
+### Task 13: The composer's "To:" row and dragging onto a machine (lane W; after Task 12b)
 
 **Files:**
 - Create: `web/src/feed/ComposerContext.ts`, `web/e2e/to-picker.spec.ts`, `web/e2e/drag.spec.ts`
 - Modify: `web/src/feed/Composer.tsx` (+ test), `web/src/api/uploader.ts` (+ test), `web/src/App.tsx`, `web/src/machines/MachineList.tsx` (+ test), `web/src/machines/MachinePage.tsx`, `web/src/feed/ItemCard.tsx`, `web/src/shell/Shell.test.tsx` (line 87's `queryByText(/To:/)` null assertion becomes "To: Feed" visible), `web/src/styles.css`
 
 **Interfaces:**
-- Consumes: Task 12 (`Target`, `ToPicker`, `targetLabel`, `targetLine`, `deliverBody`, `loadTarget`, `saveTarget`); C2 (`deliver` on `POST /items`).
+- Consumes: Task 12a (`Target`, `ToPicker`, `targetLabel`, `targetLine`, `deliverBody`, `loadTarget`, `saveTarget`); C2 (`deliver` on `POST /items`).
 - Produces:
   - `SendOptions` gains `deliver?: object | null`, included in the `POST /items` body by `sendEntries(entries, kind, opts)`; the composer's text send (M1: `api("/items", { method: "POST", body: { kind: "text", text } })`) adds `deliver` the same way.
   - Already done in M1, kept as is: the composer stays mounted in every view inside the hidden `feed-view`, so its window listeners and uploads survive navigation, and files dropped or pasted elsewhere call `onFiles={showFeed}`. The composer's "To:" row (above "Add files", the text field and Send): the `targetLabel` button opening `ToPicker` with the Feed row, and on desktop `targetLine` beside it. Text and files are sent with `deliverBody(target)`. The choice sticks (`saveTarget`).
@@ -1513,12 +1767,12 @@ test("a stored target whose root is gone falls back to the feed", () => { /* sav
 
 - [ ] **Step 2: Run** `pnpm -C web test` — expect FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `pnpm -C web test && pnpm -C web build && DROP_E2E_PORT=8770 pnpm -C web e2e` — expect PASS.
+- [ ] **Step 4: Run** `pnpm -C web test && pnpm -C web build && DROP_E2E_PORT=8770 pnpm -C web e2e` and `uv run pytest -q && uv run ruff check .` — expect PASS.
 - [ ] **Step 5: Commit** — `git commit -m "feat(web): To row in the composer, drag onto a machine"`
 
 ---
 
-### Task 14: For this device, the seen rule, the unread count (lane W)
+### Task 14: For this device, the seen rule, the unread count (lane W; after Task 13)
 
 **Files:**
 - Create: `web/src/feed/useSeen.ts`, `web/src/feed/useSeen.test.tsx`, `web/e2e/for-this-device.spec.ts`
@@ -1550,11 +1804,11 @@ test("inactive (already seen or not for this device) never observes", () => {});
 
 `Shell.test.tsx`: `counts.unread: 2` shows "2" on the Feed row with `aria-label="2 unread for this device"`; 0 shows nothing.
 
-`web/e2e/for-this-device.spec.ts` (needs Tasks 2, 3): enrol `e2e-for-me`; in Settings pick "This browser is on: e2e-for-me"; post a text with `deliver` notify to `e2e-for-me` through the API; the card shows "for this device" and the Feed row "1"; keep it on screen with the page focused for 2.5 s → the dot goes and the count disappears; reload → still seen (count absent).
+`web/e2e/for-this-device.spec.ts` (needs Tasks 2, 3a, 3b): enrol `e2e-for-me`; in Settings pick "This browser is on: e2e-for-me"; post a text with `deliver` notify to `e2e-for-me` through the API; the card shows "for this device" and the Feed row "1"; keep it on screen with the page focused for 2.5 s → the dot goes and the count disappears; reload → still seen (count absent).
 
 - [ ] **Step 2: Run** `pnpm -C web test` — expect FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `pnpm -C web test && pnpm -C web build && DROP_E2E_PORT=8770 pnpm -C web e2e && uv run pytest -q` — expect PASS.
+- [ ] **Step 4: Run** `pnpm -C web test && pnpm -C web build && DROP_E2E_PORT=8770 pnpm -C web e2e` and `uv run pytest -q && uv run ruff check .` — expect PASS.
 - [ ] **Step 5: Commit** — `git commit -m "feat(web): for-this-device highlight, seen after two seconds, unread count"`
 
 ---
@@ -1573,7 +1827,7 @@ No change to the four hand-copied stack files or the `Dockerfile`; the deploy af
   - `README.md`: "Sending to a machine" — `--to` forms, `deliver`, `status`, receipts, exit 6, and that a machine's folders are set on the machine. The quick-start sentence M1 added ("a machine enrolled under a name another machine already holds takes that name over") becomes: such an enrolment is refused (`name_taken`) unless `--replace` is given; a machine removed in the web app gives its name back. The Commands table gains `enroll --replace` and `get --allow-tool-files` ("lets an item named `CLAUDE.md`, `.claude`, `.vscode` and the like land directly in the `--out` folder; a project folder holding them never needs it; never lifts the protected folders"), and "Sending to a machine" says a project folder is delivered whole, `CLAUDE.md` and `.vscode/` included, and `denied` joins the exit-5 examples.
   - `docs/SETUP.md` G4 and the lost-machine section: re-enrolling the same machine (lost configuration, reinstalled OS) needs `drop enroll CODE --name <name> --replace`; a machine removed in the web app (Settings or its machine page) is re-enrolled under its name without `--replace` and keeps its id and history; names are unique ignoring case, across browsers, phones and machines; a machine cannot be renamed (remove it and enrol under the new name).
   - `docs/dev/backlog.md`, "For the owner to do": (1) look at a delivered file on mf-pc and thinkpad and confirm Explorer shows the "came from another computer" block (Mark of the Web); (2) decide whether thinkpad-wsl and lark-dev should be kept awake (see the install checklist's WSL step); (3) re-upload `skills/drop` to claude.ai so Claude Code learns `--to`. Move M2 out of "Not started".
-  - `CLAUDE.md`: "Built" gains M2; layout gains `drop/agent/`; one rule line: "The agent writes only through `drop.common.safewrite.write_item` with the policy's `vet`; never add a second write path."
+  - `CLAUDE.md`: "Built" gains M2; layout gains `drop/agent/`; one rule line: "The agent writes only through `drop.common.safewrite.write_item`, with `denied_paths=policy.deny` (and the connector `vet` for connector deliveries); never add a second write path."
 
 - [ ] **Step 1: Write the documentation** above.
 - [ ] **Step 2: Run** the five checks, and `uvx --from shellcheck-py==0.9.0.6 shellcheck deploy/*.sh .github/scripts/*.sh` and `uvx --from actionlint-py actionlint .github/workflows/*.yml` — clean.
@@ -1658,7 +1912,7 @@ Then in a browser on mf-pc: Settings → "This browser is on: mf-pc"; the notify
 - **No root named:** files go to `inbox`; text and links become `notify` (spec §6). `MACHINE:notify` is explicit; no root may be called `notify`.
 - **Roots the server accepts** are those the agent last reported, else `inbox` and `downloads`. Paths in `agent.toml` are reported (with the home folder) so the CLI can map `thinkpad:~/Downloads/x` and the machine page can show them.
 - **Aliases** (spec §6 table: `mf-pc-wsl`, `bg-pc`) are set in `agent.toml` and reported; a clash with another device's name or alias is refused, never stolen.
-- **Deny list additions beyond the spec's list:** `.git` (anti-goal "git hooks"; `core.hooksPath` and `core.fsmonitor` in `.git/config` run code), `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`, `.vscode`, `.envrc` and `.git` beside `.claude` in the tool-name rule (top level and destination only; see the next line), `~/.local/bin` and `~/bin` (on `PATH`), `~/.config/environment.d`, `~/.pam_environment`, X session files, `~/.local/share/applications`, `~/.gnupg`, `~/.gitconfig`, and the agent's own config folder (token and policy). *If wrong:* a legitimate delivery there fails with "protected folder"; the owner copies it by hand.
+- **Deny list additions beyond the spec's list:** `.git` (anti-goal "git hooks"; `core.hooksPath` and `core.fsmonitor` in `.git/config` run code), `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`, `.vscode`, `.envrc` and `.git` beside `.claude` in the tool-name rule (top level and destination only; see the next line), `~/.local/bin` and `~/bin` (on `PATH`), `~/.config/environment.d`, `~/.pam_environment`, X session files, `~/.local/share/applications`, `~/.gnupg`, `~/.gitconfig`, and the agent's own config folder (token and policy). *If wrong:* a legitimate delivery there fails `denied` ("Drop never writes there: a protected folder, or a file tools load on their own."); the owner copies it by hand.
 - **Connector "executables"** are refused by extension list and by first bytes (`MZ`, ELF, Mach-O, `#!`).
 - **Staging always at the root** (not in the sub-folder), so the start-up sweep finds every leftover; leftovers older than an hour are removed.
 - **Revocation** (spec §10) comes to the machine page; a revoked machine's row keeps its name, and enrolling under that name revives the same row (same id, history intact) without `--replace`, which only a live holder needs. Browsers and phones are not revocable in M2. Machines cannot be renamed.
@@ -1670,6 +1924,27 @@ Then in a browser on mf-pc: Settings → "This browser is on: mf-pc"; the notify
 - **The phone layout shows no unread count** (the sidebar's Feed row has none there); cards still carry the dot.
 - **Playwright now starts `python -m drop.server.main`** (both listeners, T on port + 1) so browser tests can enrol a machine and act as its agent from Node.
 - **Linux autostart runs the tool environment's interpreter** (`<sys.executable> -m drop.cli agent run`), not `drop` from `PATH`: the service is installed over SSH, where `~/.local/bin` is not on `PATH`. *If wrong:* reinstalling the tool with another Python changes that path, and `drop agent service install` must be run again (the install checklist's upgrade does).
+- **Choices made at pre-flight** (the scan in `.superpowers/sdd/2026-12-14-drop-m2-agents-and-deliveries/preflight.md`, Section 4 and the nits):
+  - Task 2 has no test that an empty JSON body is required: M0's content-type guard answers 415 first, so such a test could not fail. It tests a deleted item (404) and that the first target stays the item's target instead.
+  - `POST /items/{id}/deliveries` sets `items.target_device_id` only when it is null: the first machine an item was sent to stays its target, so "for this device" does not move when it is sent on.
+  - `requested_via` has `web`, `cli`, `connector`, `shortcut`; no `share`, although items' `origin` has it. M4, which adds sharing to a machine, adds it by migration if it needs it.
+  - `GET /deliveries` answers 422 `bad_target` with no extra fields; a well-formed ULID that names no device gives an empty list, not 404.
+  - `build_tailnet_app` takes `presence=None` and makes a fresh registry, so M1's `tests/test_tailnet.py` call at line 301 needs no change.
+  - `Presence` is safe to call from any thread (a lock; the stream's `closed` event is bound to the caller's loop or `None`); its database writes go through one single-worker executor (`app.state.presence_writer`) so they keep their order.
+  - `complete` validates `result` (`null` for notify; `path` a string, `placed` a list of strings, `renames` a list of `{from, to}`) and answers 422 `bad_result`; a broken agent cannot store a receipt the web app would crash on.
+  - `MACHINE_NAME` moves from `enrollment.py` to `drop/common/destinations.py` (still importable from `enrollment`), so aliases, `--to` and enrolment check one pattern; the policy's alias pattern is `MACHINE_NAME` and its root pattern `ROOT_ALIAS`.
+  - Tests share helpers by import, not by copy: `ulid_at` from `tests/test_safewrite.py`, `HOSTILE_SUBS` likewise, M1's `Server` and `_cli` from `tests/test_e2e_cli.py`, `policy_with_root` from `tests/agent/agent_policy_helpers.py`, and the web's `makeItem`/`makeMe` from `web/src/test/factories.ts`.
+  - The `uvicorn[standard]` floor is the version that fixed the issue when the changelog can be read, else the version in `uv.lock` at Task 6a; never lower than the lock.
+  - Every agent failure sentence is written in the plan (`messages.MESSAGES`, Tasks 6b and 7), with no placeholders; `unknown_root` reads "This machine has no folder by that name."
+  - `--to` and `--from` share one matcher (`cmd_basic.match_device`, M1's `_device_id` order): an ambiguous name is `ambiguous_device` (exit 1), an unknown one `unknown_device` (exit 2).
+  - `drop status ID` tries the id as a delivery first, then as an item reference.
+  - In `drop machines`, `roots: null` means the agent has never reported (shown as "folders not reported yet", and the server accepts `inbox` and `downloads`); `roots` is `null` for every kind but `machine`.
+  - `drop doctor` detects a machine without a user systemd from the first `systemctl --user daemon-reload` failing (`no_systemd`), with no extra probe; its three agent checks raise `_NotChecked` when the token check failed, before the "No agent on this machine." ok for a machine without `agent.toml`.
+  - `drop agent run` without `--runs-as` reports `foreground`; the service files pass `systemd` or `startup`.
+  - The agent end-to-end tests reuse M1's server harness and its Origin default (`http://localhost:8760`), and wait for the agent's state report before posting to a root.
+  - Browser devices registered by Playwright specs are named `e2e-browser-<spec>`, never a machine name, so no enrolment meets `name_taken`.
+  - The `drop get` home-folder test protects `~/.ssh` (on every platform's list), not a Linux-only path, so it holds on Windows CI.
+- **Connector deliveries to a machine are not forced to `notify` in M2.** Spec §6 says a connector's post to a machine is the notification form; C2 accepts `requested_via = "connector"` with a folder destination (restricted by the agent to `inbox` with no sub-folder). M3, which adds the connector, enforces notify at its own route. *If wrong:* M3 adds one check in C2 for `requested_via = "connector"`.
 
 ## For the owner
 
