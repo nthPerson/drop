@@ -1,8 +1,8 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { DEVICE_KEY } from "../api/client";
+import { api, DEVICE_KEY } from "../api/client";
 import type { Device, DeviceInfo, Item } from "../api/types";
 import { App } from "../App";
-import { FOLLOW_RETRIES, FOLLOW_RETRY_MS } from "../device/DeviceGate";
+import { describeUserAgent, FOLLOW_RETRIES, FOLLOW_RETRY_MS } from "../device/DeviceGate";
 import { BROWSER_DEVICE_KEY } from "../machines/browserOn";
 import { LIMITS, makeDevice, makeItem, makeMe } from "../test/factories";
 
@@ -29,6 +29,13 @@ vi.mock("../feed/Composer", async (importOriginal) => {
     Composer: (props: Parameters<typeof actual.Composer>[0]) =>
       realComposer.on ? <actual.Composer {...props} /> : <div>composer</div>,
   };
+});
+
+// The installed app, when a test says so (`standalone.on`); leaving the page is recorded, not done.
+const standalone = vi.hoisted(() => ({ on: false, goHome: vi.fn() }));
+vi.mock("../lib/standalone", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/standalone")>();
+  return { ...actual, isStandalone: () => standalone.on, goHome: () => standalone.goHome() };
 });
 
 const THIS: Device = { id: "01JF0000000000000000000ME0", name: "mf-pc", kind: "browser" };
@@ -101,6 +108,8 @@ beforeEach(() => {
   serve();
 });
 afterEach(() => {
+  standalone.on = false;
+  standalone.goHome.mockReset();
   realFeed.on = false;
   realComposer.on = false;
   vi.unstubAllGlobals();
@@ -1034,5 +1043,50 @@ describe("a seen recorded here (fix round 1)", () => {
     expect(puts).toBe(1);
     expect(card).not.toHaveClass("card-unread");
     expect(feedRow()).toHaveTextContent(/^Feed$/);
+  });
+});
+
+describe("the installed app", () => {
+  /** Some request answers 401: the app-wide banner comes up. */
+  async function signOut() {
+    const routes = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementationOnce(async () => new Response(null, { status: 401 }));
+    await act(async () => {
+      await api("/me").catch(() => {});
+    });
+    fetchMock.mockImplementation(routes);
+  }
+
+  test("standalone_sign_in_navigates_in_place", async () => {
+    standalone.on = true;
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    render(<App />);
+    await screen.findByRole("complementary");
+    await signOut();
+    const banner = screen.getByRole("alert");
+    expect(banner).toHaveTextContent("You're signed out. Uploads in progress start again after you sign in.");
+    fireEvent.click(within(banner).getByRole("button", { name: "Sign in again" }));
+    expect(standalone.goHome).toHaveBeenCalledTimes(1);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  test("in a browser tab, signing in again opens a new tab and keeps this page", async () => {
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    render(<App />);
+    await screen.findByRole("complementary");
+    await signOut();
+    const banner = screen.getByRole("alert");
+    expect(banner).toHaveTextContent("You're signed out. Uploads pause until you sign in again.");
+    fireEvent.click(within(banner).getByRole("button", { name: "Sign in again" }));
+    expect(open).toHaveBeenCalledWith("/", "_blank");
+    expect(standalone.goHome).not.toHaveBeenCalled();
+  });
+
+  test("the installed app names itself app, apart from the browser tab", () => {
+    const iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+    expect(describeUserAgent(iphone, 5).name).toBe("iPhone – Safari");
+    expect(describeUserAgent(iphone, 5, true)).toEqual({ name: "iPhone – app", kind: "phone", platform: "iOS" });
   });
 });

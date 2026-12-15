@@ -277,3 +277,9 @@ export function connectorErrorText(e: unknown, action: ConnectorAction): string 
   if (e.status >= 500 || e.code.startsWith("http_")) return `${failed}: the server had a problem. Try again.`;
   return e.message ? `${failed}: ${e.message}` : `${failed}. Try again.`;
 }
+
+/** A share from another app that the worker could not read or keep (Android's share target). */
+export const SHARE_FAILED = "Drop could not take that share. Open Drop and send it with +.";
+
+/** Settings → This device, when the browser offers no install button of its own. */
+export const INSTALL_HINT = "On iPhone: Share → Add to Home Screen. On Android: Chrome's menu → Install app.";

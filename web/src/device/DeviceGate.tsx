@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, DEVICE_KEY, SignedOutError, waitForSignIn } from "../api/client";
 import { ApiError, type Device, type Me } from "../api/types";
+import { isStandalone } from "../lib/standalone";
 import { fallBackToBrowser } from "../machines/browserOn";
 
 export type RegisteredMe = Me & { device: Device };
@@ -16,9 +17,15 @@ interface UaInfo {
   platform: string;
 }
 
-/** A `"iPhone – Safari"` style default name, the device kind and the platform, from the user agent. */
-export function describeUserAgent(ua: string, maxTouchPoints = 0): UaInfo {
-  const browser = /EdgiOS|Edg\//.test(ua)
+/**
+ * A `"iPhone – Safari"` style default name, the device kind and the platform, from the user agent.
+ * The installed app is "app" (`"iPhone – app"`): on iPhone the Home Screen app and the Safari tab
+ * keep separate storage, so they are separate devices.
+ */
+export function describeUserAgent(ua: string, maxTouchPoints = 0, standalone = false): UaInfo {
+  const browser = standalone
+    ? "app"
+    : /EdgiOS|Edg\//.test(ua)
     ? "Edge"
     : /SamsungBrowser/.test(ua)
       ? "Samsung Internet"
@@ -163,7 +170,7 @@ export function DeviceGate({ children }: Props) {
 }
 
 function NameDeviceSheet({ onRegistered }: { onRegistered: (device: Device) => void }) {
-  const [info] = useState(() => describeUserAgent(navigator.userAgent, navigator.maxTouchPoints));
+  const [info] = useState(() => describeUserAgent(navigator.userAgent, navigator.maxTouchPoints, isStandalone()));
   const [name, setName] = useState(info.name);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

@@ -1549,7 +1549,10 @@ a.text-btn:hover,
   color: var(--text);
   font-size: 14px;
   font-weight: 600;
-  white-space: nowrap;
+  /* One line for "Copied"; a longer sentence (a share Drop could not take) wraps on a phone. */
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  text-align: center;
   opacity: 0;
   pointer-events: none;
   transform: translate(-50%, 6px);

@@ -1,8 +1,10 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { DEVICE_KEY } from "../api/client";
 import type { RegisteredMe } from "../device/DeviceGate";
 import { BROWSER_DEVICE_KEY } from "../machines/browserOn";
 import { LIMITS, makeDevice, makeMe } from "../test/factories";
+import { captureInstallPrompt } from "../lib/standalone";
+import { INSTALL_HINT } from "../api/deliveries";
 import { Settings } from "./Settings";
 
 const ME: RegisteredMe = {
@@ -203,4 +205,24 @@ test("Settings shows the Claude connector section and BrowserOn never lists the 
   const options = [...screen.getByRole("combobox", { name: "This browser is on" }).querySelectorAll("option")];
   expect(options.map((o) => o.textContent)).toEqual(["Not on a machine", "lark-dev", "thinkpad"]);
   expect(options.map((o) => o.value)).not.toContain(connector.id);
+});
+
+describe("Install as an app", () => {
+  test("says how to install until the browser offers its own dialog, then offers Install Drop once", async () => {
+    captureInstallPrompt();
+    render(<Settings me={ME} devices={DEVICES} devicesError={false} onRetryDevices={() => {}} onRenamed={() => {}} onDeviceChanged={() => {}} />);
+    expect(screen.getByText(INSTALL_HINT)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Install Drop" })).toBeNull();
+
+    const offer = Object.assign(new Event("beforeinstallprompt", { cancelable: true }), { prompt: vi.fn(async () => {}) });
+    act(() => {
+      window.dispatchEvent(offer);
+    });
+    expect(offer.defaultPrevented).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Install Drop" }));
+    expect(offer.prompt).toHaveBeenCalledTimes(1);
+    // The browser's offer is used once.
+    expect(screen.queryByRole("button", { name: "Install Drop" })).toBeNull();
+    expect(screen.getByText(INSTALL_HINT)).toBeVisible();
+  });
 });

@@ -95,6 +95,52 @@ function inFolder(path: string, file: File): File {
 const hangUntilAborted = (_path: string, init: RequestInit) =>
   new Promise<Response>((_, fail) => init.signal?.addEventListener("abort", () => fail(init.signal?.reason)));
 
+test("sendFiles_reports_outcome", async () => {
+  // The share outbox's files: sent, refused by the server or here, cancelled, or to be tried again.
+  let answer = 201;
+  serve(async (path, init) => {
+    if (path === "/blobs/check") return json(200, { present: JSON.parse(init.body as string).sha256 });
+    return answer === 201 ? json(201, item({ kind: "files" })) : json(answer, { error: { code: "x", message: `Answered ${answer}.` } });
+  });
+  const onSent = vi.fn();
+  const handle: { current: ComposerApi | null } = { current: null };
+  render(<Composer limits={LIMITS} signedOut={false} onSent={onSent} handle={handle} />);
+  const feed: Target = { kind: "feed" };
+  const files = () => [new File(["a"], "a.txt"), new File(["b"], "b.txt")];
+
+  let outcome: Promise<string> | undefined;
+  act(() => {
+    outcome = handle.current!.sendFiles(files(), feed);
+  });
+  // A pending card shows, as for picked files.
+  expect(screen.getByTestId("pending-card")).toHaveTextContent("2 files");
+  expect(await outcome).toBe("sent");
+  expect(onSent).toHaveBeenCalledTimes(1);
+
+  answer = 400;
+  expect(await act(() => handle.current!.sendFiles(files(), feed))).toBe("refused");
+  answer = 503;
+  expect(await act(() => handle.current!.sendFiles(files(), feed))).toBe("retry");
+  answer = 428;
+  expect(await act(() => handle.current!.sendFiles(files(), feed))).toBe("retry");
+  // Refused here, before any byte is sent.
+  expect(await act(() => handle.current!.sendFiles([bigFile("huge.bin", 200 * 1024 * 1024)], feed))).toBe("refused");
+  expect(await act(() => handle.current!.sendFiles([], feed))).toBe("refused");
+});
+
+test("a shared upload the owner cancels counts as refused", async () => {
+  serve(hangUntilAborted);
+  const handle: { current: ComposerApi | null } = { current: null };
+  render(<Composer limits={LIMITS} signedOut={false} onSent={() => {}} handle={handle} />);
+  let outcome: Promise<string> | undefined;
+  act(() => {
+    outcome = handle.current!.sendFiles([new File(["a"], "a.txt")], { kind: "feed" });
+  });
+  fireEvent.click(within(screen.getByTestId("pending-card")).getByRole("button", { name: /Cancel/ }));
+  expect(await outcome).toBe("refused");
+});
+
+
 test("a selection spanning two folders is sent as two items, each with its own card", async () => {
   const posted: unknown[] = [];
   serve(async (path, init) => {

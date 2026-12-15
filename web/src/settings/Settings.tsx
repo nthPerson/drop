@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from "react";
 import { api, SignedOutError } from "../api/client";
-import { BROWSER_ON_HINT, DEVICES_LOAD_FAILED } from "../api/deliveries";
+import { BROWSER_ON_HINT, DEVICES_LOAD_FAILED, INSTALL_HINT } from "../api/deliveries";
 import { ApiError, type Device, type DeviceInfo } from "../api/types";
 import type { RegisteredMe } from "../device/DeviceGate";
 import { byName } from "../lib/names";
+import { isStandalone, useInstall } from "../lib/standalone";
 import { adoptMachine, leaveMachine } from "../machines/browserOn";
 import { StorageMeter } from "../ui/StorageMeter";
 import { AddMachine } from "./AddMachine";
@@ -46,6 +47,7 @@ export function Settings({ me, devices, devicesError, onRetryDevices, onRenamed,
               onDeviceChanged={onDeviceChanged}
             />
           )}
+          {!isStandalone() && <Install />}
         </section>
         <AddMachine />
         <Connector />
@@ -58,6 +60,25 @@ export function Settings({ me, devices, devicesError, onRetryDevices, onRenamed,
         </section>
       </div>
     </main>
+  );
+}
+
+/** Installing Drop as an app: the browser's own dialog when it offers one, else how to. */
+function Install() {
+  const install = useInstall();
+  return (
+    <div className="settings-form">
+      <p className="settings-label">Install as an app</p>
+      {install ? (
+        <div className="field-row">
+          <button type="button" className="primary-btn" onClick={install}>
+            Install Drop
+          </button>
+        </div>
+      ) : (
+        <p className="muted settings-note">{INSTALL_HINT}</p>
+      )}
+    </div>
   );
 }
 

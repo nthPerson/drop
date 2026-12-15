@@ -8,6 +8,8 @@ from drop.server.guards import CSP
 
 INDEX = "<!doctype html><title>Drop</title><script type=module src=/assets/app-abc123.js></script>"
 SCRIPT = "console.log('drop');"
+SW = "self.addEventListener('fetch', () => {});"
+MANIFEST = '{"name": "Drop", "start_url": "/"}'
 
 
 @pytest.fixture
@@ -17,6 +19,8 @@ def web_dist(tmp_path):
     (dist / "index.html").write_text(INDEX)
     (dist / "assets" / "app-abc123.js").write_text(SCRIPT)
     (dist / "favicon.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+    (dist / "sw.js").write_text(SW)
+    (dist / "manifest.webmanifest").write_text(MANIFEST)
     return dist
 
 
@@ -63,6 +67,32 @@ def test_plain_file_is_served(web_client):
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("image/svg+xml")
     assert "<svg" in r.text
+
+
+def test_sw_and_manifest_no_cache(web_client):
+    # A browser checks for a new worker and manifest on its own schedule: neither may sit in a cache
+    # unchecked, or an update (and a fix to the worker's rules) would never be picked up.
+    sw = web_client.get("/sw.js")
+    assert sw.status_code == 200
+    assert sw.text == SW
+    assert sw.headers["cache-control"] == "no-cache"
+    # A worker script must be served as JavaScript (Windows' registry can say text/plain).
+    assert sw.headers["content-type"].startswith("text/javascript")
+    manifest = web_client.get("/manifest.webmanifest")
+    assert manifest.status_code == 200
+    assert manifest.headers["cache-control"] == "no-cache"
+
+
+def test_manifest_content_type(web_client):
+    r = web_client.get("/manifest.webmanifest")
+    assert r.headers["content-type"].startswith("application/manifest+json")
+    assert r.json()["name"] == "Drop"
+
+
+def test_sw_is_only_at_the_root(web_client):
+    # Only `/sw.js` is the worker; the same name elsewhere is the app's shell, as any unknown path.
+    r = web_client.get("/assets/sw.js")
+    assert r.status_code == 404
 
 
 def test_unknown_api_path_is_json_404(web_client):

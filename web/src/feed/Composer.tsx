@@ -38,6 +38,7 @@ import {
   type Target,
 } from "../picker/target";
 import { ignoreRepeatedPress, ToPicker } from "../picker/ToPicker";
+import { sendOutcome, type SendOutcome } from "../share/outbox";
 import { ChevronDownIcon } from "../ui/icons";
 import { dragKind, type ComposerApi } from "./ComposerContext";
 import { PendingCard } from "./PendingCard";
@@ -115,6 +116,12 @@ function refusal(group: SelectionGroup, limits: ServerLimits): string | null {
     return `That's over the ${formatBytes(limits.max_item_bytes)} limit.`;
   }
   return null;
+}
+
+/** All refused: refused. Any to try again: retry (a share is then sent again whole). Else sent. */
+function overall(outcomes: SendOutcome[]): SendOutcome {
+  if (outcomes.every((o) => o === "refused")) return "refused";
+  return outcomes.includes("retry") ? "retry" : "sent";
 }
 
 /** Coarse pointers are phones and tablets, where folder picking is not offered. */
@@ -210,22 +217,20 @@ export function Composer({
   /**
    * Sends a selection as one item per top-level folder plus one for the loose files, leaving out
    * what the skip list names, each to `to`. A group the server would refuse is not sent; the first
-   * refusal shows.
+   * refusal shows. Settles with how the whole selection ended (`sendFiles`).
    */
-  function start(to: Target, picked: PendingEntry[], emptyDirs: string[], walkSkipped: string[] = []) {
+  function start(to: Target, picked: PendingEntry[], emptyDirs: string[], walkSkipped: string[] = []): Promise<SendOutcome> {
     const { entries, skipped } = skipDefaults(picked);
     const groups = groupSelection(entries, emptyDirs, [...walkSkipped, ...skipped]);
-    if (groups.length === 0) return;
+    if (groups.length === 0) return Promise.resolve("refused");
     onFiles?.();
     setGone(null);
     const refusals = groups.map((g) => refusal(g, limits));
     setError(refusals.find((r) => r !== null) ?? null);
-    groups.forEach((group, i) => {
-      if (refusals[i] === null) send(group, to);
-    });
+    return Promise.all(groups.map((group, i) => (refusals[i] === null ? send(group, to) : ("refused" as const)))).then(overall);
   }
 
-  function send(group: SelectionGroup, to: Target) {
+  function send(group: SelectionGroup, to: Target): Promise<SendOutcome> {
     const total = group.entries.reduce((sum, x) => sum + x.file.size, 0);
     const key = nextKey.current++;
     const controller = new AbortController();
@@ -248,7 +253,7 @@ export function Composer({
       if (timer === undefined) timer = setTimeout(showProgress, Math.max(0, lastShown + PROGRESS_INTERVAL_MS - Date.now()));
     };
 
-    sendEntries(group.entries, group.kind, {
+    return sendEntries(group.entries, group.kind, {
       chunkBytes: limits.chunk_bytes,
       signal: controller.signal,
       emptyDirs: group.emptyDirs,
@@ -256,14 +261,18 @@ export function Composer({
       onProgress,
     })
       .then(
-        (item) => {
+        (item): SendOutcome => {
           setPending((list) => list.filter((x) => x.key !== key));
           if (group.skipped.length > 0) setNotices((list) => [...list, { key, name, skipped: group.skipped }]);
           onSent(item);
+          return "sent";
         },
-        (e: unknown) => {
-          // A cancelled upload is already gone from the list and reports nothing.
-          if (!controller.signal.aborted) update(key, { error: failure(e, to) });
+        (e: unknown): SendOutcome => {
+          // A cancelled upload is already gone from the list and reports nothing; the owner chose
+          // not to send it.
+          if (controller.signal.aborted) return "refused";
+          update(key, { error: failure(e, to) });
+          return sendOutcome(e);
         },
       )
       .finally(() => clearTimeout(timer));
@@ -315,7 +324,7 @@ export function Composer({
 
   const onPicked = (e: ChangeEvent<HTMLInputElement>) => {
     const input = e.currentTarget;
-    if (input.files) start(target, entriesFromFileList(input.files), []);
+    if (input.files) void start(target, entriesFromFileList(input.files), []);
     input.value = ""; // so picking the same file again fires `change`
   };
 
@@ -328,7 +337,7 @@ export function Composer({
     const files = e.clipboardData?.files;
     if (!files || files.length === 0) return;
     e.preventDefault();
-    start(target, entriesFromFileList(files), []);
+    void start(target, entriesFromFileList(files), []);
   });
 
   /** The files and folders of a drop, sent to `to`; read from `dt` before the drop event ends. */
@@ -340,7 +349,7 @@ export function Composer({
         () => setError(DROP_UNREADABLE),
       );
     } else {
-      start(to, entriesFromFileList(dt.files), []);
+      void start(to, entriesFromFileList(dt.files), []);
     }
   }
 
@@ -350,7 +359,11 @@ export function Composer({
   // calls the current `receive` and `choose`.
   useLayoutEffect(() => {
     if (!handle) return;
-    handle.current = { sendDropped: receive, setTarget: choose };
+    handle.current = {
+      sendDropped: receive,
+      setTarget: choose,
+      sendFiles: (files, to) => start(to, entriesFromFileList(files), []),
+    };
     return () => {
       handle.current = null;
     };

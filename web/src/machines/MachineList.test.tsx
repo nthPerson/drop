@@ -34,7 +34,7 @@ function list(over: Partial<Parameters<typeof MachineList>[0]> = {}) {
 
 /** The desktop sidebar's list: drop targets, inside a composer that records what it is given. */
 function dropList(over: Partial<Parameters<typeof MachineList>[0]> = {}) {
-  const composer: ComposerApi = { sendDropped: vi.fn(), setTarget: vi.fn() };
+  const composer: ComposerApi = { sendDropped: vi.fn(), setTarget: vi.fn(), sendFiles: vi.fn() };
   const props = { id: "test", me: ME, devices: DEVICES, error: false, onRetry: vi.fn(), onNavigate: vi.fn(), dropTargets: true, ...over };
   render(
     <ComposerContext value={composer}>

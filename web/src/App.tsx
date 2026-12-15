@@ -7,6 +7,7 @@ import { ComposerContext, useComposerBridge } from "./feed/ComposerContext";
 import { Feed } from "./feed/Feed";
 import { onSeenRecorded } from "./feed/useSeen";
 import { useRoute } from "./lib/route";
+import { goHome, isStandalone } from "./lib/standalone";
 import { useWide } from "./lib/useWide";
 import { leaveMachine } from "./machines/browserOn";
 import { MachinePage } from "./machines/MachinePage";
@@ -16,10 +17,13 @@ import { Settings } from "./settings/Settings";
 import { MenuSheet } from "./shell/MenuSheet";
 import { PhoneBar } from "./shell/PhoneBar";
 import { Sidebar, VIEW_TITLES, type ShellView } from "./shell/Sidebar";
-import { Toast } from "./ui/Toast";
+import { drainOutbox, feedSink, pageOutbox } from "./share/outbox";
+import { showToast, Toast } from "./ui/Toast";
 
 const isPinned = (item: Item) => item.pinned;
 const PINNED_EMPTY = "Nothing is pinned. Pin an item to keep it past 30 days.";
+/** A share Drop could not take is said for longer than a "Copied". */
+const SHARE_TOAST_MS = 6000;
 
 export function App() {
   const [signedOut, setSignedOut] = useState(false);
@@ -50,11 +54,18 @@ export function App() {
 }
 
 function SignedOutBanner() {
+  // In a browser, a new tab keeps this page, and any upload in progress, alive while Access signs
+  // in. The installed app signs in in place: a new window would be the browser, with its own
+  // cookies. Shares waiting in the outbox are sent once the app is back.
+  const standalone = isStandalone();
   return (
     <div className="banner" role="alert">
-      <span>You're signed out. Uploads pause until you sign in again.</span>
-      {/* A new tab keeps this page, and any upload in progress, alive while Access signs in. */}
-      <button type="button" className="primary-btn" onClick={() => window.open("/", "_blank")}>
+      <span>
+        {standalone
+          ? "You're signed out. Uploads in progress start again after you sign in."
+          : "You're signed out. Uploads pause until you sign in again."}
+      </span>
+      <button type="button" className="primary-btn" onClick={() => (standalone ? goHome() : window.open("/", "_blank"))}>
         Sign in again
       </button>
     </div>
@@ -134,6 +145,23 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
     if (localStorage.getItem(DEVICE_KEY) === me.device.id) setDevice(leaveMachine(devices));
     else followDevice();
   }, [devices, me.device, setDevice, followDevice]);
+
+  // Shares from other apps wait in the outbox (the service worker's share target) until a page with a
+  // device sends them, to the feed: now, and whenever the app comes back to the front.
+  const composerApi = composer.api;
+  useEffect(() => {
+    const sink = feedSink(composerApi, (message) => showToast(message, SHARE_TOAST_MS));
+    const drain = () => {
+      if (document.visibilityState !== "visible") return;
+      pageOutbox().then(
+        (store) => drainOutbox(store, sink).catch(() => {}),
+        () => {}, // no IndexedDB: nothing can have been shared
+      );
+    };
+    drain();
+    document.addEventListener("visibilitychange", drain);
+    return () => document.removeEventListener("visibilitychange", drain);
+  }, [composerApi]);
 
   // An item address keeps the list it was opened from mounted (and scrolled) under the preview.
   const previewId = route.view === "item" ? route.id : null;
