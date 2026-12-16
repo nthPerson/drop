@@ -2,6 +2,8 @@ import time
 
 import pytest
 
+from drop.server import search
+
 GOOD = {"aud": "AUD", "iss": "https://team.cloudflareaccess.com", "email": "Owner@Example.com"}
 
 def test_valid_token(access_client, access_keys):
@@ -177,7 +179,9 @@ def test_me_in_dev_mode(client):
         "used_bytes": 0, "expiry_days": 30,
         # the manifest rules the web app checks before uploading (drop.common.paths)
         "max_manifest_entries": 10000, "max_path_depth": 32, "max_segment_bytes": 255,
-        "web_url": "https://drop.test"},
+        "web_url": "https://drop.test",
+        # how a search is answered (test_search checks which, against the probe)
+        "search": search.mode()},
         "counts": {"pinned": 0, "unread": 0}}
 
 

@@ -482,3 +482,90 @@ def test_refused_unpin_appends_nothing(conn, events, settings, dclient):
         items.set_pinned(conn, events, settings, it["id"], False, now_utc(), new_id(),
                          only_if_pinned_by=new_id())
     assert conn.execute("SELECT count(*) FROM events WHERE seq > ?", (mark,)).fetchone()[0] == 0
+
+
+# --- search: q and count (drop.server.search) -----------------------------------------------------
+
+
+def _ids(c, **params):
+    r = c.get("/api/v1/items", params=params)
+    assert r.status_code == 200, r.text
+    return [i["id"] for i in r.json()["items"]]
+
+
+def test_list_q_filters_route(dclient):
+    a = _text(dclient, "Quarterly budget review")["id"]
+    b = _text(dclient, "budget only")["id"]
+    _text(dclient, "something else")
+    assert _ids(dclient, q="budget") == [b, a]
+    assert _ids(dclient, q="BUDGET quarterly") == [a]  # every word, case ignored
+    assert _ids(dclient, q="budget nothing") == []
+    assert _ids(dclient, q="  review  ") == [a]
+
+
+def test_list_q_bad_is_422(dclient):
+    for q, message in (("", "A search is 1 to 200 characters."),
+                       ("   ", "A search is 1 to 200 characters."),
+                       ("x" * 201, "A search is 1 to 200 characters."),
+                       (" ".join("abcdefghi"), "A search has at most 8 words."),
+                       ("a\x00b", "A search has no control characters."),
+                       ("abc\u202e", "A search has no control characters.")):
+        r = dclient.get("/api/v1/items", params={"q": q})
+        assert (r.status_code, r.json()["error"]) == (422, {"code": "bad_q", "message": message})
+    # Bytes that are not UTF-8 arrive replaced, never as a lone surrogate, and never fail.
+    r = dclient.get("/api/v1/items?q=a%ED%A0%80bc")
+    assert r.status_code == 200, r.text
+
+
+def test_count_true_gives_total_ignoring_cursor(dclient):
+    ids = [_text(dclient, f"counted {i}")["id"] for i in range(5)]
+    _text(dclient, "not this one")
+    page = dclient.get("/api/v1/items", params={"q": "counted", "limit": 2,
+                                                "count": "true"}).json()
+    assert set(page) == {"items", "next_before", "total"}
+    assert page["total"] == 5 and len(page["items"]) == 2
+    later = dclient.get("/api/v1/items", params={"q": "counted", "limit": 2, "count": "true",
+                                                 "before": page["next_before"]}).json()
+    assert later["total"] == 5 and [i["id"] for i in later["items"]] == ids[2:0:-1]
+    every = dclient.get("/api/v1/items", params={"count": "true", "limit": 1}).json()
+    assert every["total"] == 6
+
+
+def test_no_total_without_count(dclient):
+    _text(dclient, "x")
+    for params in ({}, {"q": "x"}, {"count": "false"}):
+        assert set(dclient.get("/api/v1/items", params=params).json()) == {"items", "next_before"}
+
+
+def test_q_and_kind_from_pinned_combine(app, dclient, device):
+    from starlette.testclient import TestClient
+
+    link = _text(dclient, "https://example.com/budget")["id"]
+    pinned = _text(dclient, "budget pinned", pin=True)["id"]
+    plain = _text(dclient, "budget plain")["id"]
+    other = dclient.post("/api/v1/devices",
+                         json={"name": "Other browser", "kind": "browser", "platform": "test"})
+    with TestClient(app, headers={"Origin": "https://drop.test",
+                                  "X-Drop-Device": other.json()["id"]}) as theirs:
+        _text(theirs, "budget theirs")
+    assert _ids(dclient, q="budget", kind="link") == [link]
+    assert _ids(dclient, q="budget", pinned="true") == [pinned]
+    assert _ids(dclient, q="budget", **{"from": device["id"]}) == [plain, pinned, link]
+    assert _ids(dclient, q="budget plain", kind="text", pinned="false",
+                since="2000-01-01T00:00:00Z") == [plain]
+    page = dclient.get("/api/v1/items", params={"q": "budget", "kind": "text",
+                                                "count": "true"}).json()
+    assert page["total"] == 3
+
+
+def test_me_server_says_search_mode(dclient):
+    import sqlite3
+
+    from drop.server import search
+
+    probe = sqlite3.connect(":memory:")
+    try:
+        expected = "fts" if search._fts_works(probe) else "like"
+    finally:
+        probe.close()
+    assert dclient.get("/api/v1/me").json()["server"]["search"] == expected == search.mode()

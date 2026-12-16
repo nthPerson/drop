@@ -26,7 +26,7 @@ from typing import Any
 from drop.common.ids import is_id
 from drop.common.timeutil import now_utc, to_iso
 from drop.server import blobs as blob_fs
-from drop.server import db, deliveries, enrollment, uploads
+from drop.server import db, deliveries, enrollment, search, uploads
 from drop.server.blobs import BlobStore, is_sha256
 from drop.server.events import EventLog
 
@@ -75,6 +75,7 @@ def _expire(conn: sqlite3.Connection, events: EventLog, now: datetime) -> tuple[
         for item_id in ids:
             conn.execute("UPDATE items SET deleted_at = ? WHERE id = ?", (to_iso(now), item_id))
             events.append("item.expired", item_id=item_id, actor="sweeper")
+        search.forget_tx(conn, ids)
         ended = deliveries.end_open_tx(
             conn, events, item_ids=ids, status="expired", code="item_expired",
             message="The item expired before the machine came online.", now=now,
@@ -92,10 +93,12 @@ def _purge(conn: sqlite3.Connection, now: datetime) -> int:
     # item_entries and item_seen go with their item (ON DELETE CASCADE); its deliveries stay,
     # with item_id NULL (ON DELETE SET NULL), so a notice can still name the item.
     with db.tx(conn):
-        return conn.execute(
+        purged = conn.execute(
             "DELETE FROM items WHERE deleted_at IS NOT NULL AND deleted_at <= ?",
             (to_iso(now - PURGE_AFTER),),
         ).rowcount
+        search.prune_tx(conn)  # also any row a process without the index left behind
+        return purged
 
 
 def _purge_deliveries(conn: sqlite3.Connection, now: datetime) -> int:
