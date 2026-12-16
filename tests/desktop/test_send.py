@@ -119,6 +119,18 @@ def test_feed_opens_the_web_url_and_starts_the_tray(tmp_path):
                     launch=m.launch, toaster=toaster, python=m.python) == 1
 
 
+def test_feed_opens_only_past_the_gate(tmp_path, monkeypatch):
+    """Review M3: whatever `feed_url` gives, `dropw feed` opens it only when
+    `actions.may_shell_open` says so."""
+    m = Machine(tmp_path)
+    opened = []
+    monkeypatch.setattr(feed, "feed_url", lambda config_dir: "file:///C:/Windows/x.exe")
+    assert feed.run(["--config-dir", str(m.cfg), "--no-toast"], environ=m.environ,
+                    shell_open=opened.append, launch=m.launch, toaster=FakeToaster(),
+                    python=m.python) == 5
+    assert opened == []
+
+
 def test_send_output_is_one_json_object():
     out = io.StringIO()
     assert real_cli_main(["send", "--json", "--"], environ={}, stdin=io.StringIO(""),

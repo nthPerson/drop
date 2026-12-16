@@ -48,6 +48,10 @@ MIN_SERVER_VERSION = (0, 3, 0)
 NOTIFIES_SERVER_VERSION = (0, 6, 0)  # the first server that accepts `notifies` in the report
 PAUSE_POLL_S = 2  # while paused, look at the flag this often
 MACHINES_S = 300  # while listening, give the hooks the device list at most this often
+# On Windows a reader of `status.json` (the tray, `drop doctor`) makes its replace fail: a write
+# is tried this often, this far apart, as `drop.desktop.recent.record` does.
+STATUS_TRIES = 10
+STATUS_WAIT_S = 0.05
 MAX_WEB_URL = 200
 # An `http(s)` origin: a host name or address, an optional port, no user, path, query or
 # fragment (one trailing `/` is dropped first).
@@ -178,6 +182,8 @@ class Agent:
         self._next_machines = float("-inf")  # when the hooks are next given the device list
         self._marked_paused = False  # the status file says paused
         self._web_url: str | None = None  # as last recorded in this run's status file
+        self._unwritten: dict[str, Any] = {}  # the fields of status writes that failed
+        self.status_wait: Callable[[float], Any] = time.sleep  # between tries of a status write
         self._next_paused_check = float("-inf")  # while paused: when `/me` may be asked again
         self._reported_claim: str | None = None  # the claim whose receipt was reported last
         api.on_renew = self._beat  # a long write renews its claim every 30 s: a sign of life
@@ -195,7 +201,7 @@ class Agent:
         reconnect that followed a failure), so `notifies` always follows the version of the
         server the report goes to."""
         self.stopped_by, self._standing, self._stop_event = None, None, stop
-        self._started_at, self._begun = now_utc(), False
+        self._started_at, self._begun, self._unwritten = now_utc(), False, {}
         self._marked_paused, self._web_url = False, None
         self._next_paused_check = float("-inf")
         self._status(connected=False, connected_since=None, last_error=None, paused=False)
@@ -575,18 +581,30 @@ class Agent:
 
     def _status(self, **fields: Any) -> bool:
         """Sets `fields` and the heartbeat in the status file. Until a write has succeeded, each
-        one carries the run's own fields too (`started_at` begins a new run). A write that fails
-        (on Windows a reader holding the file makes the replace fail) is skipped: False."""
-        fields["heartbeat_at"] = now_utc()
+        one carries the run's own fields too (`started_at` begins a new run). On Windows a reader
+        holding the file makes the replace fail: it is tried `STATUS_TRIES` times. A write that
+        still fails returns False, and its fields go into the next write, so a one-shot field
+        (`connected`, `web_url`, `paused`) is never lost."""
+        fields = {**self._unwritten, **fields, "heartbeat_at": now_utc()}
         if not self._begun:
             fields = {"pid": os.getpid(), "version": VERSION, "runs_as": self.runs_as,
                       "started_at": self._started_at, "problems": list(self.policy.problems),
                       **fields}
-        try:
-            write_status(self.status_path, **fields)
-        except OSError as error:
-            log.warning("status file not written (%s)", type(error).__name__)
-            return False
-        self._begun = True
+        for attempt in range(STATUS_TRIES):
+            try:
+                write_status(self.status_path, **fields)
+                break
+            except PermissionError as error:
+                if attempt == STATUS_TRIES - 1:
+                    return self._unwritten_status(fields, error)
+                self.status_wait(STATUS_WAIT_S)
+            except OSError as error:
+                return self._unwritten_status(fields, error)
+        self._begun, self._unwritten = True, {}
         self._next_heartbeat = self.clock() + HEARTBEAT_S
         return True
+
+    def _unwritten_status(self, fields: dict[str, Any], error: OSError) -> bool:
+        log.warning("status file not written (%s)", type(error).__name__)
+        self._unwritten = {k: v for k, v in fields.items() if k != "heartbeat_at"}
+        return False

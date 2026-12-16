@@ -103,11 +103,14 @@ def _uri(action: str, arrival: Arrival) -> str:
     return f"nth-drop:{action}?d={arrival.delivery}&k={arrival.key}"
 
 
-def arrival_toast(arrival: Arrival, open_kind: str, *, recorded: bool = True) -> str:
+def arrival_toast(arrival: Arrival, open_kind: str, *, recorded: bool = True,
+                  resolved: bool = True) -> str:
     """The toast for `arrival`. A folder delivery offers Open only when `open_kind` is "open"
     (`actions.open_kind`, judged again at the click), and Show in folder; its body click shows
-    it. A notice of a text offers Copy and Open in Drop, of a link Open link and Copy, of anything
-    else Open in Drop; its body click opens the item in Drop. With `recorded` False (the arrival
+    it. With `resolved` False (`actions.resolve` refused what was saved, so both would fail at
+    the click) it offers neither, and its body click opens the item in Drop. A notice of a text
+    offers Copy and Open in Drop, of a link Open link and Copy, of anything else Open in Drop;
+    its body click opens the item in Drop. With `recorded` False (the arrival
     could not be written to `recent.json`, where every button would look for it) the toast has
     no buttons and no body click.
 
@@ -126,6 +129,8 @@ def arrival_toast(arrival: Arrival, open_kind: str, *, recorded: bool = True) ->
         buttons = [("Open", _uri("open", arrival))] if open_kind == "open" else []
         buttons.append(("Show in folder", _uri("show", arrival)))
         launch = _uri("show", arrival)
+        if not resolved:
+            buttons, launch = [], _uri("item", arrival)
     else:
         body = arrival.label
         if arrival.kind == "text":

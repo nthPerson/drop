@@ -59,6 +59,7 @@ ICO_NAME, PNG_NAME = "drop.ico", "drop.png"
 DEFAULT_HOTKEY = "CTRL+ALT+D"
 HOTKEY = re.compile(r"(?i)(ctrl\+alt|ctrl\+shift|alt\+shift|ctrl\+alt\+shift)\+"
                     r"([a-z0-9]|f([1-9]|1[0-2]))")
+SHORTCUT_TIMEOUT_S = 60  # one PowerShell writing shortcuts; past it, a failure
 TRAY_CLASS = "NthDropTray"
 TRAY_WAIT_S = 10.0
 PROTOCOL_KEY = "Software\\Classes\\nth-drop"
@@ -372,15 +373,17 @@ def _desktop_dir(layout: Layout) -> Path:
 def write_shortcuts(run: Callable[..., subprocess.CompletedProcess], powershell: str,
                     system_dir: str, specs: Sequence[ShortcutSpec]) -> bool:
     """Writes `specs`, `MAX_SHORTCUTS_PER_SCRIPT` to a PowerShell process, without a window;
-    False at the first that fails."""
+    False at the first that fails or runs past `SHORTCUT_TIMEOUT_S` (`subprocess.run` ends
+    it), so a hung PowerShell never holds the agent's loop or the manifest's lock."""
     specs = list(specs)
     for start in range(0, len(specs), MAX_SHORTCUTS_PER_SCRIPT):
         script = shortcuts_script(specs[start:start + MAX_SHORTCUTS_PER_SCRIPT])
         try:
             done = run([powershell, "-NoProfile", "-NonInteractive", "-Command", script],
                        cwd=system_dir, capture_output=True, text=True, errors="replace",
-                       check=False, creationflags=CREATE_NO_WINDOW)  # the OEM code page
-        except OSError:
+                       check=False, creationflags=CREATE_NO_WINDOW,  # the OEM code page
+                       timeout=SHORTCUT_TIMEOUT_S)
+        except (OSError, subprocess.TimeoutExpired):
             return False
         if done.returncode != 0:
             return False

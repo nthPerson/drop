@@ -6,18 +6,31 @@ import io
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import httpx
 import pytest
-from install_helpers import FakeRegistry, FakeRun, Machine, UndecodableRun, devices
+from desktop_helpers import FakeSeams, FakeToaster, claimed
+from install_helpers import (
+    FakeRegistry,
+    FakeRun,
+    Machine,
+    UndecodableRun,
+    command_line_to_argv,
+    devices,
+    real_command_line_to_argv,
+)
 
+import drop.cli.main
+import drop.desktop.__main__ as dropw
 from drop.agent.files import agent_files
 from drop.agent.lock import AgentLock
+from drop.agent.status import write_status
 from drop.cli import cmd_desktop
 from drop.cli.errors import CliError
 from drop.cli.main import main
-from drop.desktop import install, sendto
+from drop.desktop import actions, handle, install, recent, sendto, toast, win32
 
 ARROW = "Drop \u2192 "
 
@@ -44,6 +57,11 @@ def drop_cli(monkeypatch):
         return code, json.loads(out.getvalue())
 
     return run
+
+
+def _manifest(m: Machine) -> dict:
+    """The manifest as written: UTF-8 (`Drop \u2192 ...`), whatever the locale's encoding."""
+    return json.loads(m.manifest.read_text(encoding="utf-8"))
 
 
 def _cmd(*command, cfg):
@@ -111,6 +129,93 @@ def test_protocol_command_ends_with_dashdash_quoted_percent1(tmp_path):
         assert (e.value.code, e.value.exit_code) == ("unsafe_path", 5)
 
 
+def _split(line: str) -> list[str]:
+    """`line` as Windows hands it to the program; on Windows also checked against Windows' own
+    `CommandLineToArgvW`."""
+    argv = command_line_to_argv(line)
+    if sys.platform == "win32":
+        assert argv == real_command_line_to_argv(line), line
+    return argv
+
+
+SPLITS = {r'"C:\p y\pythonw.exe" -P a': ["C:\\p y\\pythonw.exe", "-P", "a"],
+          r'prog a\\\"b "c d" e\f': ["prog", 'a\\"b', "c d", "e\\f"],
+          r'prog "a\\" b': ["prog", "a\\", "b"], r'prog "x\"': ["prog", 'x"'],
+          r'prog "a""b"': ["prog", 'a"b'], r'prog "" x': ["prog", "", "x"],
+          r'prog a"b c"d': ["prog", "ab cd"], "prog  a\t b ": ["prog", "a", "b"]}
+
+
+def test_the_splitter_splits_as_windows_does():
+    for line, expected in SPLITS.items():
+        assert _split(line) == expected, line
+
+
+def test_protocol_command_reaches_handle(tmp_path, monkeypatch):
+    """Review M4: the registry's command with a URI for `%1`, split as Windows splits it, runs
+    `dropw handle` with that URI intact after the command's own options (a configuration folder
+    holding a space). A hostile URI never adds an option before `--`: it is refused (exit 1)."""
+    m = Machine(tmp_path, config_name="my cfg")
+    layout = m.layout()
+    cfg = layout.config_dir
+    arrival = recent.arrival_for(claimed(mode="notify", kind="link", root=None), None)
+    recent.record(agent_files(cfg).recent, arrival)
+    write_status(agent_files(cfg).status, web_url="https://drop.example.com")
+    seams, got, real_run = FakeSeams(), [], handle.run
+    monkeypatch.setattr(win32, "seams", lambda: seams)
+    monkeypatch.setattr(handle, "run", lambda argv, **kw: got.append(list(argv))
+                        or real_run(argv, **kw))
+    command = install.protocol_command(layout)
+    own = ["--config-dir", str(cfg), "--token-store", "file", "--"]
+
+    def launch(uri: str) -> tuple[int, list[str]]:
+        argv = _split(command.replace("%1", uri))  # Windows puts the URI in place of %1
+        assert argv[:4] == [str(layout.target), "-P", "-m", "drop.desktop"]
+        got.clear()
+        return dropw.main(argv[4:], environ={}, platform="win32"), got[0]
+
+    good = actions.uri("item", arrival.delivery, arrival.key)
+    assert launch(good) == (0, [*own, good])
+    assert seams.calls == [("shell_open", f"https://drop.example.com/#/item/{arrival.item}")]
+    for uri in (good + " x", good + "%", good.replace("k=", "k=%1"), good + "&k=0",
+                "nth-drop:feed %USERPROFILE%"):  # a space, `%`, `&`: intact, then refused
+        assert launch(uri) == (1, [*own, uri]), uri
+    for uri in (good + '" --config-dir "' + str(tmp_path / "evil"), good + "\\",
+                'nth-drop:feed\\" --token-store file', good + '"'):  # a quote, a backslash
+        code, argv = launch(uri)
+        assert code == 1 and argv[:len(own)] == own, uri
+    assert len(seams.calls) == 1
+
+
+SENT_NAMES = ["100% & 'x'.txt", "-rf", "a b.txt", "\u00e9t\u00e9.txt"]
+
+
+@pytest.mark.parametrize("to", [None, "thinkpad"])
+def test_send_to_shortcut_reaches_drop_send(tmp_path, monkeypatch, to):
+    """Review M4: a Send to shortcut's target and Arguments, then the chosen files as Explorer
+    appends them (each quoted when it holds a space), split as Windows splits them: every file
+    reaches `drop send` whole, after `--`, with the shortcut's configuration."""
+    m = Machine(tmp_path, config_name="my cfg")
+    layout = m.layout()
+    spec = layout.send_spec(to)
+    paths = [str(tmp_path / "picked" / name) for name in SENT_NAMES]
+    line = " ".join([subprocess.list2cmdline([str(spec.target)]), spec.args,
+                     subprocess.list2cmdline(paths)])
+    sent = []
+
+    def cli(argv, *, environ, stdin, stdout, stderr):
+        sent.append((list(argv), environ["DROP_CONFIG_DIR"], environ["DROP_TOKEN_STORE"]))
+        stdout.write(json.dumps({"ok": True}))
+        return 0
+
+    monkeypatch.setattr(drop.cli.main, "main", cli)
+    monkeypatch.setattr(toast.Toaster, "for_windows", lambda env, config_dir: FakeToaster())
+    argv = _split(line)
+    assert argv[:4] == [str(layout.target), "-P", "-m", "drop.desktop"]
+    assert dropw.main(argv[4:], environ={}, platform="win32") == 0
+    target = ["--to", to] if to else []
+    assert sent == [(["send", "--json", *target, "--", *paths], str(layout.config_dir), "file")]
+
+
 def test_hotkey_parsed_and_normalised(machine, drop_cli):
     assert install.parse_hotkey("ctrl+alt+d") == "CTRL+ALT+D"
     assert install.parse_hotkey("Alt+Shift+f12") == "ALT+SHIFT+F12"
@@ -118,7 +223,7 @@ def test_hotkey_parsed_and_normalised(machine, drop_cli):
     code, out = drop_cli(machine, "install", "--hotkey", "ctrl+shift+9")
     assert code == 0, out
     assert out["hotkey"] == "CTRL+SHIFT+9"
-    assert json.loads(machine.manifest.read_text())["hotkey"] == "CTRL+SHIFT+9"
+    assert _manifest(machine)["hotkey"] == "CTRL+SHIFT+9"
     assert any("$s.Hotkey = 'CTRL+SHIFT+9'" in s for s in machine.run.scripts)
     code, out = drop_cli(machine, "install", "--no-hotkey")
     assert code == 0 and out["hotkey"] is None
@@ -170,7 +275,7 @@ def test_install_writes_in_order_and_starts_the_agent_with_desktop(machine, drop
     assert machine.events[-1] == ("launch", ["drop.desktop", "tray"])
     assert machine.launched[-1][-4:] == ["--config-dir", str(machine.layout().config_dir),
                                          "--token-store", "file"]
-    manifest = json.loads(machine.manifest.read_text())
+    manifest = _manifest(machine)
     assert manifest["send_to"] is True and len(manifest["shortcuts"]) == 6
     assert all(Path(p).exists() for p in manifest["shortcuts"])
 
@@ -196,7 +301,7 @@ def test_manifest_written_before_failing_step(machine, drop_cli, failing):
     expected = "shortcut_failed" if failing == "run" else "registry_failed"
     assert (code, out["error"]["code"]) == (5, expected)
     assert out["error"]["hint"] == "Run drop install again; drop uninstall removes what was written."
-    manifest = json.loads(machine.manifest.read_text())
+    manifest = _manifest(machine)
     names = [Path(p).name for p in manifest["shortcuts"]]
     assert names == ["Drop agent.lnk", "Drop tray.lnk", "Drop.lnk", "Drop clip.lnk",
                      f"{ARROW}the feed.lnk", f"{ARROW}thinkpad.lnk"]
@@ -221,7 +326,7 @@ def test_install_again_follows_a_moved_python_and_drops_stale_shortcuts(machine,
     assert str(moved / "pythonw.exe") in machine.run.scripts[-1]
     assert machine.launched[-2][0] == str(moved / "pythonw.exe")  # the agent, then the tray
     assert not any(machine.sendto.iterdir())  # Send to removed with --no-send-to
-    manifest = json.loads(machine.manifest.read_text())
+    manifest = _manifest(machine)
     assert manifest["send_to"] is False and len(manifest["shortcuts"]) == 4
     assert len(set(manifest["shortcuts"])) == 4
     assert all(Path(p).exists() for p in manifest["shortcuts"])  # what it keeps stays
@@ -246,6 +351,42 @@ def test_uninstall_removes_only_recorded(machine, drop_cli):
         assert any(p.name == kept for p in machine.cfg.iterdir()), kept
     assert recent.exists()
     assert drop_cli(machine, "uninstall")[0] == 0  # again: nothing left, still fine
+
+
+def test_a_hanging_powershell_is_shortcut_failed(machine, drop_cli):
+    """Task 4 re-review: `drop install`'s shortcuts PowerShell gets `SHORTCUT_TIMEOUT_S`; a
+    timeout is `shortcut_failed`, and the manifest's lock is free afterwards."""
+    timeouts = []
+
+    def hang(argv, **kw):
+        timeouts.append(kw.get("timeout"))
+        if len(timeouts) == 1:  # the agent's own shortcut (`StartupService`) is written
+            return machine.run(argv, **kw)
+        raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+
+    machine.seams = lambda: install.Seams(run=hang, reg=machine.reg, launch=machine.launch,
+                                          post_close=machine.post_close, python=machine.python,
+                                          sleep=lambda s: None)
+    code, out = drop_cli(machine, "install")
+    assert (code, out["error"]["code"]) == (5, "shortcut_failed")
+    assert timeouts[1:] == [install.SHORTCUT_TIMEOUT_S]
+    lock = AgentLock(machine.cfg / "desktop" / install.MANIFEST_LOCK)
+    assert lock.acquire()
+    lock.release()
+
+
+def test_uninstall_removes_the_manifest_lock_and_a_later_refresh_keeps_it_gone(machine,
+                                                                               drop_cli):
+    """Task 4 re-review: `desktop/installed.lock` goes with the folder, and an agent's refresh
+    after the uninstall (the manifest gone) does not make the folder again."""
+    assert drop_cli(machine, "install")[0] == 0
+    lock = machine.cfg / "desktop" / install.MANIFEST_LOCK
+    assert lock.exists()
+    assert drop_cli(machine, "uninstall")[0] == 0
+    assert not lock.exists() and not lock.parent.exists()
+    assert sendto.refresh(devices(machine, "desk"), machine.device_id, machine.manifest,
+                          FakeRun(), environ=machine.environ, python=machine.python) is True
+    assert not lock.parent.exists()
 
 
 def test_uninstall_closes_tray_then_agent(machine):
@@ -348,13 +489,13 @@ def test_a_refresh_during_install_is_kept(machine, drop_cli):
     machine.on_agent_start = lambda: refresh("desk")
     code, out = drop_cli(machine, "install", names=())
     assert code == 0, out
-    recorded = json.loads(machine.manifest.read_text())["shortcuts"]
+    recorded = _manifest(machine)["shortcuts"]
     assert str(desk) in recorded and desk.exists()
     assert refresh() is True and not desk.exists()  # desk retired: removed
     assert refresh("desk") is True and desk.exists()
     # Installed again, its device list still empty: the refresh keeps desk, install leaves it.
     assert drop_cli(machine, "install", names=())[0] == 0
-    assert desk.exists() and str(desk) in json.loads(machine.manifest.read_text())["shortcuts"]
+    assert desk.exists() and str(desk) in _manifest(machine)["shortcuts"]
     assert drop_cli(machine, "uninstall")[0] == 0
     assert not desk.exists() and not any(machine.sendto.iterdir())
 
@@ -395,7 +536,7 @@ def test_install_leaves_a_hand_made_send_to_shortcut(machine, drop_cli):
     code, out = drop_cli(machine, "install", names=("thinkpad", "desk"))
     assert code == 0, out
     assert hand_made.read_bytes() == b"mine" and earlier.read_bytes() == b"lnk"
-    recorded = json.loads(machine.manifest.read_text())["shortcuts"]
+    recorded = _manifest(machine)["shortcuts"]
     assert str(hand_made) not in recorded and str(earlier) in recorded
     assert drop_cli(machine, "uninstall")[0] == 0
     assert hand_made.read_bytes() == b"mine" and not earlier.exists()
@@ -415,8 +556,8 @@ def test_cleanup_compares_paths_as_windows_does(machine, drop_cli, monkeypatch):
     """Minor 4: an earlier install that spelled the folders in another case recorded the same
     files: the cleanup never deletes what this install has just written."""
     assert drop_cli(machine, "install")[0] == 0
-    recorded = json.loads(machine.manifest.read_text())["shortcuts"]
-    manifest = json.loads(machine.manifest.read_text())
+    recorded = _manifest(machine)["shortcuts"]
+    manifest = _manifest(machine)
     manifest["shortcuts"] = [p.upper() if os.sep == "\\" else p.swapcase() for p in recorded]
     machine.manifest.write_text(json.dumps(manifest), encoding="utf-8")
     unlinked = []

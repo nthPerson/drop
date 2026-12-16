@@ -502,6 +502,60 @@ def test_the_first_status_write_is_retried_as_a_new_run(agent, monkeypatch):
     assert all("started_at" not in c for c in calls[2:])
 
 
+def _held_status(monkeypatch, held):
+    """`write_status` that fails with `PermissionError` (a reader holds the file, on Windows)
+    while `held(fields)` says so; returns the status read back after each write that succeeded."""
+    written, real = [], runner.write_status
+
+    def write(path, **fields):
+        if held(fields):
+            raise PermissionError(13, "held open by a reader")
+        real(path, **fields)
+        written.append(read_status(path))
+
+    monkeypatch.setattr(runner, "write_status", write)
+    return written
+
+
+def test_a_status_write_that_fails_keeps_its_fields_for_the_next(agent, monkeypatch):
+    """Review M1: the one-shot writes of `connected` and `web_url` fail (every try); the next
+    write, a heartbeat, carries them."""
+    agent.clock, agent.status_wait = _FakeClock(), lambda seconds: None
+    monkeypatch.setattr(agent.api, "me", lambda: {"server": {
+        "version": "0.6.0", "web_url": "https://drop.example.com"}})
+    ping = SseEvent("ping", "", None)
+    _fake_stream(agent, monkeypatch, [[ping, 31, ping]])
+    # Every write after the run's first is held until the clock has moved on to the heartbeat.
+    written = _held_status(monkeypatch, lambda f: "started_at" not in f
+                           and agent.clock.now < 1031)
+    stop = threading.Event()
+    agent.sleep = lambda seconds: stop.set()
+    assert agent.run(stop) == 0
+    first, beat = written[0], written[1]
+    assert first["connected"] is False and "web_url" not in first
+    assert beat["connected"] is True and beat["connected_since"]
+    assert beat["web_url"] == "https://drop.example.com"
+
+
+def test_a_status_write_held_once_is_tried_again(agent, monkeypatch):
+    """As `recent.record`: a replace that a reader makes fail is tried again shortly."""
+    waits, tries = [], []
+    agent.status_wait = waits.append
+
+    def held(fields):
+        tries.append(1)
+        return len(tries) <= 2
+
+    written = _held_status(monkeypatch, held)
+    assert agent._status(connected=True) is True
+    assert written[-1]["connected"] is True and waits == [runner.STATUS_WAIT_S] * 2
+    tries.clear()
+    waits.clear()
+    written = _held_status(monkeypatch, lambda f: True)
+    assert agent._status(paused=True) is False
+    assert waits == [runner.STATUS_WAIT_S] * (runner.STATUS_TRIES - 1)
+
+
 def test_revocation_mid_run_ends_with_exit_3(agent, deliver_to_machine, client, conn,
                                              monkeypatch):
     me = conn.execute("SELECT id FROM devices WHERE name = 'lark-dev'").fetchone()["id"]
@@ -547,6 +601,40 @@ def test_an_error_on_one_delivery_does_not_stop_the_others(agent, deliver_to_mac
 
 
 # --- drop agent run ----------------------------------------------------------------------------
+
+
+def test_agent_run_while_paused_claims_nothing(agent_cli, enrolled_cli, policy_files,
+                                              deliver_to_machine, dclient, monkeypatch):
+    """Review M5: `drop agent pause`, then `drop agent run` (the real wiring: `paused` is the
+    flag file's `exists`) with a delivery pending: the agent waits paused and claims nothing."""
+    from drop.cli import cmd_agent
+
+    d = deliver_to_machine("a.txt", b"a")
+    assert agent_cli("agent", "pause", "--json").code == 0
+    waits = []
+
+    class Bounded(runner.Agent):  # the run's own `stop.wait`, set after three pause polls
+        def __init__(self, *args, sleep, **kwargs):
+            stop = sleep.__self__
+
+            def wait(seconds):
+                waits.append(seconds)
+                if len(waits) == 3:
+                    stop.set()
+                return stop.is_set()
+
+            super().__init__(*args, sleep=wait, **kwargs)
+
+        def _listen(self, stop):  # reached only unpaused: drain once instead of streaming
+            self.drain()
+            stop.set()
+
+    monkeypatch.setattr(cmd_agent, "Agent", Bounded)
+    r = agent_cli("agent", "run", "--json")
+    assert r.code == 0, r.out
+    assert dclient.get(f"/api/v1/deliveries/{d['id']}").json()["status"] == "pending"
+    assert waits == [runner.PAUSE_POLL_S] * 3
+    assert read_status(agent_files(policy_files.config).status)["paused"] is True
 
 
 def test_agent_run_refuses_a_second_agent(agent_cli, enrolled_cli, policy_files, agent_environ,
@@ -969,32 +1057,36 @@ def test_paused_agent_claims_nothing(agent, deliver_to_machine, dclient, monkeyp
 def test_pause_closes_stream_at_next_frame(agent, monkeypatch):
     agent.clock = _FakeClock()
     switch = _pause_switch(agent, paused=False)
-    read, closed = [], []
+    read, order = [], []
     ping = SseEvent("ping", "", None)
 
     @contextlib.contextmanager
     def stream():
         def events():
-            try:
-                for n in range(3):
-                    read.append(n)
-                    switch["paused"] = True  # paused while waiting for this frame
-                    yield ping
-            finally:
-                closed.append(True)
+            for n in range(3):
+                read.append(n)
+                switch["paused"] = True  # paused while waiting for this frame
+                yield ping
 
-        yield events()
+        # Closed as `api.stream` closes the response: when the agent leaves the `with`. (The
+        # iterator's own `finally` would run only when the last reference to it goes, which a
+        # reference cycle in the test client delays until the garbage collector runs.)
+        try:
+            yield events()
+        finally:
+            order.append("closed")
 
     monkeypatch.setattr(agent.api, "stream", stream)
     stop = threading.Event()
 
     def sleep(seconds):
         agent.sleeps.append(seconds)
+        order.append("sleep")
         stop.set()
 
     agent.sleep = sleep
     assert agent.run(stop) == 0
-    assert read == [0] and closed == [True]  # the stream ended after the one frame
+    assert read == [0] and order == ["closed", "sleep"]  # the stream ended after the one frame
     assert agent.sleeps == [runner.PAUSE_POLL_S]  # no back-off: a pause is not a failure
 
 

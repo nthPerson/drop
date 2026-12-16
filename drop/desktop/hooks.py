@@ -46,7 +46,8 @@ class WindowsDesktop:
 
     def delivered(self, c: Claimed, result: DeliveryResult | None) -> None:
         """Records the arrival first (a toast's buttons find it there), then queues its toast:
-        Open is offered only when its first path resolves and `open_kind` says "open". When the
+        Open is offered only when its first path resolves and `open_kind` says "open", Show in
+        folder only when it resolves (else the body click opens the item in Drop). When the
         record cannot be written, the failure is logged by its type and the toast is shown
         without buttons or body click."""
         arrival = recent.arrival_for(c, result)
@@ -59,12 +60,14 @@ class WindowsDesktop:
             recorded = False
         if not self.notifies:
             return
-        kind = "show"
+        kind, resolved = "show", True
         if arrival.mode == "folder":
             path = actions.resolve(arrival, self.policy)
+            resolved = path is not None
             if path is not None:
                 kind = actions.open_kind(path, has_motw=self.has_motw)
-        self.toaster.show(toast.arrival_toast(arrival, kind, recorded=recorded))
+        self.toaster.show(toast.arrival_toast(arrival, kind, recorded=recorded,
+                                              resolved=resolved))
 
     def machines(self, devices: list[dict]) -> None:
         """Refreshes the Send to shortcuts (`drop.desktop.sendto.refresh`), only when

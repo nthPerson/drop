@@ -158,3 +158,23 @@ def test_delivered_still_toasts_when_the_record_fails(tmp_path, monkeypatch, cap
     shown = ET.fromstring(toaster.shown[0])
     assert shown.get("launch") is None and _buttons(toaster.shown[0]) == []
     assert "PermissionError" in caplog.text and "secret" not in caplog.text
+
+
+CLSID = "{0AFACED1-E828-11D1-9187-B532F1E9575D}"
+
+
+def test_a_delivery_that_does_not_resolve_offers_only_open_in_drop(tmp_path):
+    """Review M2: an arrival `resolve` refuses (here a `.{CLSID}` folder, which Explorer would
+    open as a shell folder) gets neither Open nor Show in folder; its body click opens the item
+    in Drop."""
+    root, cfg = tmp_path / "home", tmp_path / "cfg"
+    (root / f"x.{CLSID}").mkdir(parents=True)
+    (root / f"x.{CLSID}" / "a.pdf").write_bytes(b"%PDF-1.7")
+    toaster = FakeToaster()
+    desktop = hooks.WindowsDesktop(cfg, policy_with_root("inbox", root), toaster,
+                                   has_motw=lambda p: True)
+    c = claimed(entries=[{"path": f"x.{CLSID}", "type": "dir", "size": 0}])
+    desktop.delivered(c, DeliveryResult(str(root / f"x.{CLSID}"), [f"x.{CLSID}/a.pdf"], []))
+    xml = toaster.shown[0]
+    assert _buttons(xml) == [] and "nth-drop:show" not in xml and "nth-drop:open" not in xml
+    assert ET.fromstring(xml).get("launch").startswith("nth-drop:item?d=" + c.delivery["id"])

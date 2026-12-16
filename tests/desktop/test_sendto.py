@@ -3,6 +3,7 @@ refresh as the machine list changes. PowerShell is `install_helpers.FakeRun`."""
 
 import json
 import os
+import subprocess
 import time
 
 from install_helpers import FakeRun, Machine, created_by, devices
@@ -147,4 +148,27 @@ def test_refresh_skips_a_round_while_the_manifest_is_locked(tmp_path, monkeypatc
     finally:
         held.release()
     assert sendto.REFRESH_WAIT_S <= 1.0
+    assert _refresh(m, devices(m, "new-box"), FakeRun()) is True
+
+
+class HangingRun(FakeRun):
+    """PowerShell that never ends: `subprocess.run` with a timeout raises `TimeoutExpired`."""
+
+    def __call__(self, argv, **kw):
+        self.scripts.append(argv[4])
+        self.timeouts = [*getattr(self, "timeouts", []), kw.get("timeout")]
+        raise subprocess.TimeoutExpired(argv, kw.get("timeout") or 0)
+
+
+def test_a_hanging_powershell_is_a_skipped_round_and_frees_the_lock(tmp_path):
+    """Task 4 re-review: PowerShell gets `SHORTCUT_TIMEOUT_S`; a timeout fails the round (the next
+    machine list tries again) and the manifest's lock is let go."""
+    m = Machine(tmp_path)
+    _installed(m)
+    run = HangingRun()
+    assert _refresh(m, devices(m, "new-box"), run) is False
+    assert run.timeouts == [install.SHORTCUT_TIMEOUT_S] and install.SHORTCUT_TIMEOUT_S == 60
+    lock = AgentLock(m.cfg / "desktop" / install.MANIFEST_LOCK)
+    assert lock.acquire()
+    lock.release()
     assert _refresh(m, devices(m, "new-box"), FakeRun()) is True

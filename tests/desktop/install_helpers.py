@@ -173,3 +173,93 @@ class UndecodableRun(FakeRun):
         stderr = raw.decode(kw.get("encoding") or "cp1252", kw.get("errors") or "strict") \
             if kw.get("text") else raw
         return subprocess.CompletedProcess(argv, 1, "", stderr)
+
+
+def command_line_to_argv(line: str) -> list[str]:
+    """`line` split as Windows' `CommandLineToArgvW` splits it (on Windows the tests check this
+    against the real one). The program name runs to the next quote when it starts with one,
+    else to the first space or tab, and backslashes in it are plain. After it:
+    - spaces and tabs outside quotes end an argument;
+    - 2n backslashes then a quote give n backslashes, and the quote opens or closes a quoted
+      part; 2n+1 backslashes then a quote give n backslashes and a literal quote;
+    - backslashes not followed by a quote are plain;
+    - inside a quoted part, `""` gives a literal quote and ends the quoted part."""
+    args: list[str] = []
+    i, n = 0, len(line)
+    if line.startswith('"'):
+        end = line.find('"', 1)
+        end = n if end < 0 else end
+        args.append(line[1:end])
+        i = end + 1
+    else:
+        while i < n and line[i] not in " \t":
+            i += 1
+        args.append(line[:i])
+    while i < n and line[i] in " \t":
+        i += 1
+    if i >= n:
+        return args
+    current: list[str] = []
+    quotes = 0  # odd: inside a quoted part
+    while i < n:
+        c = line[i]
+        if c in " \t" and quotes % 2 == 0:
+            args.append("".join(current))
+            current = []
+            while i < n and line[i] in " \t":
+                i += 1
+            if i >= n:
+                return args
+            continue
+        if c == "\\":
+            count = 0
+            while i < n and line[i] == "\\":
+                count += 1
+                i += 1
+            if i < n and line[i] == '"':
+                current.append("\\" * (count // 2))
+                if count % 2:
+                    current.append('"')
+                    i += 1
+                    continue
+            else:
+                current.append("\\" * count)
+                continue
+            c = '"'
+        if c == '"':
+            quotes += 1
+            i += 1
+            while i < n and line[i] == '"':  # consecutive quotes
+                quotes += 1
+                i += 1
+                if quotes == 3:
+                    current.append('"')
+                    quotes = 0
+            if quotes == 2:
+                quotes = 0
+            continue
+        current.append(c)
+        i += 1
+    args.append("".join(current))
+    return args
+
+
+def real_command_line_to_argv(line: str) -> list[str]:
+    """Windows' own `CommandLineToArgvW` (ctypes; on Windows only)."""
+    import ctypes
+    from ctypes import wintypes
+
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    shell32.CommandLineToArgvW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
+    shell32.CommandLineToArgvW.restype = ctypes.POINTER(wintypes.LPWSTR)
+    kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+    kernel32.LocalFree.restype = wintypes.HLOCAL
+    count = ctypes.c_int()
+    argv = shell32.CommandLineToArgvW(line, ctypes.byref(count))
+    if not argv:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return [argv[k] for k in range(count.value)]
+    finally:
+        kernel32.LocalFree(ctypes.cast(argv, wintypes.HLOCAL))

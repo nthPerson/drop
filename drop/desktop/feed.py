@@ -55,6 +55,9 @@ def run(argv: Sequence[str], *, environ: Mapping[str, str] | None = None,
             shown.show(toast.line_xml(NOT_YET))
             shown.wait(toast.TIMEOUT_S + 5)
         return EXIT_REFUSED
+    if not actions.may_shell_open(url):  # the one gate in front of every `shell_open`
+        log.warning("feed: refused")
+        return EXIT_REFUSED
     (win32.shell_open if shell_open is None else shell_open)(url)
     log.info("feed: opened")
     return EXIT_OK
