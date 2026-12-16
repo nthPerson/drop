@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DEVICE_KEY, onSignedOut, waitForSignIn } from "./api/client";
 import { SIGNED_OUT_STANDALONE } from "./api/deliveries";
 import type { Device, Item } from "./api/types";
@@ -6,7 +6,9 @@ import { DeviceGate, type RegisteredMe } from "./device/DeviceGate";
 import { Composer } from "./feed/Composer";
 import { ComposerContext, useComposerBridge } from "./feed/ComposerContext";
 import { Feed } from "./feed/Feed";
+import { FilterBar } from "./feed/FilterBar";
 import { onSeenRecorded } from "./feed/useSeen";
+import { EMPTY_FILTERS, type Filters, filterQuery, isFiltering, matchesFilters, NO_MATCH } from "./lib/filters";
 import { useRoute } from "./lib/route";
 import { goHome, isStandalone } from "./lib/standalone";
 import { useWide } from "./lib/useWide";
@@ -16,14 +18,23 @@ import { useDevices, useFigures } from "./machines/useDevices";
 import { Preview } from "./preview/Preview";
 import { Settings } from "./settings/Settings";
 import { MenuSheet } from "./shell/MenuSheet";
-import { PhoneBar } from "./shell/PhoneBar";
+import { PhoneBar, SEARCH_PANEL_ID } from "./shell/PhoneBar";
 import { Sidebar, VIEW_TITLES, type ShellView } from "./shell/Sidebar";
+import { useUnreadBadge } from "./shell/useUnreadBadge";
 import { feedSink, pageOutbox } from "./share/outbox";
 import { ShareCards } from "./share/ShareCards";
 import { showToast, Toast } from "./ui/Toast";
 
 const isPinned = (item: Item) => item.pinned;
 const PINNED_EMPTY = "Nothing is pinned. Pin an item to keep it past 30 days.";
+const PINNED_QUERY = "pinned=true";
+
+/** Whether `/` was pressed to reach the search field: no modifier, and not typed into a field. */
+function isSearchKey(e: KeyboardEvent): boolean {
+  if (e.key !== "/" || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented || e.isComposing) return false;
+  const target = e.target instanceof Element ? e.target : null;
+  return !target?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])");
+}
 /** A share Drop could not take is said for longer than a "Copied". */
 const SHARE_TOAST_MS = 6000;
 
@@ -100,6 +111,15 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
   const { server, pinned, unread, reload: reloadFigures } = useFigures(me, activity);
   // A seen recorded here: the count follows at once, not when the `item.seen` event comes.
   useEffect(() => onSeenRecorded(reloadFigures), [reloadFigures]);
+  useUnreadBadge(unread);
+
+  // Search and filters (UI §8): one set for Feed and Pinned, kept across a preview and Settings,
+  // and never in the address. The phone's search panel; closing it clears them.
+  const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  // The count belongs to the list that reported it: a new query shows nothing until its list answers.
+  const [counted, setCounted] = useState<{ query: string; total: number } | null>(null);
 
   const onActivity = useCallback(() => setActivity((n) => n + 1), []);
   const onSent = useCallback(
@@ -170,6 +190,56 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
     if (origin === "app") titleRef.current?.focus();
   }, [viewKey, origin]);
 
+  const filtering = isFiltering(filters);
+  const q = filterQuery(filters);
+  const listView = view === "feed" || view === "pinned";
+  const resultQuery = view === "pinned" ? (q ? `${PINNED_QUERY}&${q}` : PINNED_QUERY) : q;
+  const total = counted !== null && counted.query === resultQuery ? counted.total : null;
+  const onTotal = useCallback((n: number) => setCounted({ query: resultQuery, total: n }), [resultQuery]);
+  const resultMatches = useCallback((item: Item) => matchesFilters(item, filters), [filters]);
+  const pinnedMatches = useCallback((item: Item) => isPinned(item) && matchesFilters(item, filters), [filters]);
+  // On the phone the panel shows while it is open, and whenever something filters (the filters may
+  // have been chosen on the desktop layout before the window narrowed).
+  const panelOpen = !wide && listView && (searchOpen || filtering);
+  const toggleSearch = () => {
+    if (panelOpen) {
+      setSearchOpen(false);
+      setFilters(EMPTY_FILTERS);
+    } else {
+      setSearchOpen(true);
+    }
+  };
+  // Opening the panel puts the focus in its field.
+  useLayoutEffect(() => {
+    if (searchOpen) searchRef.current?.focus();
+  }, [searchOpen]);
+
+  // `/` focuses the search field from anywhere but another field.
+  const searchable = listView && previewId === null && !(menuOpen && !wide);
+  useEffect(() => {
+    if (!searchable) return;
+    const onKey = (e: KeyboardEvent) => {
+      const field = searchRef.current;
+      if (!field || !isSearchKey(e)) return;
+      e.preventDefault();
+      field.focus();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [searchable]);
+
+  const filterBar = (layout: "bar" | "panel") => (
+    <FilterBar
+      filters={filters}
+      onChange={setFilters}
+      total={total}
+      devices={devices}
+      thisDeviceId={me.device.id}
+      layout={layout}
+      inputRef={searchRef}
+    />
+  );
+
   const current = { ...me, server };
   // The sheet belongs to the phone layout; widening the window closes it (and frees the inert
   // shell) for good, so narrowing again does not bring it back unasked.
@@ -198,36 +268,68 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
               <h1 className="view-title" tabIndex={-1} ref={titleRef}>
                 {title}
               </h1>
+              {listView && filterBar("bar")}
             </header>
           </>
         ) : (
-          <PhoneBar
-            me={me}
-            view={view}
-            title={title}
-            onBack={back}
-            onMenu={() => setMenuOpen(true)}
-            menuRef={menuRef}
-            titleRef={titleRef}
-          />
+          <div className="phone-top">
+            <PhoneBar
+              me={me}
+              view={view}
+              title={title}
+              unread={unread}
+              searchOpen={panelOpen}
+              onSearch={toggleSearch}
+              onBack={back}
+              onMenu={() => setMenuOpen(true)}
+              menuRef={menuRef}
+              titleRef={titleRef}
+            />
+            {panelOpen && (
+              <div className="search-panel" id={SEARCH_PANEL_ID}>
+                {filterBar("panel")}
+              </div>
+            )}
+          </div>
         )}
         {/* The feed and the composer stay mounted in every view, hidden outside the feed, so uploads,
             a half-written message, the scroll position and the event stream survive a visit elsewhere.
             A list is loaded afresh for each device this browser is on: which items are marked for it,
             and which it has seen, are that device's. */}
         <div className="feed-view" hidden={view !== "feed"}>
-          <Feed
-            key={me.device.id}
-            onActivity={onActivity}
-            sent={sent}
-            devices={devices}
-            devicesError={devicesError}
-            onRetryDevices={reloadDevices}
-            thisDeviceId={me.device.id}
-            wide={wide}
-            onOpen={openItem}
-            {...removedProps}
-          />
+          {/* While a search shows, the whole feed stays mounted under it, hidden, and keeps its place. */}
+          <div className="feed-all" hidden={filtering}>
+            <Feed
+              key={me.device.id}
+              onActivity={onActivity}
+              sent={sent}
+              devices={devices}
+              devicesError={devicesError}
+              onRetryDevices={reloadDevices}
+              thisDeviceId={me.device.id}
+              wide={wide}
+              onOpen={openItem}
+              {...removedProps}
+            />
+          </div>
+          {/* The search's list asks the server for every match. It takes no `sent`: an item sent from
+              here joins through its own event, if it matches. */}
+          {filtering && view === "feed" && (
+            <Feed
+              key={`${me.device.id}:${q}`}
+              query={q}
+              matches={resultMatches}
+              empty={NO_MATCH}
+              onTotal={onTotal}
+              devices={devices}
+              devicesError={devicesError}
+              onRetryDevices={reloadDevices}
+              thisDeviceId={me.device.id}
+              wide={wide}
+              onOpen={openItem}
+              {...removedProps}
+            />
+          )}
           <footer className="composer-slot">
             <Toast />
             <ShareCards open={pageOutbox} sink={shareSink} />
@@ -247,10 +349,11 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
         {view === "pinned" && (
           <>
             <Feed
-              key={me.device.id}
-              query="pinned=true"
-              matches={isPinned}
-              empty={PINNED_EMPTY}
+              key={`${me.device.id}:${q}`}
+              query={resultQuery}
+              matches={filtering ? pinnedMatches : isPinned}
+              empty={filtering ? NO_MATCH : PINNED_EMPTY}
+              onTotal={filtering ? onTotal : undefined}
               devices={devices}
               devicesError={devicesError}
               onRetryDevices={reloadDevices}

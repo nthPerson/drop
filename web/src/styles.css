@@ -2265,3 +2265,158 @@ audio.preview-media {
     outline-color: Highlight;
   }
 }
+
+/* M6: search and filters */
+
+/* The whole feed under a search: a grid item as the feed is when shown, gone while a search shows. */
+.feed-all {
+  display: contents;
+}
+
+.feed-all[hidden] {
+  display: none;
+}
+
+/* The search field, the type chips, the sender select, and while anything filters the count and
+   Clear: beside the view's title on desktop, in a panel under the top bar on the phone. */
+.titlebar:has(.filter-bar) {
+  flex-wrap: wrap;
+}
+
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.filter-bar-bar {
+  flex: 1;
+  justify-content: flex-end;
+}
+
+.search-field {
+  flex: 1 1 180px;
+  min-width: 0;
+  max-width: 320px;
+  min-height: var(--control-height);
+  padding: 6px 12px;
+  border: 1px solid var(--muted);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+  color: var(--text);
+  appearance: none;
+}
+
+.search-field::placeholder {
+  color: var(--muted);
+}
+
+.type-chips {
+  display: flex;
+  gap: 6px;
+}
+
+/* A type chip: as the picker's chips, a muted outline and a text label; the chosen one primary. */
+.chip {
+  flex: none;
+  min-height: var(--control-height);
+  padding: 0 12px;
+  border: 1px solid var(--muted);
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.chip:hover {
+  background: var(--selected);
+}
+
+.chip-on {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.chip-on:hover {
+  background: var(--primary-hover);
+}
+
+.sender-select {
+  min-width: 0;
+  max-width: 220px;
+  min-height: var(--control-height);
+  padding: 0 10px;
+  border: 1px solid var(--muted);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+}
+
+/* The result count: muted figures, as the sidebar's counts. Empty while the list loads. */
+.result-count {
+  color: var(--muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The phone: the bar and, under it, the search panel share the top row of the shell. */
+.phone-top {
+  grid-area: top;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.phonebar .icon-btn[aria-expanded="true"] {
+  background: var(--selected);
+}
+
+/* Beside the title, not pushed to the far end as on a sidebar row. */
+.phonebar .nav-count {
+  flex: none;
+  margin-left: 0;
+}
+
+.search-panel {
+  padding: 8px 16px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.filter-bar-panel .search-field {
+  flex: 1 1 100%;
+  max-width: none;
+}
+
+/* The chips scroll sideways rather than wrap (UI §7). */
+.filter-bar-panel .type-chips {
+  flex: 1 1 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.filter-bar-panel .sender-select {
+  flex: 1 1 auto;
+  max-width: none;
+}
+
+@media (forced-colors: active) {
+  .search-field,
+  .sender-select {
+    border: 1px solid ButtonText;
+  }
+
+  .chip-on {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

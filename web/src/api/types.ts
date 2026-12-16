@@ -199,6 +199,8 @@ export interface Item {
 export interface ItemPage {
   items: Item[];
   next_before: string | null;
+  /** Every match, ignoring `before` and `limit`; only when asked for with `count=true`. */
+  total?: number;
 }
 
 /** `data:` of an SSE frame on `GET /api/v1/events`. */
