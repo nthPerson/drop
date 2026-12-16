@@ -84,11 +84,17 @@ Windows desktop. Each milestone adds its own here as it lands.
       Shortcuts converted it), a Safari page (a link item) and a video over 99 MB (an alert).
       Check that Shortcuts' actions, the `error.message` key and the headers are as J5 says;
       correct J5 where they are not.
-- [ ] The Windows desktop (`docs/SETUP.md` Part K). M5 (0.6.0) is built and not deployed; once
-      it is, and a PC is upgraded (H6), go through this list on each Windows PC (mf-pc,
-      thinkpad), in this order. Nothing here has run on a real desktop. Whether a toast appears
-      at all under the app id `nth.Drop` is the first thing to see (item 2; K8 says what to
-      report if none does). `desktop.log` is `agent\desktop.log` in the configuration folder.
+- [ ] The Windows desktop (`docs/SETUP.md` Part K). M5 is deployed (0.6.1), and `drop install`
+      has been run on both Windows PCs (mf-pc, thinkpad): item 1 is done on each. Go through
+      the rest of this list on each PC, in this order. What was checked from the command line
+      on mf-pc: the shortcuts exist (Startup, Start menu, five under Send to), the agent and
+      the tray process run, the handler opens a folder and a file's folder and copies a text,
+      the clipboard command and Send to's command post what they are given with exact names,
+      pause holds a delivery until resume, and `drop uninstall` closes the tray. What nobody
+      has seen yet is the screen: whether a toast appears at all under the app id `nth.Drop`
+      is the first thing to look at (item 2; K8 says what to report if none does). On
+      thinkpad the tray was started over ssh, so its icon may only show after the next
+      sign-in. `desktop.log` is `agent\desktop.log` in the configuration folder.
   1. [ ] Install: `drop install`, then `drop doctor`. It prints `Installed Drop for this user:
      ...`; after ten seconds every `drop doctor` line says `ok`.
   2. [ ] A toast at all: send a PDF named `résumé 🎉.pdf` **To:** this PC. One toast, "From
@@ -488,8 +494,6 @@ From M5's final review (M7 to M11) and the earlier Minors it sent to the backlog
   names only the shortcuts that run them.
 - Lines over 100 characters in `drop/desktop/actions.py` and `drop/agent/status.py`: ruff does
   not check the length.
-- CLAUDE.md's M5 status line goes stale once the PCs are rolled out: the controller changes it
-  after the deploy.
 - While the tray holds `desktop.log` open, other processes cannot rotate it
   (`drop/agent/log.py`); the tray rotates it at its own next line, so it stays bounded.
 - After a pause, `drain` may list what is pending once more while the stream is still open
