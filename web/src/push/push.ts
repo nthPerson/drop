@@ -78,6 +78,23 @@ export async function turnOff(): Promise<void> {
   await api("/push/unsubscribe", { method: "POST", body: { endpoint }, timeoutMs: ACTION_TIMEOUT_MS });
 }
 
+/** This device's notification choices: told about items sent to it, and about its deliveries that fail or expire. */
+export interface PushPrefs {
+  arrivals: boolean;
+  problems: boolean;
+}
+
+/** This device's choices as the server holds them. A server older than M6 sends neither: both read as on, as it pushes both. */
+export async function prefs(): Promise<PushPrefs> {
+  const { arrivals, problems } = await api<PushInfo>("/push");
+  return { arrivals: arrivals !== false, problems: problems !== false };
+}
+
+/** Saves one choice or both; resolves to both as the server now holds them. */
+export function setPrefs(p: Partial<PushPrefs>): Promise<PushPrefs> {
+  return api<PushPrefs>("/push/prefs", { method: "PUT", body: p, timeoutMs: ACTION_TIMEOUT_MS });
+}
+
 /** "Send a test notification": the server pushes to this device's subscriptions and counts. */
 export function sendTest(): Promise<PushTestResult> {
   return api<PushTestResult>("/push/test", { method: "POST", timeoutMs: ACTION_TIMEOUT_MS });

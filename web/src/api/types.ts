@@ -52,6 +52,9 @@ export interface DeviceInfo extends Device {
 export interface PushInfo {
   public_key: string;
   subscribed: boolean;
+  /** This device's notification choices (M6): arrivals and problems; both true without a device. */
+  arrivals: boolean;
+  problems: boolean;
 }
 
 /** `POST /api/v1/push/test`: what became of the test notification, per subscription. */

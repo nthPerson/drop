@@ -188,6 +188,8 @@ function fromAnotherSite(referrer: string, origin: string): boolean {
 export interface Shaped {
   title: string;
   options: { body?: string; tag?: string; data: { navigate: string } };
+  /** This device's unread count, for the app icon's badge (`notification.app_badge`). */
+  badge?: number;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
@@ -201,7 +203,11 @@ export function shapeNotification(data: unknown): Shaped | null {
   const options: Shaped["options"] = { body: optional(body), tag: optional(tag), data: { navigate } };
   if (options.body === undefined) delete options.body;
   if (options.tag === undefined) delete options.tag;
-  return { title, options };
+  const shaped: Shaped = { title, options };
+  // A count the server wrote: ASCII digits only, at most 6; anything else is no badge.
+  const badge = data.notification.app_badge;
+  if (typeof badge === "string" && /^[0-9]{1,6}$/.test(badge)) shaped.badge = Number(badge);
+  return shaped;
 }
 
 /** Where a click on a notification goes: its `navigate` when that is on this origin, else the app. */

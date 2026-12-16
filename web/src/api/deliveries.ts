@@ -404,21 +404,27 @@ export const PUSH_STATE_TEXT = {
   "needs-home-screen": "On iPhone and iPad, notifications work once Drop is on the Home Screen: Share → Add to Home Screen, then open Drop from there.",
   denied: "Notifications are blocked for Drop. Allow them in this browser's site settings, then come back here.",
   off: "Off. Items sent to this device wait in the feed.",
-  on: "On. Items sent to this device raise a notification.",
+  on: "On. This device is told about what is ticked below.",
 } as const;
 
 /** Settings → This device → Notifications, under the switch, on a machine whose agent shows its own. */
 export const AGENT_NOTIFIES_LINE =
   "This machine's Drop agent shows a Windows notification for everything sent here, so this browser does not. Turned on, it tells you only when a delivery you asked for fails or expires.";
 
+/** Settings → This device → Notifications, while on: what this device is told about (M6). */
+export const PUSH_PREFS_LEGEND = "Notify this device about";
+export const ARRIVALS_LABEL = "Items sent to this device";
+export const PROBLEMS_LABEL = "Deliveries it asked for that fail or expire";
+
 /** The owner's requests about this device's notifications. */
-export type PushAction = "load" | "turn on" | "turn off" | "test";
+export type PushAction = "load" | "turn on" | "turn off" | "test" | "save";
 
 const PUSH_FAILED: Record<PushAction, string> = {
   load: "Couldn't check notifications",
   "turn on": "Couldn't turn on notifications",
   "turn off": "Couldn't turn off notifications",
   test: "Couldn't send a test notification",
+  save: "Couldn't save the notification choice",
 };
 
 /** Why a request about notifications failed, as a sentence; `null` when signed out (the banner says so). */

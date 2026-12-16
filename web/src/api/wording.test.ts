@@ -1,3 +1,6 @@
+import { ApiError } from "./types";
+import { ARRIVALS_LABEL, PROBLEMS_LABEL, PUSH_PREFS_LEGEND, PUSH_STATE_TEXT, pushErrorText } from "./deliveries";
+
 // Every sentence about deliveries, machines and devices (receipts, notices, renames, the failure of
 // an action, the drop hint, "for this device", the unread count, what removing a machine does) is
 // written once, in `api/deliveries.ts`; what a "To:" choice means is written in
@@ -42,6 +45,9 @@ const WORDING = [
   /as a notification/i, /Notifications are/i, /Test notification:/i, /Couldn't (save|check|turn on)/i,
   // M5: what is left for a browser on a machine whose agent shows its own notifications.
   /shows a Windows notification/i, /so this browser does not/i,
+  // M6: the notification choices under the switch.
+  /Notify this device about/i, /Items sent to this device/i, /asked for that fail/i, /what is ticked/i,
+  /notification choice/i,
 ];
 
 /** The source without its comments: a comment may name a sentence it does not write. */
@@ -71,4 +77,14 @@ test.each(scanned)("%s writes no delivery sentence of its own", (path, source) =
 
 test("each exemption is still needed: the file still matches its pattern", () => {
   for (const [path, { words }] of Object.entries(EXEMPT)) expect(code(SOURCES[path])).toMatch(words);
+});
+
+test("the notification choices (M6) are written here, once", () => {
+  expect(PUSH_STATE_TEXT.on).toBe("On. This device is told about what is ticked below.");
+  expect(PUSH_PREFS_LEGEND).toBe("Notify this device about");
+  expect(ARRIVALS_LABEL).toBe("Items sent to this device");
+  expect(PROBLEMS_LABEL).toBe("Deliveries it asked for that fail or expire");
+  expect(pushErrorText(new ApiError(500, { code: "internal", message: "" }), "save")).toBe(
+    "Couldn't save the notification choice: the server had a problem. Try again.",
+  );
 });
