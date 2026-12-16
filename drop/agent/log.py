@@ -1,4 +1,5 @@
-"""The agent's log, `<config_dir>/agent/agent.log`, rotated at 1 MiB with three old files kept.
+"""The agent's log, `<config_dir>/agent/agent.log`, and the desktop's, `desktop.log`: each
+rotated at 1 MiB with three old files kept.
 
 It receives everything Drop's own code logs (the `drop` logger: the agent, and the safe writer
 it calls). Like the server's log it carries ids and counts only, never file names, paths, text,
@@ -69,12 +70,15 @@ class AgentLogHandler(RotatingFileHandler):
         super().close()
 
 
-def open_log(config_dir: Path) -> AgentLogHandler:
+def open_log(config_dir: Path, *, name: str = "agent.log") -> AgentLogHandler:
     """Makes `<config_dir>/agent/` if needed and sends the `drop` logger's records from INFO up to
-    `agent.log` there. A second call for the same folder returns the handler already installed.
-    Close the handler to stop (tests must, before removing the folder on Windows)."""
+    the file `name` there (`agent.log`; the desktop processes use `desktop.log`, so they never
+    rotate the agent's file). A second call for the same file returns the handler already
+    installed. Close the handler to stop (tests must, before removing the folder on Windows)."""
+    if not name or name in (".", "..") or any(c in name for c in "/\\:"):
+        raise ValueError("not a file name")
     files = agent_files(config_dir)
-    path = os.path.abspath(files.log)
+    path = os.path.abspath(files.folder / name)
     logger = logging.getLogger(AGENT_LOGGER)
     for handler in logger.handlers:
         if isinstance(handler, AgentLogHandler) and handler.baseFilename == path:

@@ -2,7 +2,9 @@
 service status` read about the running agent. Written whole each time (atomically), never
 appended. `last_error` is a code, never text from the server; times are ISO-8601 UTC.
 `problems` holds `Policy.problems`, the agent's own sentences about roots it cannot use: they
-name paths, so they are kept here and never logged."""
+name paths, so they are kept here and never logged. `paused` says the agent is paused
+(`drop agent pause`); `web_url` is the server's web address as `/me` gave it, checked to be an
+`http(s)` origin (`drop.agent.runner.web_origin`), or None."""
 import json
 import re
 from datetime import datetime
@@ -14,7 +16,7 @@ from drop.common.timeutil import to_iso
 
 FIELDS = frozenset({"pid", "version", "runs_as", "started_at", "heartbeat_at", "connected",
                     "connected_since", "last_error", "stopped_at", "previous_unclean_stop",
-                    "problems"})
+                    "problems", "paused", "web_url"})
 # An error code, as the server's and the CLI's are: never a sentence that could hold its text.
 ERROR_CODE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 
@@ -31,6 +33,10 @@ def write_status(path: Path, **fields: Any) -> None:
     if last_error is not None and not (isinstance(last_error, str)
                                        and ERROR_CODE.fullmatch(last_error)):
         raise ValueError("last_error must be an error code or None")
+    if "paused" in fields and not isinstance(fields["paused"], bool):
+        raise ValueError("paused must be a bool")
+    if "web_url" in fields and not (fields["web_url"] is None or isinstance(fields["web_url"], str)):
+        raise ValueError("web_url must be a string or None")
     fields = {k: to_iso(v) if isinstance(v, datetime) else v for k, v in fields.items()}
     previous = read_status(path)
     if "started_at" in fields:

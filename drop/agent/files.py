@@ -30,6 +30,26 @@ class AgentFiles:
         """The agent's log, rotated (`drop.agent.log.open_log`)."""
         return self.folder / "agent.log"
 
+    @property
+    def paused(self) -> Path:
+        """Present while deliveries are paused (`drop agent pause`); the agent polls for it."""
+        return self.folder / "paused"
+
+    @property
+    def recent(self) -> Path:
+        """The desktop's list of recent arrivals (Windows)."""
+        return self.folder / "recent.json"
+
+    @property
+    def tray_lock(self) -> Path:
+        """Held while the tray runs (Windows)."""
+        return self.folder / "tray.lock"
+
+    @property
+    def desktop_log(self) -> Path:
+        """The desktop processes' log, rotated on its own (`open_log(..., name="desktop.log")`)."""
+        return self.folder / "desktop.log"
+
 
 def agent_files(config_dir: Path) -> AgentFiles:
     """The agent's files for the configuration folder `config_dir`. Makes nothing."""

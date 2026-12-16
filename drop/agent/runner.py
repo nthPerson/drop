@@ -6,12 +6,17 @@ that touches the journal. The journal makes a restart safe: an attempt written b
 reported is reported without writing again, and one cut short while writing is reported as
 `interrupted` rather than written twice.
 
+A pause (`paused()`, the flag file `drop agent pause` writes) closes the stream at its next frame
+and claims nothing until it is lifted; a delivery being written is always finished first. Hooks
+(`drop.agent.hooks`) hear of each delivery after its receipt, and never change one.
+
 Logs carry ids, codes and counts only: never a name, a path, the server's text or an exception's
 message (which can hold a path). What the owner needs to read goes to the status file.
 """
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -20,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from drop.agent.api import AgentApi
+from drop.agent.hooks import AgentHooks
 from drop.agent.journal import Journal
 from drop.agent.messages import DeliveryRefused, is_clean, receipt
 from drop.agent.model import Claimed, DeliveryResult
@@ -39,6 +45,18 @@ POLL_S = 300  # list what is pending at least this often, whatever the stream sa
 HEARTBEAT_S = 30
 STABLE_S = 60  # a stream that stayed up this long resets the back-off
 MIN_SERVER_VERSION = (0, 3, 0)
+NOTIFIES_SERVER_VERSION = (0, 6, 0)  # the first server that accepts `notifies` in the report
+PAUSE_POLL_S = 2  # while paused, look at the flag this often
+MACHINES_S = 300  # while listening, give the hooks the device list at most this often
+# On Windows a reader of `status.json` (the tray, `drop doctor`) makes its replace fail: a write
+# is tried this often, this far apart, as `drop.desktop.recent.record` does.
+STATUS_TRIES = 10
+STATUS_WAIT_S = 0.05
+MAX_WEB_URL = 200
+# An `http(s)` origin: a host name or address, an optional port, no user, path, query or
+# fragment (one trailing `/` is dropped first).
+_WEB_ORIGIN = re.compile(r"https?://(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?"
+                         r"|\[[0-9A-Fa-f:.]+\])(?::(?P<port>[0-9]{1,5}))?", re.ASCII)
 # Compact the journal once it reaches this size, or twice its size after the last compaction.
 JOURNAL_COMPACT_BYTES = 1024 * 1024
 
@@ -81,8 +99,22 @@ def _code(error: CliError) -> str:
     return error.code if ERROR_CODE.fullmatch(error.code) else "server_error"
 
 
-def build_state(policy: Policy, runs_as: str) -> tuple[dict[str, Any], bool]:
-    """The state report (C5) for `policy`, and whether something was left out of it.
+def web_origin(value: object) -> str | None:
+    """`value` when it is an `http(s)://host[:port]` origin of at most `MAX_WEB_URL` characters
+    (one trailing `/` dropped), else None."""
+    if not isinstance(value, str):
+        return None
+    origin = value.removesuffix("/")
+    match = _WEB_ORIGIN.fullmatch(origin) if len(origin) <= MAX_WEB_URL else None
+    if match is None or (match["port"] is not None and not 0 < int(match["port"]) <= 65535):
+        return None
+    return origin
+
+
+def build_state(policy: Policy, runs_as: str, *,
+                notifies: bool = False) -> tuple[dict[str, Any], bool]:
+    """The state report (C5) for `policy`, and whether something was left out of it. It says
+    `"notifies": true` only when `notifies` is true (an older server refuses the key).
 
     The server refuses a report whole if any part breaks its rules, so this keeps only what
     passes: the first `MAX_STATE_ROOTS` usable roots whose paths are clean text of at most
@@ -93,6 +125,8 @@ def build_state(policy: Policy, runs_as: str) -> tuple[dict[str, Any], bool]:
         home, cut = "", True
     state: dict[str, Any] = {"version": VERSION, "platform": sys.platform, "runs_as": runs_as,
                              "home": home, "roots": [], "aliases": []}
+    if notifies:
+        state["notifies"] = True
     for root in policy.roots.values():
         entry = {"alias": root.alias, "path": str(root.path), "configured": root.configured}
         if (len(state["roots"]) < MAX_STATE_ROOTS and is_root_alias(root.alias)
@@ -120,7 +154,8 @@ class Agent:
     def __init__(self, api: AgentApi, journal: Journal,
                  perform: Callable[[Claimed], DeliveryResult | None], *, policy: Policy,
                  runs_as: str, status_path: Path, sleep: Callable[[float], Any] = time.sleep,
-                 clock: Callable[[], float] = time.monotonic, poll_s: float = POLL_S):
+                 clock: Callable[[], float] = time.monotonic, poll_s: float = POLL_S,
+                 hooks: AgentHooks | None = None, paused: Callable[[], bool] = lambda: False):
         self.api = api
         self.journal = journal
         self.perform = perform
@@ -130,6 +165,9 @@ class Agent:
         self.sleep = sleep
         self.clock = clock
         self.poll_s = poll_s
+        self.hooks = hooks
+        self.paused = paused
+        self.server_version: tuple[int, int, int] | None = None  # from `/me`, as last checked
         self.stopped_by: str | None = None  # the code `run` stopped with, when not 0
         self._compact_at = JOURNAL_COMPACT_BYTES
         self._last_drain = clock()
@@ -141,6 +179,13 @@ class Agent:
         self._stop_event: threading.Event | None = None
         self._idle = False  # True only while waiting for the server's next frame
         self._kept: list[Claimed] = []  # claims a lost connection cut short, settled on reconnect
+        self._next_machines = float("-inf")  # when the hooks are next given the device list
+        self._marked_paused = False  # the status file says paused
+        self._web_url: str | None = None  # as last recorded in this run's status file
+        self._unwritten: dict[str, Any] = {}  # the fields of status writes that failed
+        self.status_wait: Callable[[float], Any] = time.sleep  # between tries of a status write
+        self._next_paused_check = float("-inf")  # while paused: when `/me` may be asked again
+        self._reported_claim: str | None = None  # the claim whose receipt was reported last
         api.on_renew = self._beat  # a long write renews its claim every 30 s: a sign of life
 
     # --- the loop ------------------------------------------------------------------------------
@@ -148,21 +193,42 @@ class Agent:
     def run(self, stop: threading.Event) -> int:
         """Runs until `stop` is set (0), the server refuses this machine's token (3), or the
         server or this client is too old for the other (5). Any other failure to reach the
-        server is waited out, backing off through `BACKOFF_S`."""
+        server is waited out, backing off through `BACKOFF_S`. While paused it waits, polling
+        every `PAUSE_POLL_S` and beating, without the event stream; it asks `/me` only for the
+        server's web address (`_check_while_paused`).
+
+        The server is checked again before each state report (at start, and after every
+        reconnect that followed a failure), so `notifies` always follows the version of the
+        server the report goes to."""
         self.stopped_by, self._standing, self._stop_event = None, None, stop
-        self._started_at, self._begun = now_utc(), False
-        self._status(connected=False, connected_since=None, last_error=None)
-        failures, checked, started, report_due = 0, False, False, True
+        self._started_at, self._begun, self._unwritten = now_utc(), False, {}
+        self._marked_paused, self._web_url = False, None
+        self._next_paused_check = float("-inf")
+        self._status(connected=False, connected_since=None, last_error=None, paused=False)
+        failures, started, report_due = 0, False, True
         while not stop.is_set():
+            if self._is_paused():
+                if not self._marked_paused:
+                    self._marked_paused = self._status(paused=True, connected=False,
+                                                       connected_since=None)
+                    if self._marked_paused:
+                        log.info("paused")
+                self._check_while_paused()
+                self.sleep(PAUSE_POLL_S)
+                self._beat()
+                continue
+            if self._marked_paused:
+                self._marked_paused = not self._status(paused=False)
+                if not self._marked_paused:
+                    log.info("resumed")
             self._up_since = None
             error_code = None
             try:
-                if not checked:
-                    self._check_server()
-                    checked = True
-                if report_due:  # at start, and after a failure: the server may have lost it
+                if report_due:  # at start, and after a failure: the server may have lost it,
+                    self._check_server()  # or changed version
                     self._report_state()
                     report_due = False
+                    self._machines()
                 if not started:
                     self._start_up()
                     started = True
@@ -182,6 +248,8 @@ class Agent:
                          last_error=error_code or self._standing)
             if stop.is_set():
                 break
+            if error_code is None and self._is_paused():
+                continue  # the stream was closed for the pause: no back-off
             if stayed and error_code is None:
                 continue  # the stream's normal end after `MAX_STREAM_S`: reconnect at once
             # A failure, or a stream that ended at once (a revoked machine's is cut before its
@@ -207,13 +275,65 @@ class Agent:
         return ended.exit_code
 
     def _check_server(self) -> None:
+        """Keeps the server's version, and records its web address in the status file (only an
+        `http(s)` origin; anything else as None). Never logs the address."""
         server = self.api.me().get("server")
-        version = parse_version(server.get("version") if isinstance(server, dict) else None)
+        if not isinstance(server, dict):
+            server = {}
+        version = parse_version(server.get("version"))
         if version is None or version < MIN_SERVER_VERSION:
             raise _Stopped(EXIT_REFUSED, "server_too_old")
+        self.server_version = version
+        web_url = web_origin(server.get("web_url"))
+        if self._status(web_url=web_url):
+            self._web_url = web_url
+
+    def _check_while_paused(self) -> None:
+        """While paused and the status has no web address (an agent that starts paused never
+        connects), asks `/me` at once and then at most every `MACHINES_S`. Any failure, even
+        one that would end the run, is left for the end of the pause."""
+        if self._web_url is not None or self.clock() < self._next_paused_check:
+            return
+        self._next_paused_check = self.clock() + MACHINES_S
+        try:
+            self._check_server()
+        except _Stopped as ended:
+            log.info("paused: server check: %s", ended.code)
+        except CliError as error:
+            log.info("paused: server check: %s", _code(error))
+
+    def _is_paused(self) -> bool:
+        try:
+            return bool(self.paused())
+        except Exception as error:  # noqa: BLE001 - an unreadable flag must not stop the agent
+            log.warning("pause flag not read (%s)", type(error).__name__)
+            return False
+
+    def _notifies(self) -> bool:
+        return (self.hooks is not None and self.hooks.notifies is True
+                and self.server_version is not None
+                and self.server_version >= NOTIFIES_SERVER_VERSION)
+
+    def _machines(self) -> None:
+        """Gives the hooks the device list. A failure is logged by its code or type only, and
+        changes nothing; a `CliError` that goes up is raised."""
+        if self.hooks is None:
+            return
+        self._next_machines = self.clock() + MACHINES_S
+        try:
+            devices = self.api.devices()
+            self.hooks.machines(devices)
+        except CliError as error:
+            if _goes_up(error):
+                raise
+            log.warning("machines hook: %s", _code(error))
+        except Exception as error:  # noqa: BLE001 - a hook never stops the agent
+            log.warning("machines hook failed (%s)", type(error).__name__)
+        else:
+            log.info("machines hook: devices=%d", len(devices))
 
     def _report_state(self) -> None:
-        state, cut = build_state(self.policy, self.runs_as)
+        state, cut = build_state(self.policy, self.runs_as, notifies=self._notifies())
         self._standing = "state_trimmed" if cut else None
         try:
             refused = self.api.report_state(state)
@@ -245,10 +365,15 @@ class Agent:
             log.info("connected to the agent stream")
             self._drain()  # the stream starts at "now": what came before is listed here
             while (event := self._next_event(events, stop)) is not None:
+                if self._is_paused():
+                    log.info("pausing: closing the agent stream")
+                    return
                 if event.type.startswith("delivery.") \
                         or self.clock() - self._last_drain >= self.poll_s:
                     self._drain()
                 self._beat()
+                if self.hooks is not None and self.clock() >= self._next_machines:
+                    self._machines()
 
     def _next_event(self, events: Iterator[SseEvent], stop: threading.Event) -> SseEvent | None:
         """The stream's next frame; None when it has ended or a stop has come.
@@ -275,12 +400,13 @@ class Agent:
 
     def drain(self) -> int:
         """Settles the claims a lost connection cut short, then claims and handles each pending
-        delivery until `run`'s stop is set; returns how many it handled."""
+        delivery until `run`'s stop is set or a pause begins; returns how many it handled."""
         self._settle_kept()
         handled = 0
         for delivery in self.api.pending():
-            if self._stop_event is not None and self._stop_event.is_set():
-                break  # the rest stay pending for the next run
+            if (self._stop_event is not None and self._stop_event.is_set()) \
+                    or self._is_paused():
+                break  # the rest stay pending for the next run, or the end of the pause
             delivery_id = delivery["id"]
             claimed = None
             try:
@@ -290,7 +416,8 @@ class Agent:
                     continue
                 self.handle(claimed)
             except CliError as error:
-                if claimed is not None and error.exit_code == EXIT_UNREACHABLE:
+                if claimed is not None and error.exit_code == EXIT_UNREACHABLE \
+                        and claimed.claim != self._reported_claim:
                     self._kept.append(claimed)  # the claim is still ours: settle it on reconnect
                 if _goes_up(error):
                     raise
@@ -311,7 +438,9 @@ class Agent:
                 self.handle(c)
             except CliError as error:
                 if _goes_up(error):
-                    raise  # still kept
+                    if c.claim == self._reported_claim:
+                        self._kept.pop(0)  # reported: only a hook's error came after it
+                    raise  # otherwise still kept
                 log.warning("delivery %s: %s", c.delivery["id"], _code(error))
             self._kept.pop(0)
 
@@ -384,9 +513,26 @@ class Agent:
                         "holds the claim", delivery_id, attempt,
                         len(result.placed) if result else 0)
             return
+        self._reported_claim = c.claim
         self._journal(self.journal.reported, delivery_id, attempt)
         log.info("delivery %s attempt %d: delivered, placed=%d renamed=%d", delivery_id, attempt,
                  len(result.placed) if result else 0, len(result.renames) if result else 0)
+        self._delivered_hook(c, result)
+
+    def _delivered_hook(self, c: Claimed, result: DeliveryResult | None) -> None:
+        """After the receipt: an error here is logged by its type and changes nothing, except
+        a `CliError` that goes up, which is raised (the receipt stands)."""
+        if self.hooks is None:
+            return
+        try:
+            self.hooks.delivered(c, result)
+        except CliError as error:
+            if _goes_up(error):
+                raise
+            log.warning("delivery %s: delivered hook: %s", c.delivery["id"], _code(error))
+        except Exception as error:  # noqa: BLE001 - a hook never changes a receipt
+            log.warning("delivery %s: delivered hook failed (%s)", c.delivery["id"],
+                        type(error).__name__)
 
     def _fail(self, c: Claimed, code: str, placed: int = 0) -> None:
         delivery_id, attempt = c.delivery["id"], c.delivery["attempt"]
@@ -433,19 +579,32 @@ class Agent:
         if self.clock() >= self._next_heartbeat:
             self._status()
 
-    def _status(self, **fields: Any) -> None:
+    def _status(self, **fields: Any) -> bool:
         """Sets `fields` and the heartbeat in the status file. Until a write has succeeded, each
-        one carries the run's own fields too (`started_at` begins a new run). A write that fails
-        (on Windows a reader holding the file makes the replace fail) is skipped."""
-        fields["heartbeat_at"] = now_utc()
+        one carries the run's own fields too (`started_at` begins a new run). On Windows a reader
+        holding the file makes the replace fail: it is tried `STATUS_TRIES` times. A write that
+        still fails returns False, and its fields go into the next write, so a one-shot field
+        (`connected`, `web_url`, `paused`) is never lost."""
+        fields = {**self._unwritten, **fields, "heartbeat_at": now_utc()}
         if not self._begun:
             fields = {"pid": os.getpid(), "version": VERSION, "runs_as": self.runs_as,
                       "started_at": self._started_at, "problems": list(self.policy.problems),
                       **fields}
-        try:
-            write_status(self.status_path, **fields)
-        except OSError as error:
-            log.warning("status file not written (%s)", type(error).__name__)
-            return
-        self._begun = True
+        for attempt in range(STATUS_TRIES):
+            try:
+                write_status(self.status_path, **fields)
+                break
+            except PermissionError as error:
+                if attempt == STATUS_TRIES - 1:
+                    return self._unwritten_status(fields, error)
+                self.status_wait(STATUS_WAIT_S)
+            except OSError as error:
+                return self._unwritten_status(fields, error)
+        self._begun, self._unwritten = True, {}
         self._next_heartbeat = self.clock() + HEARTBEAT_S
+        return True
+
+    def _unwritten_status(self, fields: dict[str, Any], error: OSError) -> bool:
+        log.warning("status file not written (%s)", type(error).__name__)
+        self._unwritten = {k: v for k, v in fields.items() if k != "heartbeat_at"}
+        return False

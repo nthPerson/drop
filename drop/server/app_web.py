@@ -96,6 +96,8 @@ def server_info(settings: Settings, conn: sqlite3.Connection) -> dict[str, Any]:
         "max_manifest_entries": MAX_MANIFEST_ENTRIES,
         "max_path_depth": MAX_DEPTH,
         "max_segment_bytes": MAX_SEGMENT_BYTES,
+        # where the feed is, for the Windows tray and toasts: the configured origin as it is
+        "web_url": settings.public_origin,
     }
 
 

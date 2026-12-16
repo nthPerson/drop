@@ -16,8 +16,8 @@ lets Claude on the web, desktop and phone use the feed too.
 
 | | |
 | --- | --- |
-| **Works today (M0, M1, M2, M3, M4)** | the server; the web app, in any desktop or phone browser; the `drop` command line on Linux and Windows; a Claude Code skill; an agent on each Linux and Windows machine that writes what you send to it into its folders, with a receipt; a Claude connector for claude.ai, desktop and phone; Drop installed as an app on Android and iPhone, with notifications, sharing from other Android apps, and an iPhone Shortcut |
-| **Not built yet** | Windows tray and pop-up notifications, search |
+| **Works today (M0, M1, M2, M3, M4, M5)** | the server; the web app, in any desktop or phone browser; the `drop` command line on Linux and Windows; a Claude Code skill; an agent on each Linux and Windows machine that writes what you send to it into its folders, with a receipt; on Windows, a tray icon, pop-up notifications, "Send to" and a clipboard key (`drop install`, [docs/SETUP.md](docs/SETUP.md) Part K); a Claude connector for claude.ai, desktop and phone; Drop installed as an app on Android and iPhone, with notifications, sharing from other Android apps, and an iPhone Shortcut |
+| **Not built yet** | search |
 
 ## Contents
 
@@ -159,7 +159,7 @@ of its own.
    (`~/.local/bin`) on `PATH`:
 
    ```bash
-   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.5.0-py3-none-any.whl"
+   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.6.0-py3-none-any.whl"
    ```
 
    ```bash
@@ -335,7 +335,8 @@ deliveries; ID is a delivery id, an item id, `latest` or `latest:KIND`.
 - **Every file is checked** against its checksum before it is put in place. On Windows each file
   gets the Mark of the Web; on Linux a file's executable bit is kept. Nothing is opened or run
   when it arrives. A text sent to a folder is written as a `.txt` file.
-- **A notification writes nothing.** Until the Windows desktop app (M5) there is no pop-up: the
+- **A notification writes nothing.** On a Windows machine whose agent runs with the desktop
+  (`drop install`) it shows a Windows notification; on any other machine nothing pops up. The
   item is marked "for this device" in a browser that is set to that machine (**Settings**,
   **This device**, **This browser is on**), and the receipt reads "Shown on mf-pc with a
   notification".
@@ -647,7 +648,7 @@ checks, then builds the image and deploys.
 | **M2** (done) | agents on each machine: push straight into a folder on a named computer |
 | **M3** (done) | a Claude connector, so claude.ai, desktop and mobile can use the feed |
 | **M4** (done) | phone app: install, notifications, sharing from other apps |
-| M5 | Windows desktop: tray icon, toasts, "Send to", a paste hotkey |
+| **M5** (built) | Windows desktop: tray icon, toasts, "Send to", a clipboard key |
 | M6 | search and filters |
 
 The plan for each is in the

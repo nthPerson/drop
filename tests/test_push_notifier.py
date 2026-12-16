@@ -9,8 +9,8 @@ from starlette.testclient import TestClient
 from test_push import Stub, Sub
 
 from drop.common.timeutil import now_utc
+from drop.server import db, push
 from drop.server import deliveries as dl
-from drop.server import push
 from drop.server.events import EventLog
 from drop.server.sweeper import sweep
 
@@ -165,3 +165,70 @@ def test_revoked_phone_gets_no_push(settings, conn, dclient, phone):
     after = dclient.post("/api/v1/items", json={"kind": "text", "text": "t",
                                                 "deliver": {"to": to, "mode": "notify"}})
     assert (posts, after.status_code, after.json()["error"]["code"]) == ([], 422, "bad_target")
+
+
+AGENT_STATE = {"version": "0.6.0", "platform": "windows", "runs_as": "startup", "home": "C:/o",
+               "roots": [{"alias": "inbox", "path": "C:/o/Drop", "configured": "~/Drop"}],
+               "aliases": []}
+
+
+def _agent_state(mclient, **extra):
+    r = mclient.put("/api/v1/agent/state", json={**AGENT_STATE, **extra})
+    assert r.status_code == 200, r.text
+
+
+def test_notify_to_machine_whose_agent_notifies_is_not_pushed(app, settings, conn, dclient, machine,
+                                                              mclient):
+    with _client(app, machine.device["id"]) as adopted:
+        _subscribe(adopted)
+    _agent_state(mclient, notifies=True)
+    assert _since(settings, conn, lambda: _send(dclient, machine.device["id"])) == []
+
+
+def test_failed_delivery_still_pushed_to_notifying_requester(app, settings, conn, machine, mclient,
+                                                             other_machine):
+    _agent_state(mclient, notifies=True)
+    with _client(app, machine.device["id"]) as adopted:  # the machine asks, from its browser
+        sub = _subscribe(adopted)
+        item = _send(adopted, other_machine.device["id"], mode="folder")
+    events, did = EventLog(conn), item["deliveries"][0]["id"]
+    target = other_machine.device["id"]
+
+    def fail():
+        _, claim_id = dl.claim(conn, events, did, target, now_utc())
+        dl.fail(conn, events, did, target, claim_id, "disk_full", "The disk is full.", now_utc())
+
+    ((url, content),) = _since(settings, conn, fail)
+    assert (url, sub.read(content)["notification"]["title"]) == (sub.endpoint, "Delivery failed")
+
+
+def test_expired_delivery_still_pushed_to_notifying_requester(app, settings, conn, blobs, machine,
+                                                              mclient, other_machine):
+    _agent_state(mclient, notifies=True)
+    with _client(app, machine.device["id"]) as adopted:
+        sub = _subscribe(adopted)
+        _send(adopted, other_machine.device["id"])
+    ((url, content),) = _since(settings, conn, lambda: sweep(
+        conn, blobs, EventLog(conn), now_utc() + timedelta(days=31)))
+    assert (url, sub.read(content)["notification"]["title"]) == (sub.endpoint, "Not delivered")
+
+
+@pytest.mark.parametrize("extra", [{}, {"notifies": False}])
+def test_notify_to_machine_without_notifies_still_pushed(app, settings, conn, dclient, machine,
+                                                         mclient, extra):
+    with _client(app, machine.device["id"]) as adopted:
+        sub = _subscribe(adopted)
+    _agent_state(mclient, **extra)  # a Linux agent never sends it (amendment B3)
+    posts = _since(settings, conn, lambda: _send(dclient, machine.device["id"]))
+    assert [u for u, _ in posts] == [sub.endpoint]
+
+
+def test_notifies_is_read_only_from_a_machines_own_state(settings, conn, dclient, phone):
+    """A notify delivery to a phone is pushed even when a row claims `notifies` (only a machine
+    reports agent state; a phone never does)."""
+    sub = _subscribe(phone)
+    with db.tx(conn):
+        conn.execute("UPDATE devices SET agent_state = ? WHERE id = ?",
+                     ('{"notifies": true}', phone.headers["X-Drop-Device"]))
+    posts = _since(settings, conn, lambda: _send(dclient, phone.headers["X-Drop-Device"]))
+    assert [u for u, _ in posts] == [sub.endpoint]

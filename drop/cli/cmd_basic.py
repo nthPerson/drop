@@ -260,6 +260,7 @@ class _Doctor:
         self.date: str | None = None  # the server's Date header
         self.me: dict[str, Any] | None = None
         self.has_agent = False  # `agent.toml` exists (set by the agent_config check)
+        self.paused = False  # the agent is paused, or asked to be (set by the agent check)
 
     def config(self) -> str:
         cfg = self.ctx.config()
@@ -366,7 +367,8 @@ class _Doctor:
             raise _NotChecked
         if not self.has_agent:
             return NO_AGENT
-        status = read_status(agent_files(self._config_dir()).status)
+        files = agent_files(self._config_dir())
+        status = read_status(files.status)
         now = datetime.now(UTC)
         if status is None:
             raise _agent_not_running("The agent has not run on this machine.")
@@ -377,7 +379,9 @@ class _Doctor:
             since = "" if age is None else f" ({_age(status['heartbeat_at'], now)} ago)"
             raise _agent_not_running(f"The agent's last heartbeat is too old{since}: it is not "
                                      "running, or it is stuck.")
-        if status.get("connected") is not True:
+        self.paused = status.get("paused") is True or _flag_set(files.paused)
+        connected = status.get("connected") is True
+        if not connected and not self.paused:  # a pause closes the stream: not a failure
             last = status.get("last_error")
             known = isinstance(last, str) and ERROR_CODE.fullmatch(last)
             raise CliError("agent_offline", "The agent runs but is not connected to the server"
@@ -387,7 +391,8 @@ class _Doctor:
         runs_as = status.get("runs_as")
         how = f" ({runs_as})" if runs_as in cmd_agent.RUNS_AS else ""
         started = _clock_time(status.get("started_at"), now)
-        detail = (f"running since {started}{how}" if started else f"running{how}") + ", connected"
+        detail = (f"running since {started}{how}" if started else f"running{how}") \
+            + (", connected" if connected else "")
         if status.get("previous_unclean_stop") is True:
             detail += "; came back after an unclean stop"
         booted = _wsl_boot() if _is_wsl() else None
@@ -396,6 +401,8 @@ class _Doctor:
         problems = status.get("problems")  # its sentences name paths: shown, never logged
         if isinstance(problems, list) and problems and all(isinstance(p, str) for p in problems):
             detail += "; it reports: " + _bounded(problems)
+        if self.paused:
+            detail += ". Paused (drop agent resume)."
         return detail
 
     def presence(self) -> str:
@@ -411,6 +418,8 @@ class _Doctor:
             raise bad_response()
         if this.get("online") is True:
             return f"The server sees {self.me['device']['name']} online."
+        if self.paused:
+            return "The agent is paused, so the server does not see this machine online."
         raise CliError("machine_offline", "The server does not see this machine online: no agent "
                        "of it is connected.", exit_code=EXIT_REFUSED,
                        hint="See the agent check above.")
@@ -427,6 +436,15 @@ def _bounded(sentences: list[str]) -> str:
              for s in sentences[:MAX_PROBLEMS]]
     rest = len(sentences) - len(shown)
     return " ".join(shown) + (f" … and {rest} more." if rest else "")
+
+
+def _flag_set(path: Path) -> bool:
+    """Whether the flag file exists; one that cannot be looked at counts as not set (on Python
+    3.12 and 3.13 `Path.exists` raises on a permission error)."""
+    try:
+        return path.exists()
+    except OSError:
+        return False
 
 
 def _agent_not_running(message: str) -> CliError:

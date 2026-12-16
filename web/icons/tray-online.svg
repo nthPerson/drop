@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- The Windows tray's "online" icon (drop.desktop): the drop alone, full size, on transparency.
+       Rendered at 16 and 32 px by scripts/make-icons.ts; strokes are thick enough for 16 px. -->
+  <path d="M256 24 C256 24 92 208 92 308 A164 164 0 0 0 420 308 C420 208 256 24 256 24 Z" fill="#426990"/>
+  <path d="M256 196 V364 M190 298 L256 364 L322 298" fill="none" stroke="#FFFFFF" stroke-width="52" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

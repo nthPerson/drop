@@ -84,6 +84,57 @@ Windows desktop. Each milestone adds its own here as it lands.
       Shortcuts converted it), a Safari page (a link item) and a video over 99 MB (an alert).
       Check that Shortcuts' actions, the `error.message` key and the headers are as J5 says;
       correct J5 where they are not.
+- [ ] The Windows desktop (`docs/SETUP.md` Part K). M5 (0.6.0) is built and not deployed; once
+      it is, and a PC is upgraded (H6), go through this list on each Windows PC (mf-pc,
+      thinkpad), in this order. Nothing here has run on a real desktop. Whether a toast appears
+      at all under the app id `nth.Drop` is the first thing to see (item 2; K8 says what to
+      report if none does). `desktop.log` is `agent\desktop.log` in the configuration folder.
+  1. [ ] Install: `drop install`, then `drop doctor`. It prints `Installed Drop for this user:
+     ...`; after ten seconds every `drop doctor` line says `ok`.
+  2. [ ] A toast at all: send a PDF named `résumé 🎉.pdf` **To:** this PC. One toast, "From
+     ...", with **Open** and **Show in folder**; the `é` and the emoji show as sent.
+  3. [ ] Its buttons: **Open** shows the PDF; **Show in folder** opens Explorer with the file
+     selected. Click a button again a minute later: it still works. `desktop.log` has no line
+     `handle: refused bad_uri` (that would mean Windows changed the link on its way).
+  4. [ ] An Office file (`.docx`): **Open** shows it in Protected View.
+  5. [ ] A script: send a `.bat`. The toast offers **Show in folder** only.
+  6. [ ] A folder next to a program: deliver a folder named `photos` while a file `photos.exe`
+     lies next to it, then **Open** it. Explorer opens the folder, and nothing runs.
+  7. [ ] A hostile text: send the text `$(calc) '; calc` **To:** this PC. The toast shows it
+     exactly as written, and no Calculator opens. **Copy**, then paste into Notepad once the
+     toast has gone: the same text.
+  8. [ ] One notification: for that text, a browser set to this PC with Drop notifications on
+     shows no second notification, and its **Settings** shows the line under
+     **Notifications**.
+  9. [ ] A link: send a link **To:** this PC. **Open link** opens it in the browser.
+  10. [ ] The tray: a Drop icon is in the notification area (maybe under `^`). Hovering says
+      "Drop: online"; right-clicking shows the menu; a click elsewhere closes it.
+  11. [ ] Tray, **Open inbox**: Explorer opens the inbox. Tray, **Recent arrivals**, then an
+      entry: a file shows in its folder, a text or link opens in Drop.
+  12. [ ] Send to: Shift+right-click a file, **Send to**. The entries read "Drop → the feed" and
+      "Drop → lark-server" with the arrow (not `â†’`). Send a file named `100% & 'x'.txt` and
+      one named `%USERNAME%.txt` to the feed: each arrives with exactly that name (Windows must
+      not put your user name in the second), and a toast reports it. Do the same with a
+      file in a folder whose name holds a space.
+  13. [ ] If this PC's Windows user folder has a space or a non-ASCII letter in its name:
+      **Drop** in the Start Menu and a Send to entry both work.
+  14. [ ] The clipboard key: take a snip with Win+Shift+S, then press Ctrl+Alt+D. A toast says
+      the picture was sent; open the PNG from the feed: not upside down, not shifted, colors
+      right. Then copy a few Excel cells and press Ctrl+Alt+D: they arrive as text.
+  15. [ ] Another key: `drop install --hotkey ctrl+alt+f9`, then Ctrl+Alt+F9 sends the
+      clipboard. `drop install` puts Ctrl+Alt+D back.
+  16. [ ] Pause: tray, **Pause receiving**. Within a few seconds the icon changes and `drop
+      doctor` says `Paused`; a delivery sent now shows queued. **Resume receiving**: within a
+      few seconds it arrives, with its toast.
+  17. [ ] Start agent: `drop agent service stop`; the tray's menu offers **Start agent**; click
+      it, and `drop doctor` says `ok` again.
+  18. [ ] Quit: tray, **Quit tray**. Deliveries still arrive with toasts. Sign out and in again:
+      the icon is back.
+  19. [ ] The icon looks right at 125% and 150% display scaling, and comes back after Explorer
+      restarts (End task on Windows Explorer, then run a new task `explorer`).
+  20. [ ] `drop uninstall`: the icon disappears within ten seconds, it prints `Removed Drop's
+      desktop ...`, and the Send to and Start Menu entries are gone. Then `drop install` and
+      `drop doctor` again (with `--hotkey` or `--no-send-to` if this PC used them).
 
 ## Decisions made during M1 that the owner may want to revisit
 
@@ -126,9 +177,11 @@ Windows desktop. Each milestone adds its own here as it lands.
 - **A browser on a machine adopts the machine's device** (Settings, "This browser is on"), so
   items sent from that browser are attributed to the machine, and two browsers on one machine
   share seen state.
-- **A notification writes nothing and shows nothing yet.** Its receipt reads "Shown on <machine>
-  with a notification" although no pop-up exists before M5; the item is marked "for this
-  device" in a browser set to that machine.
+- **A notification writes nothing and shows nothing yet.** Closed by M5 (0.6.0): on a Windows
+  machine whose agent runs with the desktop (`drop install`) it shows a Windows toast; a
+  notification still writes nothing, and on Linux still shows nothing. The item is marked "for
+  this device" in a browser set to that machine, and the receipt still reads "Shown on <machine>
+  with a notification".
 - **Names shaped like a Windows short name** (`REPORT~1.TXT`) are refused on every agent off
   Windows (WSL could otherwise reach another folder through one), with the sentence for a
   protected folder; the owner renames such a file.
@@ -371,7 +424,9 @@ Tests (`tests/`):
 - The notifier's cursor is in memory, starting at the newest event: an event just before a
   restart is never pushed (decision 6).
 - A machine that runs an agent and whose browser has notifications on gets two notifications for
-  one notify delivery. M5's item 5 turns browser push off by default there.
+  one notify delivery. Closed by M5 for Windows agents run with `--desktop` against a 0.6.0
+  server: the server sends that browser failure and expiry pushes only, and Settings says so. A
+  Linux machine has no toast and keeps browser push as before.
 - A receipt for a phone says "Sent to <name> as a notification." It cannot say the phone showed it:
   a notify delivery to a phone is stored `delivered` at once and the push is best-effort.
 - The sender list has no filter by sender yet (the Shortcut's items are "iPhone Shortcut"); M6.
@@ -404,6 +459,51 @@ Tests (`tests/`):
   - `test_token_compared_in_constant_time` cannot fail on what it claims: spy on the arguments.
   - The worker's `install` precaches nothing: the app opens offline only from the second launch.
 
+## Deferred from M5
+
+From M5's final review (M7 to M11) and the earlier Minors it sent to the backlog:
+
+- `drop install` and the agent it restarts can write the same Send to shortcuts at once
+  (`drop/desktop/install.py`, step 5 against the agent's first refresh): unlikely, and a clash
+  is a one-off `shortcut_failed` whose hint says to run it again. If it is ever seen, hold
+  `manifest_lock` from before `service.install()` until after `write_shortcuts`.
+- `set_clipboard_text` opens the clipboard with no owner window (`drop/desktop/win32.py`), which
+  MSDN says can make `SetClipboardData` fail; it usually works. Waits on the checklist's Copy
+  item (7). Copy also puts the server's `\n` text on the clipboard where Windows programs expect
+  `\r\n`.
+- `send._receipt` words an `expired` or `cancelled` delivery as "Sent to ..."
+  (`drop/desktop/send.py`): every status in `dest.FAILED` should read "Failed on". Rare, since
+  Send to waits for the receipt.
+- `drop install` rewrites `drop.ico` and `drop.png` every time (`drop/desktop/install.py`): a
+  re-install while Explorer holds one exits `icons_failed`; skip the write when the bytes are
+  unchanged. Running it again works.
+- `dropw` (the windowless command) and `dropw clip --to MACHINE` are documented nowhere; Part K
+  names only the shortcuts that run them.
+- Lines over 100 characters in `drop/desktop/actions.py` and `drop/agent/status.py`: ruff does
+  not check the length.
+- CLAUDE.md's M5 status line goes stale once the PCs are rolled out: the controller changes it
+  after the deploy.
+- While the tray holds `desktop.log` open, other processes cannot rotate it
+  (`drop/agent/log.py`); the tray rotates it at its own next line, so it stays bounded.
+- After a pause, `drain` may list what is pending once more while the stream is still open
+  (`drop/agent/runner.py`): it claims nothing, so it is harmless.
+- While paused with no web address, the agent asks `/me` every five minutes
+  (`drop/agent/runner.py`, `_check_while_paused`): one small request.
+- A clean reconnect re-checks neither `notifies` nor `web_url` (`drop/agent/runner.py`): only a
+  reconnect after a failure does. Rolling out the server first avoids it.
+
+From the re-review of M5's final fix wave:
+
+- The agent's status write retries for 0.45 s on every heartbeat while `status.json` stays
+  unwritable (`drop/agent/runner.py`): only on a broken install; cap it if it is ever seen.
+- The source rules in the tests are tripwires, not proofs: the encoding rule misses
+  `subprocess` with `text=True` and `io.TextIOWrapper`, and the `shell_open` rule checks that
+  a `may_shell_open` call comes earlier, not that its result guards the call.
+- `drop/agent/service.py`: `systemctl` is run with `text=True` and no `errors=`, and
+  `StartupService.install`'s PowerShell call has no timeout (both older than M5).
+- A refresh that starts just as `drop uninstall` deletes `desktop/` can recreate an empty
+  `installed.lock` there: harmless, removed by the next install or uninstall.
+
 ## Small things, no plan yet
 
 - The Mark of the Web an agent writes on Windows records the server's address as `HostUrl`,
@@ -430,9 +530,61 @@ Tests (`tests/`):
   Pinned is shown; the enrol command copied from "Add a machine" has no `--name`
   (harmless once M2 refuses a take-over that was not asked for).
 
+## Decisions made during M5 that the owner may want to revisit
+
+From the plan's "Decisions for the controller", all accepted as written; each ends with the cost if
+it was the wrong choice.
+
+1. **No new dependency:** the tray and clipboard use `ctypes`, toasts and shortcuts use PowerShell,
+   the registry uses `winreg` (instead of `pystray` and Pillow, or `windows-toasts` and `winrt-*`).
+   Cost: about 400 lines of Win32 `ctypes` to maintain.
+2. **The tray is its own process and reads the agent's files** (instead of a thread in the agent).
+   Cost: one more process of about 15 MB; in one process a tray crash would stop deliveries.
+3. **Toast buttons use protocol activation, carrying an id and a 128-bit key only** (instead of a
+   COM activator through `comtypes` or `pywin32`). Cost: a web page can launch the `nth-drop:`
+   scheme after a prompt, but the key and the checks at the click stop it from acting.
+4. **Pause is the agent leaving its stream, so the server sees the machine offline until Resume**
+   (instead of a paused state on the server). Cost: receipts say "offline", not "paused"; a
+   forgotten pause shows only in the tray and in `drop doctor`.
+5. **The one-notification rule is in the server's notifier, keyed on `notifies`** (only Windows
+   agents run with `--desktop`), instead of only a line in the web app. Cost: a browser set to that
+   machine gets failure pushes only.
+6. **Open only for types on an allow list that still carry the Mark of the Web; anything else gets
+   Show in folder** (instead of always Open, relying on SmartScreen). Cost: one more click to run a
+   received installer. The ruling below made the list an allow list.
+7. **The clipboard key is Ctrl+Alt+D on a Start Menu shortcut, and can be changed or turned off**
+   (instead of `RegisterHotKey`, deferred in §14). Cost: Explorer handles the key, so the first
+   press after logon can lag.
+8. **"Send to" lists every live machine except this one, plus "Drop → the feed"**, a name no
+   machine can take (instead of including this machine). Cost: sending to this machine's own inbox
+   needs the CLI or the web app.
+9. **Clipboard text wins over a picture** (Excel and Word put both). Cost: copied cells arrive as
+   text, not as a picture.
+10. **`drop install` wraps `drop agent service install` and keeps it:** the service keeps
+    `--desktop` once `installed.json` exists, and the tray's Settings opens the web app (instead of
+    a separate desktop service command). Cost: one more command to remember.
+
+Amendments and rulings made while building:
+
+- **B2. "Verify first" belongs to the controller and the owner.** Whether a toast appears at all
+  under the app id `nth.Drop` has not been checked on a real desktop: a command-line check cannot
+  tell a shown toast from a dropped one. The owner's checklist item 2 settles it; the fix, if
+  none appears, is to stamp the app id on the Start Menu shortcut (`docs/SETUP.md` K8).
+- **B4. `drop uninstall` trusts fixed places, not the manifest.** It deletes a recorded shortcut
+  only when it is a `.lnk` directly inside the Startup, `Programs\Drop` or SendTo folder, the two
+  registry keys by their fixed names, and `desktop/` only when it is a real folder. Cost: a
+  shortcut moved elsewhere by hand is not removed.
+- **Open by allow list** (`actions.OPEN_TYPES`, replacing the blocklist of Decision 6). Cost: an
+  unlisted type, even a harmless one, needs **Show in folder** and a double-click.
+- **An agent that starts paused still asks the server for its web address**, once and then every
+  five minutes, without claiming or reporting, so **Open feed** and **Settings** work. Cost: a
+  paused machine still makes a small request.
+- **`drop agent run` waits up to a second for its lock** (five tries, 0.2 s apart), because the
+  tray probes that lock at sign-in. Cost: a second agent started by hand answers
+  `already_running` about a second late.
+
 ## Not started
 
-- M5 Windows desktop
 - M6 Search and filters
 - After M6: small extras from the spec's deferred list (§14)
 

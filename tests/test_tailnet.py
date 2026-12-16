@@ -96,6 +96,13 @@ def test_me_names_the_machine_and_the_server(mclient, machine, settings):
     assert server["quota_bytes"] == settings.quota_bytes and server["used_bytes"] == 0
 
 
+def test_me_server_carries_web_url(mclient, client, settings):
+    """Both listeners' `/me` carry the public origin exactly as configured: the tray and the
+    toasts open the feed with it."""
+    assert mclient.get("/api/v1/me").json()["server"]["web_url"] == settings.public_origin
+    assert client.get("/api/v1/me").json()["server"]["web_url"] == settings.public_origin
+
+
 def test_devices_lists_every_live_device(mclient, machine, device):
     devices = mclient.get("/api/v1/devices").json()["devices"]
     assert {d["name"] for d in devices} == {"lark-dev", device["name"]}

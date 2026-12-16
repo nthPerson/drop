@@ -946,3 +946,71 @@ def test_show_keeps_the_text_lines_readable(enrolled_cli, mclient):
     mclient.post("/api/v1/items", json={"kind": "text", "text": "one\r\ntwo\nthree\u202e"})
     out = enrolled_cli("show", "latest").out
     assert re.search(rf'">\none\ntwo\nthree\\u202e\n</drop-item-{BOUNDARY}>\n\Z', out)
+
+
+# --- M5 Task 2: drop agent pause|resume, run --desktop, doctor --------------------------------
+
+
+def test_agent_pause_resume_flag_file(cli, tmp_path):
+    flag = tmp_path / "cfg" / "agent" / "paused"
+    r = cli("agent", "pause", "--json")
+    assert (r.code, r.out["paused"]) == (0, True) and flag.is_file()
+    r = cli("agent", "pause")
+    assert r.code == 0 and "Paused: deliveries wait on the server until drop agent resume." in r.out
+    assert [p.name for p in flag.parent.iterdir() if p.name.startswith(".paused")] == []
+    r = cli("agent", "resume", "--json")
+    assert (r.code, r.out["paused"]) == (0, False) and not flag.exists()
+    assert cli("agent", "resume").code == 0  # resuming an agent that is not paused is fine
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the refusal is for every other platform")
+def test_run_desktop_refused_off_windows(cli):
+    r = cli("agent", "run", "--desktop", "--json")
+    assert r.code == 5 and r.out["error"]["code"] == "windows_only"
+
+
+def _doctor_with_agent_status(tailnet_app, tmp_path, **status):
+    """`drop doctor --json` on a machine with `agent.toml` and a fresh status file holding
+    `status`; returns (exit code, checks by name)."""
+    import os
+
+    from drop.agent.files import agent_files
+    from drop.agent.policy import save_config
+    from drop.agent.status import write_status
+
+    home = tmp_path / "home"
+    (home / "Drop").mkdir(parents=True)
+    environ = {"DROP_CONFIG_DIR": str(tmp_path / "cfg"), "DROP_TOKEN_STORE": "file",
+               "HOME": str(home), "USERPROFILE": str(home)}
+    save_config(tmp_path / "cfg", {"inbox": "~/Drop"}, [], [])
+    write_status(agent_files(tmp_path / "cfg").status, pid=os.getpid(), runs_as="startup",
+                 started_at=now_utc(), heartbeat_at=now_utc(), **status)
+    out = io.StringIO()
+    with TestClient(tailnet_app, base_url="http://127.0.0.1:8761") as http:
+        code = main(["doctor", "--json"], http=http, environ=environ, stdin=io.StringIO(""),
+                    stdout=out, stderr=io.StringIO())
+    return code, {c["name"]: c for c in json.loads(out.getvalue())["checks"]}
+
+
+def test_doctor_says_paused(enrolled_cli, tailnet_app, tmp_path):
+    code, checks = _doctor_with_agent_status(tailnet_app, tmp_path, connected=False, paused=True)
+    assert code == 0, checks
+    assert checks["agent"]["ok"] and "Paused (drop agent resume)." in checks["agent"]["detail"]
+    assert checks["presence"]["ok"]  # a paused agent's stream is closed: not a failure
+
+
+def test_doctor_reads_an_unreadable_pause_flag_as_not_paused(enrolled_cli, tailnet_app, tmp_path,
+                                                            monkeypatch):
+    exists = Path.exists
+
+    def refusing(self, *args, **kwargs):
+        if self.name == "paused":
+            raise PermissionError(13, "Permission denied")
+        return exists(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", refusing)
+    code, checks = _doctor_with_agent_status(tailnet_app, tmp_path, connected=False,
+                                             paused=False)
+    assert code == 5
+    assert checks["agent"]["ok"] is False and "Paused" not in checks["agent"]["detail"]
+    assert "not connected" in checks["agent"]["detail"]  # checked as any other agent: no crash

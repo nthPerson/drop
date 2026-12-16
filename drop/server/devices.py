@@ -110,7 +110,8 @@ def create_device(body: JsonObject, request: Request, conn: Conn) -> dict[str, s
     return {"id": device_id, "name": name, "kind": kind}
 
 
-_AGENT_KEYS = ("version", "platform", "runs_as", "home", "roots")
+# `notifies` (M5): the agent shows its own notifications; null from an agent that never says.
+_AGENT_KEYS = ("version", "platform", "runs_as", "home", "roots", "notifies")
 
 
 def _json_or(raw: str | None, default: Any) -> Any:

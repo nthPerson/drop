@@ -1120,3 +1120,92 @@ def test_the_help_of_service_stop_says_what_happens_on_each_platform():
     (stop,) = [a.help for a in service_actions._choices_actions if a.dest == "stop"]
     assert "on Linux it finishes the delivery in hand" in stop
     assert "on Windows that delivery ends as interrupted and can be retried" in stop
+
+
+# --- M5: several shortcuts in one script, and the agent's --desktop -----------------------------
+
+_PS_LITERAL = __import__("re").compile("'(?:[^'\u2018\u2019\u201a\u201b]|['\u2018\u2019\u201a\u201b]{2})*'")
+
+
+def test_shortcuts_script_quotes_every_value():
+    from drop.agent.service import ShortcutSpec, _ps_quote, shortcuts_script
+
+    nasty = "a'b\u2019c $x `d %e%"
+    spec = ShortcutSpec(lnk=f"C:\\SendTo\\{nasty}.lnk", target=f"C:\\py {nasty}\\pythonw.exe",
+                        args=f'-P -m drop.desktop send --to "{nasty}" --',
+                        workdir=f"C:\\Users\\{nasty}", description=f"Drop {nasty}",
+                        icon=f"C:\\cfg {nasty}\\drop.ico,0", hotkey=f"CTRL+ALT+{nasty}")
+    script = shortcuts_script([spec])
+    for value in (spec.lnk, spec.target, spec.args, spec.workdir, spec.description, spec.icon,
+                  spec.hotkey):
+        assert _ps_quote(value) in script
+    code = _PS_LITERAL.sub("''", script)  # what PowerShell runs once the literals are taken out
+    for piece in ("$x", "`", "%", "\u2019", "a'b"):
+        assert piece not in code
+    assert "$s.WindowStyle = 7" in code and code.count("$s.Save()") == 1
+    with pytest.raises(ValueError):  # no control character reaches a script
+        shortcuts_script([ShortcutSpec("C:\\a\n.lnk", "C:\\p.exe", "", "C:\\", "Drop")])
+
+
+def test_at_most_12_shortcuts_per_script():
+    from drop.agent.service import MAX_SHORTCUTS_PER_SCRIPT, ShortcutSpec, shortcuts_script
+
+    specs = [ShortcutSpec(f"C:\\S\\{n}.lnk", "C:\\p.exe", "", "C:\\", "Drop") for n in range(13)]
+    assert MAX_SHORTCUTS_PER_SCRIPT == 12
+    script = shortcuts_script(specs[:12])
+    assert script.count("CreateShortcut(") == 12 and script.count("New-Object") == 1
+    with pytest.raises(ValueError):
+        shortcuts_script(specs)
+    with pytest.raises(ValueError):
+        shortcuts_script([])
+
+
+def test_startup_args_end_with_desktop_once_installed(tmp_path):
+    svc = _startup(tmp_path)
+    assert svc.desktop is False and "--desktop" not in svc.arguments
+    manifest = tmp_path / "cfg" / "desktop" / "installed.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("{}", encoding="utf-8")
+    assert svc.arguments[-1] == "--desktop" and svc.arguments.count("--desktop") == 1
+    with_file = _startup(tmp_path, environ={"DROP_TOKEN_STORE": "file"})
+    assert with_file.arguments[-3:] == ["--token-store", "file", "--desktop"]
+    assert StartupService(config_dir=tmp_path / "cfg", desktop=False).arguments[-1] != "--desktop"
+    assert StartupService(config_dir=tmp_path / "x", desktop=True).arguments[-1] == "--desktop"
+
+
+def test_service_install_keeps_desktop_after_drop_install(agent_cli, enrolled_cli, policy_files,
+                                                          agent_environ, monkeypatch, tmp_path):
+    """After `drop install` (its manifest), `drop agent service install` rewrites the agent's
+    shortcut and starts the agent with `--desktop` still on."""
+    calls, started = [], []
+
+    def fake_service_for(platform=sys.platform, *, environ, config_dir):
+        svc = _startup(tmp_path, environ=dict(environ), config_dir=config_dir,
+                       run=lambda argv, **kw: calls.append(argv) or ok(),
+                       popen=lambda argv, **kw: started.append(argv))
+        assert svc._desktop is None  # as `service_for` builds it
+        return svc
+
+    monkeypatch.setattr(service, "service_for", fake_service_for)
+    manifest = Path(agent_environ["DROP_CONFIG_DIR"]) / "desktop" / "installed.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"version": 1, "send_to": True}), encoding="utf-8")
+    r = agent_cli("agent", "service", "install", "--json")
+    assert r.code == 0, r
+    assert started[0][-1] == "--desktop"
+    assert "--desktop'" in calls[0][-1]  # the shortcut's Arguments end with it
+
+
+def test_a_powershell_error_in_the_oem_code_page_is_shortcut_failed(tmp_path):
+    """M5 fix round 1: PowerShell 5.1 writes its errors in the OEM code page (a `Müller` path
+    in cp850 holds 0x81, undefined in cp1252); they never crash `install`."""
+    raw = "Cannot save C:\\Users\\M\u00fcller\\Drop agent.lnk".encode("cp850")
+
+    def run(argv, **kw):
+        stderr = raw.decode(kw.get("encoding") or "cp1252", kw.get("errors") or "strict") \
+            if kw.get("text") else raw
+        return subprocess.CompletedProcess(argv, 1, "", stderr)
+
+    with pytest.raises(CliError) as e:
+        _startup(tmp_path, run=run).install()
+    assert (e.value.code, e.value.exit_code) == ("shortcut_failed", 5)

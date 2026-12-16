@@ -15,7 +15,7 @@ your tailnet (Part G). M, on port 8762, serves the Claude connector: Compose doe
 the tunnel reaches it on the Compose network through a hostname of its own with no Access login
 in front, and a token checks every call (Part I). Parts A to F set up W; Part G adds T; Part H
 adds the agent that receives deliveries on each machine; Part I adds the connector; Part J
-adds the phone app.
+adds the phone app; Part K adds the Windows desktop.
 
 ## Part A: GitHub (once)
 
@@ -443,7 +443,7 @@ curl -s http://127.0.0.1:8761/client/
 ```
 
 The first shows `127.0.0.1:8761` and no other address; the second prints
-`{"version":"0.5.0","wheel":"nth_drop-0.5.0-py3-none-any.whl"}` (with the current version).
+`{"version":"0.6.0","wheel":"nth_drop-0.6.0-py3-none-any.whl"}` (with the current version).
 
 A port published on `127.0.0.1` is reachable from the host alone only with Docker Engine 28.0
 or later; earlier versions let other machines on the same LAN reach it too. Check with
@@ -513,7 +513,7 @@ Expect the same `{"version":...,"wheel":...}` line as in G2, then `404`.
    ```bash
    command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh
    export PATH="$HOME/.local/bin:$PATH"
-   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.5.0-py3-none-any.whl"
+   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.6.0-py3-none-any.whl"
    drop enroll --server https://host.example.ts.net:8443 --name <name> <CODE>
    drop doctor
    ```
@@ -531,7 +531,7 @@ Expect the same `{"version":...,"wheel":...}` line as in G2, then `404`.
    ```powershell
    if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex" }
    $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
-   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.5.0-py3-none-any.whl"
+   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.6.0-py3-none-any.whl"
    drop enroll --server https://host.example.ts.net:8443 --name <name> <CODE>
    drop doctor
    ```
@@ -811,11 +811,17 @@ Two gaps between WSL and Windows, so choose roots on the side whose rules you wa
 
 | Command | Linux | Windows |
 | --- | --- | --- |
-| `drop agent service install` | writes the unit, enables it, (re)starts the agent | ends a running agent, writes the shortcut, starts the agent |
+| `drop agent service install` | writes the unit, enables it, (re)starts the agent | ends a running agent, writes the shortcut, starts the agent; once `drop install` has run (K1), the shortcut keeps `--desktop` |
 | `drop agent service status` | whether the unit is active and enabled, and whether lingering is off | whether the shortcut is there and the agent runs, with its last heartbeat |
 | `drop agent service stop` | stops the agent; it finishes the delivery it is writing first (up to ten minutes) | ends the agent at once: a delivery being written is cut off, nothing more is written, and its receipt says `interrupted` when the agent next starts: **Retry** it |
 | `drop agent service start` | starts it | starts it, unless one runs |
 | `drop agent service uninstall` | stops and removes the unit | ends the agent and removes the shortcut |
+| `drop agent pause` | the agent finishes the delivery in hand, then leaves the server; deliveries wait, queued | the same |
+| `drop agent resume` | the agent reconnects within a few seconds and writes what waited | the same |
+
+A pause is a file (`agent/paused` beside `agent.toml`), so it survives a restart of the machine
+and of the agent: the agent starts paused, and `drop doctor` says `Paused (drop agent resume).`
+(K6; the icon and the menu entry are Windows only).
 
 `drop agent run` runs the agent in a terminal instead, until Ctrl-C (it finishes the delivery in
 hand; a second Ctrl-C stops it at once). Only one agent runs per user and machine; a second one
@@ -903,15 +909,35 @@ up with H1.
   drop doctor
   ```
 
-- **Windows:** stop the agent first, because Windows will not replace the files of a running
-  program; then reinstall and install the service again.
+- **Windows, from 0.5.0** (no desktop installed yet): stop the agent first, because Windows
+  will not replace the files of a running program; then reinstall, install the desktop (K1,
+  which also installs the service again), and check.
 
   ```powershell
   drop agent service stop
-  uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.5.0-py3-none-any.whl"
-  drop agent service install
+  uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.6.0-py3-none-any.whl"
+  drop install
   drop doctor
   ```
+
+- **Windows, from 0.6.0 on** (the desktop is installed): its icon and agent hold the tool's
+  files, so remove the desktop first (K7), then reinstall, install it again and check.
+
+  ```powershell
+  drop uninstall
+  uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-<version>-py3-none-any.whl"
+  drop install
+  drop doctor
+  ```
+
+  (`<version>` is the one `/client/` offers.) `drop uninstall` forgets the options the desktop
+  was installed with: if you gave `--hotkey KEYS`, `--no-hotkey` or `--no-send-to` (K1), give
+  them to `drop install` again. A Windows machine that wants the agent without the desktop does the 0.5.0
+  steps with `drop agent service install` in place of `drop install`.
+
+**The server goes first**, as above: an agent sends `notifies` (K5) only to a 0.6.0 server, so
+a 0.6.0 agent against an older server still works, but shows its pop-ups and the browser set to
+that machine notifies as well. Linux agents never send it.
 
 Give the agent a few seconds after `drop agent service install` before `drop doctor`; while it
 is still connecting, the `agent` and `presence` checks can say `FAIL` (H1).
@@ -1408,6 +1434,263 @@ iPhone:
    its size matches Photos' info, or Shortcuts converted it. Share a page from Safari: a link
    item appears. Share a video over 99 MB: the alert says it is too large for the Shortcut.
 
+## Part K: The Windows desktop
+
+This part gives a Windows PC a Drop icon in the notification area, a pop-up (a "toast") when
+something arrives, "Send to" entries in Explorer, a clipboard key, and a way to pause. It is
+the agent of Part H plus a few small programs that run as you: nothing needs administrator
+rights, and nothing is written outside your own profile and the `HKCU` part of the registry. Do
+K1 on each Windows PC you want it on; K2 to K6 say how to use it, K7 how to take it off, K8 what
+to check when something is wrong. A Linux machine is unchanged: it shows no pop-up and has no
+icon, and `drop install` there answers that it runs on Windows only and names
+`drop agent service install` (H1).
+
+Before you start, the PC needs what H1 gives it: it is enrolled (G4), `drop agent init` has been
+run, and `drop doctor` is happy. The server must run 0.6.0 or newer for the pop-ups (below,
+K5); an older server works, but then a browser set to this machine goes on notifying too.
+
+What is where, for this part (`%APPDATA%\Drop` is the configuration folder of H1, or
+`DROP_CONFIG_DIR`):
+
+| What | Where |
+| --- | --- |
+| the agent's shortcut | `Drop agent.lnk` in your Startup folder (H1) |
+| the icon's shortcut | `Drop tray.lnk` in the same Startup folder |
+| the Start Menu entries | `Drop` and `Drop clip`, in **Start**, **Drop** (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Drop`) |
+| the Send to entries | `Drop → the feed` and `Drop → <machine>`, in `%APPDATA%\Microsoft\Windows\SendTo` |
+| the icons, and the record of what was installed | `%APPDATA%\Drop\desktop\` (`installed.json`) |
+| the arrivals the icon and the buttons look up | `%APPDATA%\Drop\agent\recent.json` |
+| the log of these programs | `%APPDATA%\Drop\agent\desktop.log` (ids, counts and codes, never names or text; rotated like `agent.log`) |
+| the registry | `HKCU\Software\Classes\nth-drop` and `HKCU\Software\Classes\AppUserModelId\nth.Drop` |
+
+### K1. Install (every Windows PC)
+
+In PowerShell, as yourself:
+
+```powershell
+drop install
+drop doctor
+```
+
+1. `drop install` prints `Installed Drop for this user: <n> shortcuts, the nth-drop: links and
+   the agent with the desktop.` It ends the agent if one runs, writes everything in the table
+   above, starts the agent again with `--desktop` (its shortcut now ends in `agent run ...
+   --desktop`), and starts the icon. Run it again whenever you like: it rewrites what it wrote
+   and removes a shortcut it no longer needs. Run it again after any `uv tool install
+   --reinstall` (H6), because every shortcut names the tool's own Python.
+2. Within a few seconds a Drop icon appears in the notification area (maybe under the `^`
+   arrow), and after ten seconds `drop doctor` prints `ok` on every line, as in H1.
+3. `drop install --json` prints the same facts as one JSON object.
+
+Options:
+
+- `--hotkey KEYS` sets the clipboard key (K4); the default is `ctrl+alt+d`. The keys are Ctrl+Alt,
+  Ctrl+Shift, Alt+Shift or Ctrl+Alt+Shift, then a letter, a digit or F1 to F12. `--no-hotkey`
+  gives the clipboard shortcut no key.
+- `--no-send-to` leaves Drop out of Explorer's Send to menu (K3).
+
+When it refuses:
+
+- `drop install` on Linux or macOS exits 5 with "drop install runs on Windows only." and the hint
+  `On Linux: drop agent service install`.
+- Exit 3 with no enrolment (G4); `agent_not_configured` before `drop agent init` (H1).
+- `unsafe_path` (exit 5): the tool's Python or the configuration folder has a `%` or a `"` in its
+  path. Windows would read that in the commands Drop registers. Use a configuration folder
+  without either (`DROP_CONFIG_DIR`), then run it again. The same code, when the configuration
+  folder's `desktop` folder is a link or not a folder: remove it, then run it again.
+- `busy` (exit 5): another `drop install` or `drop uninstall`, or the agent updating Send to,
+  held Drop's list of what it installed for thirty seconds. Run the command again in a moment.
+- `cannot_stop` (exit 5): an agent is running that `drop install` may not end. When it runs in
+  a terminal (`drop agent run`), stop it there with Ctrl-C first. Otherwise the message says why
+  it could not be identified; the hint says to try again in a minute, then to sign out and back
+  in.
+- Any other refusal (`shortcut_failed`, `registry_failed`, `icons_failed`) says "Run drop
+  install again; drop uninstall removes what was written." Do one or the other.
+
+### K2. The icon
+
+The icon is a small separate program (`pythonw.exe -P -m drop.desktop tray`), so a problem in it
+never stops a delivery. It starts at sign-in from the Startup shortcut, and the Start Menu's
+**Drop** starts it too when it is not running. It looks at the agent every five seconds.
+
+| The icon | The tooltip says |
+| --- | --- |
+| online | `Drop: online` |
+| offline | `Drop: offline, retrying` |
+| paused | `Drop: paused, deliveries wait` |
+| stopped | `Drop: agent stopped`, and why when the agent gave up: the server refused this machine's token (enrol it again, G4), or the client or the server is too old (H6) |
+
+Right-click it for the menu:
+
+1. The first line says the state, greyed.
+2. **Recent arrivals** lists the last ten. A file or folder is shown in its folder; a note is
+   opened in the web app.
+3. **Open feed** opens the web app. **Settings** opens its Settings. Both are greyed until the
+   agent has learned the web address from the server, which it does each time it starts, even
+   when it starts paused.
+4. **Open inbox** opens this machine's `inbox` folder in Explorer.
+5. **Pause receiving**, or **Resume receiving** (K6).
+6. **Start agent**, only when the icon says stopped.
+7. **Quit tray** closes the icon and nothing else: the agent runs on and the pop-ups go on. The
+   icon comes back at the next sign-in, or from the Start Menu's **Drop**.
+
+A menu closes when you click anywhere else.
+
+### K3. Send to
+
+In Explorer, right-click a file or folder, then **Send to**, then **Drop → the feed** or
+**Drop → \<machine\>**. The entry for a machine is there for every machine you have enrolled and
+not removed, except this one; **the feed** is a name no machine can take. On Windows 11, the
+short menu shows **Show more options** first, and Shift+right-click opens the full menu at
+once: **Send to** is in it.
+
+1. A pop-up says what happened: `Sent to your feed.`, `Delivered to <machine>.`, `Queued for
+   <machine>: it is offline.`, or `Failed on <machine>: <the reason>`. The feed and the web app
+   show the item as for any other send.
+2. A machine you enrol later gets its entry within about five minutes (the agent refreshes the
+   list while it runs), and a removed one loses it. `drop install` writes them at once.
+3. A file or folder Drop cannot send gives a pop-up with the reason, in the CLI's words (the
+   100 MB limit, a name that is not allowed, and so on).
+
+A selection of many files can be too long for Windows: it does not start any program when the
+names together pass 32,767 characters. Put the files in one folder and send that folder.
+
+### K4. The clipboard key
+
+Press **Ctrl+Alt+D** (or the key you chose in K1) anywhere. Drop sends what is on the clipboard
+to your feed:
+
+- **Text** goes as a text item (over 1,048,576 characters it is refused).
+- **A picture**, such as a snip taken with Win+Shift+S, goes as a PNG file named
+  `clip-<date>-<time>.png`. A picture over 50 million pixels or about 99 MB is refused.
+- When both are there (Word and Excel put both), the text wins, so copied cells arrive as text.
+  Text that is only blank space does not count.
+
+A pop-up says `Sent the clipboard's text to the feed` or `... picture ...`; or `The clipboard
+holds no text or picture Drop can send.`; or `Another program is holding the clipboard. Try
+again.`
+
+The key belongs to a Start Menu shortcut, **Drop clip**, so Explorer handles it: the first press
+after you sign in can be slow, and a program that takes the same key can win. To use another
+key, run `drop install --hotkey ctrl+alt+v`; to have none, `drop install --no-hotkey` (the
+shortcut stays, and you can start it from **Start**).
+
+### K5. Pop-ups when something arrives
+
+When a delivery is written into one of this machine's folders, or a text, link or notice is sent
+to this machine, one pop-up appears. Its title is `From <sender>` and its body is what arrived:
+
+- **A file or folder:** `"<name>" saved to <folder>` (and `(renamed)` when the name was taken).
+  The buttons are **Open** (when allowed, below) and **Show in folder**; clicking the pop-up
+  itself shows it in its folder.
+- **A text:** its start, with **Copy** (the whole text goes on the clipboard) and **Open in
+  Drop**.
+- **A link:** **Open link** (only an `http` or `https` address) and **Copy**.
+- Anything else sent as a notice: **Open in Drop**.
+
+**Open is offered only for these types**, and only while the file still carries the Mark of the
+Web that the agent put on it (H3):
+
+- documents: PDF, text, Markdown, log and JSON files, Word, Excel and PowerPoint files (`.docx`,
+  `.xlsx`, `.pptx`), OpenDocument text, sheets and presentations (`.odt`, `.ods`, `.odp`), EPUB;
+- pictures: PNG, JPEG, GIF, WebP, BMP, TIFF, HEIC, HEIF, AVIF;
+- sound: MP3, WAV, FLAC, M4A, OGG, Opus, AAC;
+- video: MP4, M4V, MOV, MKV, WebM, AVI.
+
+Everything else gets **Show in folder** only. That includes web pages, SVG and XML, spreadsheets
+saved as CSV, RTF, archives, Office files that can hold macros, and anything that can run (a
+script, a shortcut, an installer). A **folder** opens in Explorer, unless its name ends like a
+program or a Windows shell extension. An Office file should open in Protected View, because of the
+Mark of the Web. A delivered item inside a folder whose name ends like `.{...}` (a Windows
+shell-extension name) gets neither Open nor Show in folder: its pop-up has no buttons, and
+clicking it opens the item in Drop. Go to the file yourself.
+
+The buttons are checked again when you click them. The file must still be where it was put, with
+nothing between it and the folder that is a link, and the pop-up carries only the delivery's id
+and a random key, which `recent.json` must know (it keeps the last twenty arrivals). So a button
+still works some time after the pop-up has gone, until the item has moved or twenty newer
+ones have come. Another program, such as a web page, can make
+Windows ask Drop to run an `nth-drop:` link; without a key from `recent.json` it does nothing.
+
+**Not twice.** A browser set to this machine (**Settings**, **This device**, **This browser
+is on**) does not also notify when a delivery arrives: the pop-up is the notification. Its
+Settings then shows, under **Notifications**: "This machine's Drop agent shows a Windows
+notification for everything sent here, so this browser does not. Turned on, it tells you only
+when a delivery you asked for fails or expires." This holds only for a Windows agent started
+with `--desktop` that is talking to a 0.6.0 server; any other machine keeps both.
+
+**Focus assist and Do not disturb.** While Windows holds notifications back (Focus assist on
+Windows 10, Do not disturb on Windows 11), a pop-up is not shown but waits in the notification
+center. A delivery that fails gets no pop-up: look at its receipt (H5).
+
+### K6. Pause and resume
+
+**Pause receiving** in the icon's menu, or `drop agent pause`, makes the agent finish the
+delivery it is writing, then leave the server. Nothing more is taken until you resume.
+
+1. The icon changes, and `drop doctor` says `Paused (drop agent resume).` on its `agent` line
+   (the `agent` and `presence` checks pass).
+2. The server sees the machine offline, so a delivery sent to it is queued (30 days) and its
+   receipt says offline, not paused. A forgotten pause shows only in the icon and in `drop doctor`.
+3. **Resume receiving**, or `drop agent resume`: within a few seconds the agent reconnects and
+   writes what waited, with a pop-up for each.
+
+A pause stays when the PC restarts or you sign out and in: the agent comes back paused (and
+still asks the server for its web address, so **Open feed** works). The two commands work on
+Linux too; there is no icon there.
+
+### K7. Remove it
+
+```powershell
+drop uninstall
+```
+
+It closes the icon (waiting up to ten seconds; `still_running` says to quit it from its menu
+and run the command again), ends the agent and removes its Startup shortcut, removes the
+shortcuts it wrote in your Startup, `Programs\Drop` and SendTo folders, deletes its two
+registry keys and the `desktop` folder, and prints `Removed Drop's desktop for this user (<n>
+shortcuts). The configuration and the token stay.` It touches nothing else: not a file outside
+those three folders, whatever `installed.json` says, and not your agent configuration, token or
+arrivals. If a registry key cannot be removed it still does the rest, then exits 5 with
+`registry_failed`: run it again.
+
+The agent is not running afterwards. For one without the desktop, run `drop agent service
+install` (H1); for the desktop again, `drop install`.
+
+Until this machine's agent runs again and reports to the server, the server still lists it as
+showing its own notifications (K5), so a browser set to this machine gets no notification for
+a text, link or notice sent here. The next report, from an agent with or without the desktop, sets it
+right.
+
+### K8. When something is wrong
+
+First, the logs: `%APPDATA%\Drop\agent\desktop.log` (these programs) and `agent.log` (the
+agent). Each line is an id, a count or a code.
+
+- **No pop-up at all after `drop install`.** The pop-ups use the program name `nth.Drop`, which
+  `drop install` registers; nobody has yet watched a real desktop show one, so this is the
+  first thing to check. Send a file **To:** this PC and look in the notification center, and in
+  **Settings**, **System**, **Notifications** for **Drop**. If nothing shows, report: the
+  Windows version; whether Focus assist or Do not disturb was on; whether `desktop.log` has
+  `toast failed` lines (the exit code is in them); and whether the notification center holds the
+  pop-up. The likely fix is to stamp that name on the Start Menu shortcut, which is a change to
+  Drop, not something to do by hand.
+- **No icon.** Look under the `^` arrow; then start **Drop** in the Start Menu, which starts the
+  icon and opens the feed. If it does not stay, `desktop.log` says why.
+- **The icon says stopped.** Right-click, **Start agent**. If it stops again, read the tooltip
+  and `drop doctor`.
+- **Open feed and Settings are greyed.** The agent has not reached the server yet since it
+  started: check `drop doctor`.
+- **A button does nothing.** The item was moved, renamed or deleted, its folder is not a folder
+  of `agent.toml` any more, or the pop-up is older than the last twenty arrivals. `desktop.log`
+  has `handle: refused <code>`. Use the web app or the folder.
+- **A Send to entry is missing.** The machine was enrolled less than five minutes ago, or you
+  installed with `--no-send-to`. Run `drop install` again.
+- **The clipboard key does nothing.** Another program holds the key. Start **Drop clip** from
+  **Start** to see whether the rest works; then choose another key (K1).
+- **After `uv tool install --reinstall`, nothing starts.** The shortcuts name the old tool
+  folder. Run `drop install` again.
+
 ## Day-two
 
 All commands run in `/srv/drop-stack` on `lark-server`.
@@ -1573,7 +1856,7 @@ All commands run in `/srv/drop-stack` on `lark-server`.
   ended before moving anything holds no database file, only those links, and can be deleted.
 - **Upgrade.** Wait for the `image` job of the new commit to finish, then
   `./deploy.sh <new tag>`, then run the smoke test. If `/client/` now offers a newer client,
-  upgrade the machines too, in the order H6 gives (on Windows the agent is stopped first).
+  upgrade the machines too, in the order H6 gives (on Windows the agent, and with the desktop its icon, is stopped first).
 - **Roll back.** `deploy.sh` printed `previous tag: <tag>` when you upgraded; run
   `./deploy.sh <previous tag>`. If you lost the line, `docker image ls` lists the tags that are
   still on the host, and the Actions runs give the commit SHAs. Data is not rolled back: a newer

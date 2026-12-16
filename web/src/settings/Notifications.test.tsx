@@ -61,3 +61,33 @@ test("a refused turn-on says why and leaves the switch off", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't turn on notifications: Notifications go only through a known push service.");
   expect(sw).toHaveAttribute("aria-pressed", "false");
 });
+
+const AGENT_LINE =
+  "This machine's Drop agent shows a Windows notification for everything sent here, so this browser does not. Turned on, it tells you only when a delivery you asked for fails or expires.";
+
+test("agent_notifies_line_under_switch", async () => {
+  const env = stubPush({ permission: "granted", subscribed: false });
+  render(<Notifications agentNotifies />);
+  const sw = await toggle();
+  const line = screen.getByText(AGENT_LINE);
+  expect(line).toBeVisible();
+  // Under the switch, and part of what the switch is described by.
+  expect(sw.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(sw.getAttribute("aria-describedby")?.split(" ")).toContain(line.id);
+  // The switch stays off until pressed: nothing is subscribed on its own.
+  expect(sw).toHaveAttribute("aria-pressed", "false");
+  expect(env.order).not.toContain("PUT /push/subscription");
+});
+
+test("no_agent_line_for_browser_device", async () => {
+  stubPush({ permission: "granted", subscribed: true });
+  const { unmount } = render(<Notifications />);
+  await toggle();
+  expect(screen.queryByText(AGENT_LINE)).toBeNull();
+  unmount();
+
+  stubPush({ permission: "granted", subscribed: true });
+  render(<Notifications agentNotifies={false} />);
+  await toggle();
+  expect(screen.queryByText(AGENT_LINE)).toBeNull();
+});
