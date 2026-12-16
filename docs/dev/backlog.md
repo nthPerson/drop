@@ -85,30 +85,55 @@ Windows desktop. Each milestone adds its own here as it lands.
       Check that Shortcuts' actions, the `error.message` key and the headers are as J5 says;
       correct J5 where they are not.
 - [ ] The Windows desktop (`docs/SETUP.md` Part K). M5 (0.6.0) is built and not deployed; once
-      it is, and a PC is upgraded (H6), look at each Windows PC (mf-pc, thinkpad). Nothing here
-      has run on a real desktop, and whether a toast appears at all under the app id `nth.Drop` is
-      the first thing to see (item 2; K8 says what to report if none does).
-  1. The tray: a Drop icon is in the notification area (maybe under `^`). Hovering says "Drop:
-     online", and right-clicking shows the menu. The menu closes when you click elsewhere.
-  2. A file: send a PDF **To:** this PC. One toast, "From ...", with **Open** and **Show in
-     folder**. **Open** shows the PDF (an Office file opens in Protected View); **Show in
-     folder** selects it. A toast button still works a minute after the toast appeared.
-  3. A script: send a `.bat`. The toast offers **Show in folder** only.
-  4. A folder next to a program: deliver a folder named `photos` while a file `photos.exe` lies
-     next to it, then **Open** it. Explorer must open the folder, and nothing may run.
-  5. A text: send a text **To:** this PC. One toast with **Copy**; pasting gives the same text. If
-     a browser set to this PC has Drop notifications on, no second notification appears.
-  6. Send to: Shift+right-click a file, **Send to**, "Drop → lark-server". A toast reports it
-     delivered, with the path.
-  7. The clipboard key: take a snip with Win+Shift+S, then press Ctrl+Alt+D. A toast says the
-     picture was sent, and the feed has a PNG.
-  8. Pause: tray, **Pause receiving**. The icon changes, and a delivery sent now shows queued.
-     Resume, and it arrives.
-  9. Quit: tray, **Quit tray**. Deliveries still arrive with toasts. Sign out and in again: the
-     icon is back.
-  10. The web app: in a browser set to this machine, Settings shows the line under Notifications.
-  11. The icon looks right at 125% and 150% display scaling, and comes back after Explorer
+      it is, and a PC is upgraded (H6), go through this list on each Windows PC (mf-pc,
+      thinkpad), in this order. Nothing here has run on a real desktop. Whether a toast appears
+      at all under the app id `nth.Drop` is the first thing to see (item 2; K8 says what to
+      report if none does). `desktop.log` is `agent\desktop.log` in the configuration folder.
+  1. [ ] Install: `drop install`, then `drop doctor`. It prints `Installed Drop for this user:
+     ...`; after ten seconds every `drop doctor` line says `ok`.
+  2. [ ] A toast at all: send a PDF named `résumé 🎉.pdf` **To:** this PC. One toast, "From
+     ...", with **Open** and **Show in folder**; the `é` and the emoji show as sent.
+  3. [ ] Its buttons: **Open** shows the PDF; **Show in folder** opens Explorer with the file
+     selected. Click a button again a minute later: it still works. `desktop.log` has no line
+     `handle: refused bad_uri` (that would mean Windows changed the link on its way).
+  4. [ ] An Office file (`.docx`): **Open** shows it in Protected View.
+  5. [ ] A script: send a `.bat`. The toast offers **Show in folder** only.
+  6. [ ] A folder next to a program: deliver a folder named `photos` while a file `photos.exe`
+     lies next to it, then **Open** it. Explorer opens the folder, and nothing runs.
+  7. [ ] A hostile text: send the text `$(calc) '; calc` **To:** this PC. The toast shows it
+     exactly as written, and no Calculator opens. **Copy**, then paste into Notepad once the
+     toast has gone: the same text.
+  8. [ ] One notification: for that text, a browser set to this PC with Drop notifications on
+     shows no second notification, and its **Settings** shows the line under
+     **Notifications**.
+  9. [ ] A link: send a link **To:** this PC. **Open link** opens it in the browser.
+  10. [ ] The tray: a Drop icon is in the notification area (maybe under `^`). Hovering says
+      "Drop: online"; right-clicking shows the menu; a click elsewhere closes it.
+  11. [ ] Tray, **Open inbox**: Explorer opens the inbox. Tray, **Recent arrivals**, then an
+      entry: a file shows in its folder, a text or link opens in Drop.
+  12. [ ] Send to: Shift+right-click a file, **Send to**. The entries read "Drop → the feed" and
+      "Drop → lark-server" with the arrow (not `â†’`). Send a file named `100% & 'x'.txt` to
+      the feed: it arrives with exactly that name, and a toast reports it. Do the same with a
+      file in a folder whose name holds a space.
+  13. [ ] If this PC's Windows user folder has a space or a non-ASCII letter in its name:
+      **Drop** in the Start Menu and a Send to entry both work.
+  14. [ ] The clipboard key: take a snip with Win+Shift+S, then press Ctrl+Alt+D. A toast says
+      the picture was sent; open the PNG from the feed: not upside down, not shifted, colors
+      right. Then copy a few Excel cells and press Ctrl+Alt+D: they arrive as text.
+  15. [ ] Another key: `drop install --hotkey ctrl+alt+f9`, then Ctrl+Alt+F9 sends the
+      clipboard. `drop install` puts Ctrl+Alt+D back.
+  16. [ ] Pause: tray, **Pause receiving**. Within a few seconds the icon changes and `drop
+      doctor` says `Paused`; a delivery sent now shows queued. **Resume receiving**: within a
+      few seconds it arrives, with its toast.
+  17. [ ] Start agent: `drop agent service stop`; the tray's menu offers **Start agent**; click
+      it, and `drop doctor` says `ok` again.
+  18. [ ] Quit: tray, **Quit tray**. Deliveries still arrive with toasts. Sign out and in again:
+      the icon is back.
+  19. [ ] The icon looks right at 125% and 150% display scaling, and comes back after Explorer
       restarts (End task on Windows Explorer, then run a new task `explorer`).
+  20. [ ] `drop uninstall`: the icon disappears within ten seconds, it prints `Removed Drop's
+      desktop ...`, and the Send to and Start Menu entries are gone. Then `drop install` and
+      `drop doctor` again (with `--hotkey` or `--no-send-to` if this PC used them).
 
 ## Decisions made during M1 that the owner may want to revisit
 
@@ -432,6 +457,39 @@ Tests (`tests/`):
     cancellation inside `_reserve` leaves the row and temp file until the sweeper's 24 h pass.
   - `test_token_compared_in_constant_time` cannot fail on what it claims: spy on the arguments.
   - The worker's `install` precaches nothing: the app opens offline only from the second launch.
+
+## Deferred from M5
+
+From M5's final review (M7 to M11) and the earlier Minors it sent to the backlog:
+
+- `drop install` and the agent it restarts can write the same Send to shortcuts at once
+  (`drop/desktop/install.py`, step 5 against the agent's first refresh): unlikely, and a clash
+  is a one-off `shortcut_failed` whose hint says to run it again. If it is ever seen, hold
+  `manifest_lock` from before `service.install()` until after `write_shortcuts`.
+- `set_clipboard_text` opens the clipboard with no owner window (`drop/desktop/win32.py`), which
+  MSDN says can make `SetClipboardData` fail; it usually works. Waits on the checklist's Copy
+  item (7). Copy also puts the server's `\n` text on the clipboard where Windows programs expect
+  `\r\n`.
+- `send._receipt` words an `expired` or `cancelled` delivery as "Sent to ..."
+  (`drop/desktop/send.py`): every status in `dest.FAILED` should read "Failed on". Rare, since
+  Send to waits for the receipt.
+- `drop install` rewrites `drop.ico` and `drop.png` every time (`drop/desktop/install.py`): a
+  re-install while Explorer holds one exits `icons_failed`; skip the write when the bytes are
+  unchanged. Running it again works.
+- `dropw` (the windowless command) and `dropw clip --to MACHINE` are documented nowhere; Part K
+  names only the shortcuts that run them.
+- Lines over 100 characters in `drop/desktop/actions.py` and `drop/agent/status.py`: ruff does
+  not check the length.
+- CLAUDE.md's M5 status line goes stale once the PCs are rolled out: the controller changes it
+  after the deploy.
+- While the tray holds `desktop.log` open, other processes cannot rotate it
+  (`drop/agent/log.py`); the tray rotates it at its own next line, so it stays bounded.
+- After a pause, `drain` may list what is pending once more while the stream is still open
+  (`drop/agent/runner.py`): it claims nothing, so it is harmless.
+- While paused with no web address, the agent asks `/me` every five minutes
+  (`drop/agent/runner.py`, `_check_while_paused`): one small request.
+- A clean reconnect re-checks neither `notifies` nor `web_url` (`drop/agent/runner.py`): only a
+  reconnect after a failure does. Rolling out the server first avoids it.
 
 ## Small things, no plan yet
 

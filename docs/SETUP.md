@@ -921,15 +921,18 @@ up with H1.
   ```
 
 - **Windows, from 0.6.0 on** (the desktop is installed): its icon and agent hold the tool's
-  files, so remove the desktop first (K7), then reinstall and install it again.
+  files, so remove the desktop first (K7), then reinstall, install it again and check.
 
   ```powershell
   drop uninstall
   uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-<version>-py3-none-any.whl"
   drop install
+  drop doctor
   ```
 
-  (`<version>` is the one `/client/` offers.) A Windows machine that wants the agent without the desktop does the 0.5.0
+  (`<version>` is the one `/client/` offers.) `drop uninstall` forgets the options the desktop
+  was installed with: if you gave `--hotkey KEYS`, `--no-hotkey` or `--no-send-to` (K1), give
+  them to `drop install` again. A Windows machine that wants the agent without the desktop does the 0.5.0
   steps with `drop agent service install` in place of `drop install`.
 
 **The server goes first**, as above: an agent sends `notifies` (K5) only to a 0.6.0 server, so
@@ -1493,7 +1496,14 @@ When it refuses:
 - Exit 3 with no enrolment (G4); `agent_not_configured` before `drop agent init` (H1).
 - `unsafe_path` (exit 5): the tool's Python or the configuration folder has a `%` or a `"` in its
   path. Windows would read that in the commands Drop registers. Use a configuration folder
-  without either (`DROP_CONFIG_DIR`), then run it again.
+  without either (`DROP_CONFIG_DIR`), then run it again. The same code, when the configuration
+  folder's `desktop` folder is a link or not a folder: remove it, then run it again.
+- `busy` (exit 5): another `drop install` or `drop uninstall`, or the agent updating Send to,
+  held Drop's list of what it installed for thirty seconds. Run the command again in a moment.
+- `cannot_stop` (exit 5): an agent is running that `drop install` may not end. When it runs in
+  a terminal (`drop agent run`), stop it there with Ctrl-C first. Otherwise the message says why
+  it could not be identified; the hint says to try again in a minute, then to sign out and back
+  in.
 - Any other refusal (`shortcut_failed`, `registry_failed`, `icons_failed`) says "Run drop
   install again; drop uninstall removes what was written." Do one or the other.
 
@@ -1592,8 +1602,8 @@ saved as CSV, RTF, archives, Office files that can hold macros, and anything tha
 script, a shortcut, an installer). A **folder** opens in Explorer, unless its name ends like a
 program or a Windows shell extension. An Office file should open in Protected View, because of the
 Mark of the Web. A delivered item inside a folder whose name ends like `.{...}` (a Windows
-shell-extension name) gets no working Open or Show in folder: Drop refuses both at the click, so
-go to it yourself.
+shell-extension name) gets neither Open nor Show in folder: its pop-up has no buttons, and
+clicking it opens the item in Drop. Go to the file yourself.
 
 The buttons are checked again when you click them. The file must still be where it was put, with
 nothing between it and the folder that is a link, and the pop-up carries only the delivery's id
@@ -1646,6 +1656,11 @@ arrivals. If a registry key cannot be removed it still does the rest, then exits
 
 The agent is not running afterwards. For one without the desktop, run `drop agent service
 install` (H1); for the desktop again, `drop install`.
+
+Until this machine's agent runs again and reports to the server, the server still lists it as
+showing its own notifications (K5), so a browser set to this machine gets no notification for
+a text, link or notice sent here. The next report, from an agent with or without the desktop, sets it
+right.
 
 ### K8. When something is wrong
 
