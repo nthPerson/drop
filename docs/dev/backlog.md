@@ -112,8 +112,9 @@ Windows desktop. Each milestone adds its own here as it lands.
   11. [ ] Tray, **Open inbox**: Explorer opens the inbox. Tray, **Recent arrivals**, then an
       entry: a file shows in its folder, a text or link opens in Drop.
   12. [ ] Send to: Shift+right-click a file, **Send to**. The entries read "Drop → the feed" and
-      "Drop → lark-server" with the arrow (not `â†’`). Send a file named `100% & 'x'.txt` to
-      the feed: it arrives with exactly that name, and a toast reports it. Do the same with a
+      "Drop → lark-server" with the arrow (not `â†’`). Send a file named `100% & 'x'.txt` and
+      one named `%USERNAME%.txt` to the feed: each arrives with exactly that name (Windows must
+      not put your user name in the second), and a toast reports it. Do the same with a
       file in a folder whose name holds a space.
   13. [ ] If this PC's Windows user folder has a space or a non-ASCII letter in its name:
       **Drop** in the Start Menu and a Send to entry both work.
@@ -490,6 +491,18 @@ From M5's final review (M7 to M11) and the earlier Minors it sent to the backlog
   (`drop/agent/runner.py`, `_check_while_paused`): one small request.
 - A clean reconnect re-checks neither `notifies` nor `web_url` (`drop/agent/runner.py`): only a
   reconnect after a failure does. Rolling out the server first avoids it.
+
+From the re-review of M5's final fix wave:
+
+- The agent's status write retries for 0.45 s on every heartbeat while `status.json` stays
+  unwritable (`drop/agent/runner.py`): only on a broken install; cap it if it is ever seen.
+- The source rules in the tests are tripwires, not proofs: the encoding rule misses
+  `subprocess` with `text=True` and `io.TextIOWrapper`, and the `shell_open` rule checks that
+  a `may_shell_open` call comes earlier, not that its result guards the call.
+- `drop/agent/service.py`: `systemctl` is run with `text=True` and no `errors=`, and
+  `StartupService.install`'s PowerShell call has no timeout (both older than M5).
+- A refresh that starts just as `drop uninstall` deletes `desktop/` can recreate an empty
+  `installed.lock` there: harmless, removed by the next install or uninstall.
 
 ## Small things, no plan yet
 
