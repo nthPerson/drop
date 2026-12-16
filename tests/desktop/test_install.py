@@ -10,14 +10,14 @@ from pathlib import Path
 
 import httpx
 import pytest
-from install_helpers import FakeRegistry, Machine, devices
+from install_helpers import FakeRegistry, FakeRun, Machine, UndecodableRun, devices
 
 from drop.agent.files import agent_files
 from drop.agent.lock import AgentLock
 from drop.cli import cmd_desktop
 from drop.cli.errors import CliError
 from drop.cli.main import main
-from drop.desktop import install
+from drop.desktop import install, sendto
 
 ARROW = "Drop \u2192 "
 
@@ -330,3 +330,99 @@ def test_install_refuses_a_linked_desktop_dir(machine, drop_cli, tmp_path):
 def test_the_real_seams_are_built_lazily():
     seams = cmd_desktop._seams()
     assert seams.run is subprocess.run and isinstance(seams.reg, install.WinRegistry)
+
+
+# --- fix round 1 -------------------------------------------------------------------------------
+
+
+def test_a_refresh_during_install_is_kept(machine, drop_cli):
+    """Important 1: the agent `drop install` starts refreshes Send to while install still runs
+    (install's own device list empty). What that refresh records survives install's last write,
+    so a later refresh and `drop uninstall` still manage it."""
+    desk = machine.sendto / f"{ARROW}desk.lnk"
+
+    def refresh(*names):
+        return sendto.refresh(devices(machine, *names), machine.device_id, machine.manifest,
+                              FakeRun(), environ=machine.environ, python=machine.python)
+
+    machine.on_agent_start = lambda: refresh("desk")
+    code, out = drop_cli(machine, "install", names=())
+    assert code == 0, out
+    recorded = json.loads(machine.manifest.read_text())["shortcuts"]
+    assert str(desk) in recorded and desk.exists()
+    assert refresh() is True and not desk.exists()  # desk retired: removed
+    assert refresh("desk") is True and desk.exists()
+    # Installed again, its device list still empty: the refresh keeps desk, install leaves it.
+    assert drop_cli(machine, "install", names=())[0] == 0
+    assert desk.exists() and str(desk) in json.loads(machine.manifest.read_text())["shortcuts"]
+    assert drop_cli(machine, "uninstall")[0] == 0
+    assert not desk.exists() and not any(machine.sendto.iterdir())
+
+
+@pytest.mark.parametrize("step", ["uninstall", "reinstall"])
+def test_only_drops_own_names_are_deleted(machine, drop_cli, step):
+    """Minor 1: a recorded `.lnk` in Drop's folders is deleted only under one of Drop's own
+    names, each in its own folder."""
+    for folder in (machine.startup, machine.programs, machine.sendto):
+        folder.mkdir(parents=True, exist_ok=True)
+    foreign = [machine.startup / "OneDrive.lnk", machine.startup / "Drop.lnk",
+               machine.programs / "Other.lnk", machine.programs / "Drop tray.lnk",
+               machine.sendto / "Drop tray.lnk", machine.sendto / f"{ARROW}Bad Name.lnk",
+               machine.sendto / f"{ARROW}-x.lnk", machine.sendto / "Mail recipient.lnk"]
+    for path in foreign:
+        path.write_bytes(b"keep")
+    machine.manifest.parent.mkdir(parents=True)
+    machine.manifest.write_text(json.dumps({"version": 1, "send_to": True, "hotkey": None,
+                                            "shortcuts": [str(p) for p in foreign]}),
+                                encoding="utf-8")
+    code, out = drop_cli(machine, step if step == "uninstall" else "install")
+    assert code == 0, out
+    assert all(p.read_bytes() == b"keep" for p in foreign)
+    assert install.Layout.known(machine.layout(), str(machine.sendto / f"{ARROW}desk.lnk"))
+
+
+def test_install_leaves_a_hand_made_send_to_shortcut(machine, drop_cli):
+    """Minor 2: as refresh does, install neither writes over nor records a `Drop -> <machine>`
+    shortcut the manifest does not list; one an earlier (failed) install recorded is replaced."""
+    machine.sendto.mkdir(parents=True)
+    hand_made = machine.sendto / f"{ARROW}thinkpad.lnk"
+    hand_made.write_bytes(b"mine")
+    earlier = machine.sendto / f"{ARROW}desk.lnk"
+    earlier.write_bytes(b"half")
+    machine.manifest.parent.mkdir(parents=True)
+    machine.manifest.write_text(json.dumps({"version": 1, "send_to": True,
+                                            "shortcuts": [str(earlier)]}), encoding="utf-8")
+    code, out = drop_cli(machine, "install", names=("thinkpad", "desk"))
+    assert code == 0, out
+    assert hand_made.read_bytes() == b"mine" and earlier.read_bytes() == b"lnk"
+    recorded = json.loads(machine.manifest.read_text())["shortcuts"]
+    assert str(hand_made) not in recorded and str(earlier) in recorded
+    assert drop_cli(machine, "uninstall")[0] == 0
+    assert hand_made.read_bytes() == b"mine" and not earlier.exists()
+
+
+@pytest.mark.parametrize("fail_from", [0, 1])  # the agent's shortcut, then the others
+def test_powershell_output_that_does_not_decode_is_shortcut_failed(machine, drop_cli, fail_from):
+    """Minor 3: PowerShell writes its errors in the OEM code page; they never crash install."""
+    machine.run = UndecodableRun(machine.events, fail_from=fail_from)
+    code, out = drop_cli(machine, "install")
+    assert (code, out["error"]["code"]) == (5, "shortcut_failed")
+    assert install.write_shortcuts(UndecodableRun(), "ps", "sys",
+                                   [machine.layout().send_spec(None)]) is False
+
+
+def test_cleanup_compares_paths_as_windows_does(machine, drop_cli, monkeypatch):
+    """Minor 4: an earlier install that spelled the folders in another case recorded the same
+    files: the cleanup never deletes what this install has just written."""
+    assert drop_cli(machine, "install")[0] == 0
+    recorded = json.loads(machine.manifest.read_text())["shortcuts"]
+    manifest = json.loads(machine.manifest.read_text())
+    manifest["shortcuts"] = [p.upper() if os.sep == "\\" else p.swapcase() for p in recorded]
+    machine.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+    unlinked = []
+    real_unlink = Path.unlink
+    monkeypatch.setattr(Path, "unlink", lambda self, *a, **k: unlinked.append(str(self))
+                        or real_unlink(self, *a, **k))
+    assert drop_cli(machine, "install")[0] == 0
+    assert [p for p in unlinked if p.casefold().endswith(".lnk")] == []
+    assert all(Path(p).exists() for p in recorded)

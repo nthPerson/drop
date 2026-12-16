@@ -3,9 +3,11 @@ refresh as the machine list changes. PowerShell is `install_helpers.FakeRun`."""
 
 import json
 import os
+import time
 
 from install_helpers import FakeRun, Machine, created_by, devices
 
+from drop.agent.lock import AgentLock
 from drop.common.ids import new_id
 from drop.desktop import install, sendto
 
@@ -125,3 +127,24 @@ def test_refresh_uses_the_install_layout(tmp_path):
     spec = m.layout().send_spec("thinkpad")
     assert install.Layout.build(m.cfg, m.environ, m.python, token_file=True) == m.layout()
     assert f"$s.Arguments = '{spec.args}'" in run.scripts[0]
+
+
+def test_refresh_skips_a_round_while_the_manifest_is_locked(tmp_path, monkeypatch):
+    """Fix round 1: every manifest update holds `desktop/installed.lock`; the agent waits about
+    a second for it at most, then skips this round."""
+    m = Machine(tmp_path)
+    _installed(m)
+    held = AgentLock(m.cfg / "desktop" / install.MANIFEST_LOCK)
+    assert held.acquire()
+
+    def run(*args, **kwargs):
+        raise AssertionError("nothing may be written without the lock")
+
+    try:
+        started = time.monotonic()
+        assert _refresh(m, devices(m, "new-box"), run) is False
+        assert time.monotonic() - started < 2
+    finally:
+        held.release()
+    assert sendto.REFRESH_WAIT_S <= 1.0
+    assert _refresh(m, devices(m, "new-box"), FakeRun()) is True
