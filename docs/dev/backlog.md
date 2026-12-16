@@ -492,6 +492,10 @@ From M5's final review (M7 to M11) and the earlier Minors it sent to the backlog
 - A clean reconnect re-checks neither `notifies` nor `web_url` (`drop/agent/runner.py`): only a
   reconnect after a failure does. Rolling out the server first avoids it.
 
+- WScript.Shell cannot save a shortcut whose folder has a character outside the ANSI code page
+  either (a Windows profile folder such as `C:\Users\<name>` with one), for every shortcut since
+  0.3.0's Startup one; 0.6.1 saves under a plain name only, not a plain folder.
+
 From the re-review of M5's final fix wave:
 
 - The agent's status write retries for 0.45 s on every heartbeat while `status.json` stays

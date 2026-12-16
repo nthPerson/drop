@@ -8,6 +8,7 @@ built with, so tests never reach the real systemd or Startup folder.
 """
 import os
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -296,6 +297,20 @@ MAX_SHORTCUTS_PER_SCRIPT = 12  # keeps each PowerShell command line far below Wi
 # agent's shortcut runs `--desktop`.
 DESKTOP_MANIFEST = ("desktop", "installed.json")
 _CONTROL = re.compile("[\x00-\x1f\x7f]")
+# WScript.Shell can neither save nor open a `.lnk` whose name holds a character outside the
+# ANSI code page (the arrow of `Drop → name.lnk`): each shortcut is saved under a plain name of
+# this shape in its own folder, then moved to its name. A run that dies in between leaves one
+# behind, which `drop install`, `drop uninstall` and the agent's refresh remove.
+SAVING_LNK = re.compile(r"drop-saving-[0-9a-f]{8}\.lnk", re.IGNORECASE)
+
+
+def saving_path(lnk: object) -> str:
+    """A fresh plain temporary name for `lnk`, in `lnk`'s folder (either separator)."""
+    text = str(lnk)
+    cut = max(text.rfind("\\"), text.rfind("/"))
+    if cut < 0:
+        raise ValueError("a shortcut's path names its folder")
+    return f"{text[:cut + 1]}drop-saving-{secrets.token_hex(4)}.lnk"
 
 
 @dataclass(frozen=True)
@@ -324,9 +339,10 @@ def _value(value: object) -> str:
 
 def shortcuts_script(specs: Sequence[ShortcutSpec]) -> str:
     """One PowerShell command that writes each of `specs` (1 to `MAX_SHORTCUTS_PER_SCRIPT`)
-    through one `WScript.Shell`. Every value is a single-quoted literal (`_ps_quote`), so none
-    can run anything; the window style is an int. The first error stops the script, so it exits
-    non-zero."""
+    through one `WScript.Shell`: saved under a plain name (`saving_path`), then moved to its own
+    name with `Move-Item -LiteralPath`; a failed move removes the plain one. Every value is a
+    single-quoted literal (`_ps_quote`), so none can run anything; the window style is an int.
+    The first error stops the script, so it exits non-zero."""
     if not 1 <= len(specs) <= MAX_SHORTCUTS_PER_SCRIPT:
         raise ValueError(f"1 to {MAX_SHORTCUTS_PER_SCRIPT} shortcuts per script")
     parts = ["$ErrorActionPreference = 'Stop'", "$w = New-Object -ComObject WScript.Shell"]
@@ -334,7 +350,8 @@ def shortcuts_script(specs: Sequence[ShortcutSpec]) -> str:
         style = int(spec.window_style)
         if style not in (1, 3, 7):
             raise ValueError("window_style is 1, 3 or 7")
-        parts += [f"$s = $w.CreateShortcut({_value(spec.lnk)})",
+        final, temp = _value(spec.lnk), _value(saving_path(spec.lnk))
+        parts += [f"$s = $w.CreateShortcut({temp})",
                   f"$s.TargetPath = {_value(spec.target)}",
                   f"$s.Arguments = {_value(spec.args)}",
                   f"$s.WorkingDirectory = {_value(spec.workdir)}",
@@ -344,7 +361,9 @@ def shortcuts_script(specs: Sequence[ShortcutSpec]) -> str:
             parts.append(f"$s.IconLocation = {_value(spec.icon)}")
         if spec.hotkey is not None:
             parts.append(f"$s.Hotkey = {_value(spec.hotkey)}")
-        parts.append("$s.Save()")
+        move = (f"try {{ Move-Item -LiteralPath {temp} -Destination {final} -Force }} catch {{ "
+                f"Remove-Item -LiteralPath {temp} -Force -ErrorAction SilentlyContinue; throw }}")
+        parts += ["$s.Save()", move]
     return "; ".join(parts)
 
 

@@ -11,19 +11,34 @@ from drop.cli.config import ClientConfig, FileTokenStore, save_config
 from drop.common.ids import new_id
 from drop.desktop import install
 
-_CREATED = re.compile(r"CreateShortcut\('((?:[^']|'')*)'\)")
+_LITERAL = "'(?:[^'\u2018\u2019\u201a\u201b]|['\u2018\u2019\u201a\u201b]{2})*'"
+_SAVED = re.compile(rf"CreateShortcut\(({_LITERAL})\)")
+_MOVED = re.compile(rf"Move-Item -LiteralPath ({_LITERAL}) -Destination ({_LITERAL}) -Force")
+
+
+def _path(literal: str) -> str:
+    """A PowerShell literal's path. `StartupService` names its shortcut as a `PureWindowsPath`,
+    which off Windows turns `/` into `\\`: turned back here, so the fake writes under
+    `tmp_path`, never into the working folder."""
+    path = re.sub("(['\u2018\u2019\u201a\u201b])\\1", r"\1", literal[1:-1])
+    if os.sep == "/" and path.startswith("\\"):
+        path = path.replace("\\", "/")
+    assert Path(path).is_absolute(), path
+    return path
+
+
+def saved_by(script: str) -> list[str]:
+    """The paths a `shortcuts_script` saves shortcuts to (plain temporary names)."""
+    return [_path(m.group(1)) for m in _SAVED.finditer(script)]
+
+
+def moves_in(script: str) -> list[tuple[str, str]]:
+    return [(_path(m.group(1)), _path(m.group(2))) for m in _MOVED.finditer(script)]
 
 
 def created_by(script: str) -> list[str]:
-    """The shortcut paths a `shortcuts_script` writes. `StartupService` names its shortcut as a
-    `PureWindowsPath`, which off Windows turns `/` into `\\`: turned back here, so the fake
-    writes under `tmp_path`, never into the working folder."""
-    paths = [m.group(1).replace("''", "'") for m in _CREATED.finditer(script)]
-    if os.sep == "/":
-        paths = [p.replace("\\", "/") if p.startswith("\\") else p for p in paths]
-    for path in paths:
-        assert Path(path).is_absolute(), path
-    return paths
+    """The shortcut paths a `shortcuts_script` writes: where each saved one is moved."""
+    return [final for _, final in moves_in(script)]
 
 
 class FakeRun:
@@ -40,12 +55,14 @@ class FakeRun:
         script = argv[4]
         self.scripts.append(script)
         paths = created_by(script)
+        assert saved_by(script) == [temp for temp, _ in moves_in(script)]  # each one moved
         self.events.append(("run", [PureWindowsPath(p).name for p in paths]))
         if self.fail:
             return subprocess.CompletedProcess(argv, 1, "", "")
-        for path in paths:
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
-            Path(path).write_bytes(b"lnk")
+        for temp, final in moves_in(script):  # saved, then moved, as PowerShell would
+            Path(temp).parent.mkdir(parents=True, exist_ok=True)
+            Path(temp).write_bytes(b"lnk")
+            os.replace(temp, final)
         return subprocess.CompletedProcess(argv, 0, "", "")
 
 
