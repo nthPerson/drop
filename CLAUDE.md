@@ -10,7 +10,9 @@ folders between the owner's own devices. Single user. `README.md` explains use a
   and the Claude Code skill; per-machine agents and deliveries into their folders; the Claude
   connector (listener M); the phone app (installable, Web Push, Android share target, iPhone
   Shortcut). All five are deployed and live.
-- **Not built:** Windows desktop (M5), search (M6).
+- **Built, not deployed (M5):** the Windows desktop (`drop install`: tray, toasts, Send to,
+  clipboard key, pause), version 0.6.0.
+- **Not built:** search (M6).
 - The spec is the authority: `docs/superpowers/specs/2026-12-14-drop-design.md`. The milestone
   plan is `docs/superpowers/plans/2026-12-14-drop-development-plan.md`. The interface is
   decided in `docs/superpowers/specs/2026-12-14-drop-ui-design.md` (layout, cards, the "To:"
@@ -80,6 +82,10 @@ drop/server/     app_web.py (routes, router), app_tailnet.py (listener T), acces
                  shortcut.py
 drop/cli/        the drop command line (main.py, cmd_*.py, api.py, config.py, errors.py)
 drop/agent/      the per-machine agent (policy.py, runner.py, deliver.py, journal.py, service.py)
+drop/desktop/    the Windows desktop (install.py, tray.py, toast.py, actions.py, handle.py, send.py,
+                 clip.py, win32.py): every Windows call is an injected seam, so it is tested on
+                 Linux; a folder is opened only through `open_folder`, a file or link through
+                 `shell_open`, and only behind `actions.may_shell_open`
 skills/drop/     the Claude Code skill (SKILL.md)
 web/src/         api/ (client, uploader, events), shell/, feed/, preview/, settings/, device/,
                  ui/, lib/, sw/ (service worker), share/, push/

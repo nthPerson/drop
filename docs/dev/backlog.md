@@ -84,6 +84,31 @@ Windows desktop. Each milestone adds its own here as it lands.
       Shortcuts converted it), a Safari page (a link item) and a video over 99 MB (an alert).
       Check that Shortcuts' actions, the `error.message` key and the headers are as J5 says;
       correct J5 where they are not.
+- [ ] The Windows desktop (`docs/SETUP.md` Part K). M5 (0.6.0) is built and not deployed; once
+      it is, and a PC is upgraded (H6), look at each Windows PC (mf-pc, thinkpad). Nothing here
+      has run on a real desktop, and whether a toast appears at all under the app id `nth.Drop` is
+      the first thing to see (item 2; K8 says what to report if none does).
+  1. The tray: a Drop icon is in the notification area (maybe under `^`). Hovering says "Drop:
+     online", and right-clicking shows the menu. The menu closes when you click elsewhere.
+  2. A file: send a PDF **To:** this PC. One toast, "From ...", with **Open** and **Show in
+     folder**. **Open** shows the PDF (an Office file opens in Protected View); **Show in
+     folder** selects it. A toast button still works a minute after the toast appeared.
+  3. A script: send a `.bat`. The toast offers **Show in folder** only.
+  4. A folder next to a program: deliver a folder named `photos` while a file `photos.exe` lies
+     next to it, then **Open** it. Explorer must open the folder, and nothing may run.
+  5. A text: send a text **To:** this PC. One toast with **Copy**; pasting gives the same text. If
+     a browser set to this PC has Drop notifications on, no second notification appears.
+  6. Send to: Shift+right-click a file, **Send to**, "Drop → lark-server". A toast reports it
+     delivered, with the path.
+  7. The clipboard key: take a snip with Win+Shift+S, then press Ctrl+Alt+D. A toast says the
+     picture was sent, and the feed has a PNG.
+  8. Pause: tray, **Pause receiving**. The icon changes, and a delivery sent now shows queued.
+     Resume, and it arrives.
+  9. Quit: tray, **Quit tray**. Deliveries still arrive with toasts. Sign out and in again: the
+     icon is back.
+  10. The web app: in a browser set to this machine, Settings shows the line under Notifications.
+  11. The icon looks right at 125% and 150% display scaling, and comes back after Explorer
+      restarts (End task on Windows Explorer, then run a new task `explorer`).
 
 ## Decisions made during M1 that the owner may want to revisit
 
@@ -126,9 +151,11 @@ Windows desktop. Each milestone adds its own here as it lands.
 - **A browser on a machine adopts the machine's device** (Settings, "This browser is on"), so
   items sent from that browser are attributed to the machine, and two browsers on one machine
   share seen state.
-- **A notification writes nothing and shows nothing yet.** Its receipt reads "Shown on <machine>
-  with a notification" although no pop-up exists before M5; the item is marked "for this
-  device" in a browser set to that machine.
+- **A notification writes nothing and shows nothing yet.** Closed by M5 (0.6.0): on a Windows
+  machine whose agent runs with the desktop (`drop install`) it shows a Windows toast; a
+  notification still writes nothing, and on Linux still shows nothing. The item is marked "for
+  this device" in a browser set to that machine, and the receipt still reads "Shown on <machine>
+  with a notification".
 - **Names shaped like a Windows short name** (`REPORT~1.TXT`) are refused on every agent off
   Windows (WSL could otherwise reach another folder through one), with the sentence for a
   protected folder; the owner renames such a file.
@@ -371,7 +398,9 @@ Tests (`tests/`):
 - The notifier's cursor is in memory, starting at the newest event: an event just before a
   restart is never pushed (decision 6).
 - A machine that runs an agent and whose browser has notifications on gets two notifications for
-  one notify delivery. M5's item 5 turns browser push off by default there.
+  one notify delivery. Closed by M5 for Windows agents run with `--desktop` against a 0.6.0
+  server: the server sends that browser failure and expiry pushes only, and Settings says so. A
+  Linux machine has no toast and keeps browser push as before.
 - A receipt for a phone says "Sent to <name> as a notification." It cannot say the phone showed it:
   a notify delivery to a phone is stored `delivered` at once and the push is best-effort.
 - The sender list has no filter by sender yet (the Shortcut's items are "iPhone Shortcut"); M6.
@@ -430,9 +459,61 @@ Tests (`tests/`):
   Pinned is shown; the enrol command copied from "Add a machine" has no `--name`
   (harmless once M2 refuses a take-over that was not asked for).
 
+## Decisions made during M5 that the owner may want to revisit
+
+From the plan's "Decisions for the controller", all accepted as written; each ends with the cost if
+it was the wrong choice.
+
+1. **No new dependency:** the tray and clipboard use `ctypes`, toasts and shortcuts use PowerShell,
+   the registry uses `winreg` (instead of `pystray` and Pillow, or `windows-toasts` and `winrt-*`).
+   Cost: about 400 lines of Win32 `ctypes` to maintain.
+2. **The tray is its own process and reads the agent's files** (instead of a thread in the agent).
+   Cost: one more process of about 15 MB; in one process a tray crash would stop deliveries.
+3. **Toast buttons use protocol activation, carrying an id and a 128-bit key only** (instead of a
+   COM activator through `comtypes` or `pywin32`). Cost: a web page can launch the `nth-drop:`
+   scheme after a prompt, but the key and the checks at the click stop it from acting.
+4. **Pause is the agent leaving its stream, so the server sees the machine offline until Resume**
+   (instead of a paused state on the server). Cost: receipts say "offline", not "paused"; a
+   forgotten pause shows only in the tray and in `drop doctor`.
+5. **The one-notification rule is in the server's notifier, keyed on `notifies`** (only Windows
+   agents run with `--desktop`), instead of only a line in the web app. Cost: a browser set to that
+   machine gets failure pushes only.
+6. **Open only for types on an allow list that still carry the Mark of the Web; anything else gets
+   Show in folder** (instead of always Open, relying on SmartScreen). Cost: one more click to run a
+   received installer. The ruling below made the list an allow list.
+7. **The clipboard key is Ctrl+Alt+D on a Start Menu shortcut, and can be changed or turned off**
+   (instead of `RegisterHotKey`, deferred in §14). Cost: Explorer handles the key, so the first
+   press after logon can lag.
+8. **"Send to" lists every live machine except this one, plus "Drop → the feed"**, a name no
+   machine can take (instead of including this machine). Cost: sending to this machine's own inbox
+   needs the CLI or the web app.
+9. **Clipboard text wins over a picture** (Excel and Word put both). Cost: copied cells arrive as
+   text, not as a picture.
+10. **`drop install` wraps `drop agent service install` and keeps it:** the service keeps
+    `--desktop` once `installed.json` exists, and the tray's Settings opens the web app (instead of
+    a separate desktop service command). Cost: one more command to remember.
+
+Amendments and rulings made while building:
+
+- **B2. "Verify first" belongs to the controller and the owner.** Whether a toast appears at all
+  under the app id `nth.Drop` has not been checked on a real desktop: a command-line check cannot
+  tell a shown toast from a dropped one. The owner's checklist item 2 settles it; the fix, if
+  none appears, is to stamp the app id on the Start Menu shortcut (`docs/SETUP.md` K8).
+- **B4. `drop uninstall` trusts fixed places, not the manifest.** It deletes a recorded shortcut
+  only when it is a `.lnk` directly inside the Startup, `Programs\Drop` or SendTo folder, the two
+  registry keys by their fixed names, and `desktop/` only when it is a real folder. Cost: a
+  shortcut moved elsewhere by hand is not removed.
+- **Open by allow list** (`actions.OPEN_TYPES`, replacing the blocklist of Decision 6). Cost: an
+  unlisted type, even a harmless one, needs **Show in folder** and a double-click.
+- **An agent that starts paused still asks the server for its web address**, once and then every
+  five minutes, without claiming or reporting, so **Open feed** and **Settings** work. Cost: a
+  paused machine still makes a small request.
+- **`drop agent run` waits up to a second for its lock** (five tries, 0.2 s apart), because the
+  tray probes that lock at sign-in. Cost: a second agent started by hand answers
+  `already_running` about a second late.
+
 ## Not started
 
-- M5 Windows desktop
 - M6 Search and filters
 - After M6: small extras from the spec's deferred list (§14)
 
