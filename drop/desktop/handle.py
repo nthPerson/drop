@@ -164,7 +164,7 @@ def run(argv: Sequence[str], *, environ: Mapping[str, str] | None = None,
             act(arrival)
     except _Refused as refused:
         return _refuse(refused.code, EXIT_REFUSED)
-    except OSError:  # the path went away between the checks and the action
+    except FileNotFoundError:  # the path went away between the checks and the action
         return _refuse("refused", EXIT_REFUSED)
     except CliError as error:
         code = error.code if ERROR_CODE.fullmatch(error.code) else "server_error"

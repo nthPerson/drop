@@ -1,4 +1,5 @@
 import logging
+import types
 
 import httpx
 import pytest
@@ -219,3 +220,44 @@ def test_shell_open_only_for_allowed_files(place, monkeypatch):
     # A folder never reaches shell_open, whatever open_kind says.
     assert _run(cfg, environ, seams, "--", _uri("open", _record(cfg, placed=("folder",)))) == 0
     assert seams.calls == [("open_folder", inbox / "folder")]
+
+
+class _FailingSeams(FakeSeams):
+    def __init__(self, error):
+        super().__init__(motw=False)
+        self.error = error
+
+    def open_folder(self, path):
+        raise self.error
+
+
+def test_a_folder_gone_before_the_open_exits_5(place, caplog):
+    inbox, cfg, environ = place
+    (inbox / "photos").mkdir()
+    caplog.set_level(logging.INFO, logger="drop")
+    seams = _FailingSeams(FileNotFoundError(2, "gone"))
+    assert _run(cfg, environ, seams, "--", _uri("open", _record(cfg, placed=("photos",)))) == 5
+    assert "handle: refused refused" in caplog.text
+
+
+def test_another_windows_failure_is_unexpected(place, monkeypatch):
+    """Only a vanished path is a refusal; any other failing call is exit 4 with the toast."""
+    from desktop_helpers import FakeToaster
+
+    from drop.desktop import __main__ as dropw
+
+    inbox, cfg, environ = place
+    (inbox / "photos").mkdir()
+    arrival = _record(cfg, placed=("photos",))
+    seams = _FailingSeams(PermissionError(13, "denied"))
+    with pytest.raises(PermissionError):
+        _run(cfg, environ, seams, "--", _uri("open", arrival))
+    toaster = FakeToaster()
+    monkeypatch.setattr(dropw, "_toaster", lambda environ, config_dir: toaster)
+    command = types.SimpleNamespace(run=lambda argv: handle.run(argv, environ=environ,
+                                                                seams=seams))
+    monkeypatch.setattr(dropw, "_command", lambda name: command)
+    argv = ["handle", "--config-dir", str(cfg), "--token-store", "file", "--",
+            _uri("open", arrival)]
+    assert dropw.main(argv, platform="win32", environ=environ) == 4
+    assert "Drop failed unexpectedly." in toaster.shown[0]

@@ -1,5 +1,6 @@
 """The Win32 calls the desktop makes, each one a seam: callers take them as `Seams` (`seams()`
-gives these, `open_folder` among them), and tests pass fakes. `ctypes` is used inside the functions only, so this module
+gives these; every field is required, so a `Seams` of fakes never reaches Windows), and tests
+pass fakes. `ctypes` is used inside the functions only, so this module
 imports anywhere; off Windows only `has_motw` answers (True: nothing is marked there).
 
 None of them takes a command line: a path is opened by ShellExecute (`os.startfile`, with the
@@ -200,15 +201,15 @@ def post_close(window_class: str) -> bool:
 
 @dataclass(frozen=True)
 class Seams:
-    """The Win32 calls, for injection. `open_folder` is last and defaults to the real one, so a
-    caller that names only the first five by keyword still works."""
+    """The Win32 calls, for injection. Every one is required: a `Seams` built from fakes can
+    never reach a real Windows call."""
 
     show_in_folder: Callable[[Path], None]
     shell_open: Callable[[str], None]
     set_clipboard_text: Callable[[str], None]
     has_motw: Callable[[Path], bool]
     post_close: Callable[[str], bool]
-    open_folder: Callable[[Path], None] = open_folder
+    open_folder: Callable[[Path], None]
 
 
 def seams() -> Seams:

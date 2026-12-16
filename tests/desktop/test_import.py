@@ -37,15 +37,18 @@ def test_clipboard_open_is_retried_ten_times():
     assert win32.retry(lambda: next(answers), sleep=sleeps.append)
 
 
-def test_seams_take_the_old_five_by_keyword():
+def test_seams_need_every_call_named():
+    """No seam defaults to the real call: `Seams` built from fakes never reaches Windows."""
     from drop.desktop import win32
 
     def noop(*args):
         return None
 
-    seams = win32.Seams(show_in_folder=noop, shell_open=noop, set_clipboard_text=noop,
-                        has_motw=noop, post_close=noop)
-    assert seams.open_folder is win32.open_folder
+    five = {"show_in_folder": noop, "shell_open": noop, "set_clipboard_text": noop,
+            "has_motw": noop, "post_close": noop}
+    with pytest.raises(TypeError):
+        win32.Seams(**five)
+    assert win32.Seams(**five, open_folder=noop).open_folder is noop
     assert win32.seams().open_folder is win32.open_folder
 
 

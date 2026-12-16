@@ -9,6 +9,7 @@ import os
 import signal
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -40,6 +41,11 @@ from drop.common.timeutil import now_utc, to_iso
 
 _RESTART = "Restart the agent for this to take effect."
 RUNS_AS = ("systemd", "startup", "foreground")
+# `run` tries the agent's lock this many times, this far apart, before `already_running`: on
+# Windows the tray probes that lock (takes it and lets go at once), and both start at sign-in.
+LOCK_TRIES = 5
+LOCK_WAIT_S = 0.2
+_lock_sleep = time.sleep  # tests replace it
 
 
 def register(subparsers: Any) -> None:
@@ -408,6 +414,17 @@ def resume(args: argparse.Namespace, ctx: Context) -> Result:
 # --- run -------------------------------------------------------------------------------------
 
 
+def _take_lock(lock: AgentLock) -> bool:
+    """Takes `lock`, trying `LOCK_TRIES` times `LOCK_WAIT_S` apart; False while another holds
+    it all that time."""
+    for attempt in range(LOCK_TRIES):
+        if lock.acquire():
+            return True
+        if attempt < LOCK_TRIES - 1:
+            _lock_sleep(LOCK_WAIT_S)
+    return False
+
+
 def run(args: argparse.Namespace, ctx: Context) -> Result:
     if args.desktop and sys.platform != "win32":
         raise CliError("windows_only", "drop agent run --desktop runs on Windows only.",
@@ -422,7 +439,7 @@ def run(args: argparse.Namespace, ctx: Context) -> Result:
     api = ctx.api()
     files = agent_files(config_dir)
     lock = AgentLock(files.lock)
-    if not lock.acquire():
+    if not _take_lock(lock):
         raise CliError("already_running", "An agent is already running for this user on this "
                        "machine.", exit_code=EXIT_REFUSED, hint="See it: drop agent service status")
     stop = threading.Event()

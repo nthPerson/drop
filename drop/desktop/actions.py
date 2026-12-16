@@ -119,6 +119,12 @@ def _shell_folder(name: str) -> bool:
     return windows_extension(name).startswith(".{")
 
 
+def names_shell_folder(path: str | Path) -> bool:
+    """Whether any segment of `path` is named as a shell folder (`x.{CLSID}`): Explorer would
+    hand the rest of the path to that CLSID's code."""
+    return any(_shell_folder(part) for part in Path(path).parts)
+
+
 def _blocked(name: str) -> bool:
     extension = windows_extension(name)
     return extension in BLOCKED_SUFFIXES or extension in MORE_BLOCKED

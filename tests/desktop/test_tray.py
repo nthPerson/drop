@@ -204,7 +204,7 @@ def test_run_refuses_other_arguments(tmp_path):
 def test_open_inbox_refuses_link(tmp_path):
     ctx, _, _ = context(tmp_path)
     assert tray.command("open_inbox", ctx) is True
-    assert ctx.seams.calls == [("shell_open", str(tmp_path / "inbox"))]
+    assert ctx.seams.calls == [("open_folder", tmp_path / "inbox")]  # never shell_open
     real = tmp_path / "elsewhere"
     real.mkdir()
     link = tmp_path / "link"
@@ -287,3 +287,30 @@ def test_tray_refresh_and_menu_read_the_agent_files(tmp_path):
         held.release()
     assert t.refresh().icon == "stopped"
     assert "start" in ids(t.menu())
+
+
+def test_open_inbox_uses_open_folder_never_shell_open(tmp_path):
+    ctx, _, _ = context(tmp_path)
+    assert tray.command("open_inbox", ctx) is True
+    assert [c[0] for c in ctx.seams.calls] == ["open_folder"]
+    # An inbox with a shell-folder name on any segment of its path is refused.
+    for name in ("x.{645FF040-5081-101B-9F08-00AA002F954E}", "a.{clsid}"):
+        shell = tmp_path / name / "inbox"
+        shell.mkdir(parents=True)
+        ctx, _, _ = context(tmp_path, policy=policy_with_root("inbox", shell))
+        assert tray.command("open_inbox", ctx) is True and ctx.seams.calls == []
+        ctx, _, _ = context(tmp_path, policy=policy_with_root("inbox", tmp_path / name))
+        assert tray.command("open_inbox", ctx) is True and ctx.seams.calls == []
+
+
+def test_tray_shell_open_goes_through_the_handler_gate(tmp_path, monkeypatch):
+    for bad in ("ftp://drop.example.com", "file:///C:/Windows", "drop.example.com"):
+        ctx, _, _ = context(tmp_path / bad.replace(":", "_").replace("/", "_"),
+                            state=status(web_url=bad))
+        assert tray.command("open_feed", ctx) is True and ctx.seams.calls == []
+    # The gate itself decides: what it refuses is not opened, even a checked https address.
+    seen = []
+    monkeypatch.setattr(tray.actions, "may_shell_open", lambda target: seen.append(target))
+    ctx, _, _ = context(tmp_path / "gated", state=status())
+    assert tray.command("settings", ctx) is True and tray.command("open_feed", ctx) is True
+    assert ctx.seams.calls == [] and seen == [f"{WEB}/#/settings", f"{WEB}/#/"]

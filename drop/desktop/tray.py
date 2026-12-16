@@ -150,7 +150,14 @@ def _open_web(ctx: Context, path: str) -> None:
     url = actions.safe_web_url(origin + path) if origin else None
     if url is None:
         raise _Refused("no_web_url")
-    ctx.seams.shell_open(url)
+    _shell_open(ctx, url)
+
+
+def _shell_open(ctx: Context, target: str) -> None:
+    """`shell_open` only past the handler's gate (`actions.may_shell_open`)."""
+    if not actions.may_shell_open(target):
+        raise _Refused("refused")
+    ctx.seams.shell_open(target)
 
 
 def _policy(ctx: Context) -> agent_policy.Policy:
@@ -175,9 +182,10 @@ def _arrival(ctx: Context, delivery: str) -> None:
 
 def _open_inbox(ctx: Context) -> None:
     root = _policy(ctx).roots.get("inbox")
-    if root is None or is_link_like(root.path) or not root.path.is_dir():
+    if (root is None or actions.names_shell_folder(root.path) or is_link_like(root.path)
+            or not root.path.is_dir()):
         raise _Refused("no_inbox")
-    ctx.seams.shell_open(str(root.path))
+    ctx.seams.open_folder(root.path)  # by its item id list, never by name (`shell_open`)
 
 
 def _pause(ctx: Context) -> None:

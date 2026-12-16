@@ -549,9 +549,13 @@ def test_an_error_on_one_delivery_does_not_stop_the_others(agent, deliver_to_mac
 # --- drop agent run ----------------------------------------------------------------------------
 
 
-def test_agent_run_refuses_a_second_agent(agent_cli, enrolled_cli, policy_files, agent_environ):
+def test_agent_run_refuses_a_second_agent(agent_cli, enrolled_cli, policy_files, agent_environ,
+                                         monkeypatch):
     from drop.agent.lock import AgentLock
+    from drop.cli import cmd_agent
 
+    sleeps = []
+    monkeypatch.setattr(cmd_agent, "_lock_sleep", sleeps.append)
     held = AgentLock(agent_files(Path(agent_environ["DROP_CONFIG_DIR"])).lock)
     assert held.acquire()
     try:
@@ -560,6 +564,35 @@ def test_agent_run_refuses_a_second_agent(agent_cli, enrolled_cli, policy_files,
         held.release()
     assert (r.code, r.out["error"]["code"]) == (5, "already_running")
     assert "drop agent service status" in r.out["error"]["hint"]
+    # It tried LOCK_TRIES times, LOCK_WAIT_S apart, before answering.
+    assert sleeps == [cmd_agent.LOCK_WAIT_S] * (cmd_agent.LOCK_TRIES - 1)
+    assert (cmd_agent.LOCK_TRIES, cmd_agent.LOCK_WAIT_S) == (5, 0.2)
+
+
+def test_agent_run_takes_a_lock_freed_on_the_third_try(agent_cli, enrolled_cli, policy_files,
+                                                      agent_environ, conn, monkeypatch):
+    """The tray probes the lock, and both start at sign-in: a lock let go within about a second
+    is taken. The revoked token ends the run, which shows the agent did start."""
+    from drop.agent.lock import AgentLock
+    from drop.cli import cmd_agent
+
+    held = AgentLock(agent_files(Path(agent_environ["DROP_CONFIG_DIR"])).lock)
+    assert held.acquire()
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            held.release()
+
+    monkeypatch.setattr(cmd_agent, "_lock_sleep", sleep)
+    _revoke_by_sql(conn)
+    try:
+        r = agent_cli("agent", "run", "--json")
+    finally:
+        held.release()
+    assert (r.code, r.out["error"]["code"]) == (3, "bad_token")
+    assert len(sleeps) == 2
 
 
 def test_agent_run_with_a_revoked_token_exits_3_and_cleans_up(agent_cli, enrolled_cli,
