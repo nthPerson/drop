@@ -14,6 +14,9 @@ dependencies = [
 [project.scripts]
 drop = "drop.cli.main:main"
 
+[project.gui-scripts]
+dropw = "drop.desktop.__main__:main"
+
 [dependency-groups]
 dev = [
     "mcp-types==2.3.0",
