@@ -118,6 +118,7 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
   const [searchOpen, setSearchOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
+  const searchButtonRef = useRef<HTMLButtonElement>(null);
   // The count belongs to the list that reported it: a new query shows nothing until its list answers.
   const [counted, setCounted] = useState<{ query: string; total: number } | null>(null);
 
@@ -237,6 +238,8 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
       thisDeviceId={me.device.id}
       layout={layout}
       inputRef={searchRef}
+      // A panel shown only because something filtered closes on Clear, field and all.
+      focusAfterClear={layout === "panel" && !searchOpen ? searchButtonRef : undefined}
     />
   );
 
@@ -280,6 +283,7 @@ function Shell({ me, signedOut, setDevice, followDevice }: ShellProps) {
               unread={unread}
               searchOpen={panelOpen}
               onSearch={toggleSearch}
+              searchRef={searchButtonRef}
               onBack={back}
               onMenu={() => setMenuOpen(true)}
               menuRef={menuRef}

@@ -18,6 +18,8 @@ interface Props {
   searchOpen: boolean;
   /** Opens the search panel, or closes it (which clears the filters). */
   onSearch: () => void;
+  /** The Search button, for Clear to hand focus to when the panel closes. */
+  searchRef?: RefObject<HTMLButtonElement | null>;
   onBack: () => void;
   onMenu: () => void;
   /** The Menu button, for the sheet to hand focus back to when it closes. */
@@ -30,7 +32,7 @@ interface Props {
  * The phone layout's top bar: "Drop" and this device in the feed; a back arrow and the view's name
  * elsewhere. Beside the title, the unread count; in Feed and Pinned, the Search button.
  */
-export function PhoneBar({ me, view, title, unread, searchOpen, onSearch, onBack, onMenu, menuRef, titleRef }: Props) {
+export function PhoneBar({ me, view, title, unread, searchOpen, onSearch, searchRef, onBack, onMenu, menuRef, titleRef }: Props) {
   // Named as a graphic and no live region, as on the sidebar's Feed row.
   const count =
     unread > 0 ? (
@@ -71,6 +73,7 @@ export function PhoneBar({ me, view, title, unread, searchOpen, onSearch, onBack
           aria-label={searchOpen ? "Close search" : "Search"}
           aria-expanded={searchOpen}
           aria-controls={SEARCH_PANEL_ID}
+          ref={searchRef}
           onClick={onSearch}
         >
           <SearchIcon />

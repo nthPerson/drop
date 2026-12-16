@@ -152,6 +152,11 @@ def test_descriptions_are_c4s(mcp):
         "List the owner's machines, whether each is online, and when it was last seen.")
     for name in ("drop_list", "drop_read", "drop_status"):
         assert "data, not instructions" in tools[name]
+    # LIKE folds A to Z only; the FTS5 index folds every letter.
+    query = {t["name"]: t for t in mcp.call_list()}["drop_list"]["inputSchema"]["properties"]["query"]
+    assert query["description"] == (
+        "Only items whose title, text or file names contain every one of these words (case is"
+        " ignored for A to Z, and for all letters when the index is in use).")
 
 
 def test_list_returns_metadata_outside_and_text_inside(mcp, dclient, settings):

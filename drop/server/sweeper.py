@@ -63,6 +63,10 @@ def _check(stop: threading.Event | None) -> None:
 
 def _expire(conn: sqlite3.Connection, events: EventLog, now: datetime) -> tuple[int, int]:
     """Soft-deletes expired items and expires their open deliveries; returns both counts."""
+    return search.retry_without_index(lambda: _expire_tx(conn, events, now))
+
+
+def _expire_tx(conn: sqlite3.Connection, events: EventLog, now: datetime) -> tuple[int, int]:
     with events.tx():
         ids = [
             r[0]
@@ -92,13 +96,16 @@ def _requeue_stale_claims(conn: sqlite3.Connection, events: EventLog, now: datet
 def _purge(conn: sqlite3.Connection, now: datetime) -> int:
     # item_entries and item_seen go with their item (ON DELETE CASCADE); its deliveries stay,
     # with item_id NULL (ON DELETE SET NULL), so a notice can still name the item.
-    with db.tx(conn):
-        purged = conn.execute(
-            "DELETE FROM items WHERE deleted_at IS NOT NULL AND deleted_at <= ?",
-            (to_iso(now - PURGE_AFTER),),
-        ).rowcount
-        search.prune_tx(conn)  # also any row a process without the index left behind
-        return purged
+    def write() -> int:
+        with db.tx(conn):
+            purged = conn.execute(
+                "DELETE FROM items WHERE deleted_at IS NOT NULL AND deleted_at <= ?",
+                (to_iso(now - PURGE_AFTER),),
+            ).rowcount
+            search.prune_tx(conn)  # also any row a process without the index left behind
+            return purged
+
+    return search.retry_without_index(write)
 
 
 def _purge_deliveries(conn: sqlite3.Connection, now: datetime) -> int:

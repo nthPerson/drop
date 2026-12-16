@@ -404,3 +404,236 @@ def test_random_queries_agree_with_substrings(conn, post, monkeypatch, m):
                  for _ in range(rng.randint(1, 3))]
         q = " ".join(words)
         assert found(conn, q) == reference(corpus, q), q
+
+
+# --- a damaged or foreign index -----------------------------------------------------------------
+# The index is derived data: a fault in it never fails the write of an item, a delete, an expiry
+# or a purge, never answers a search wrongly or with an error, and is repaired at the next start.
+
+_DAMAGE = {
+    "data scrambled":
+        f"UPDATE {search.TABLE}_data SET block = randomblob(length(block)) WHERE id > 10",
+    # SQLite rolls back the caller's whole transaction on this one.
+    "data rows deleted": f"DELETE FROM {search.TABLE}_data WHERE id > 1",
+    "docsize dropped": f"DROP TABLE {search.TABLE}_docsize",
+    # No error shows this one: every lookup finds nothing. Only the start check sees it.
+    "idx emptied": f"DELETE FROM {search.TABLE}_idx",
+    "plain table": f"DROP TABLE {search.TABLE};"
+                   f" CREATE TABLE {search.TABLE} (item_id, title, body, names)",
+    "fts5 table, other columns": f"DROP TABLE {search.TABLE};"
+                                 f" CREATE VIRTUAL TABLE {search.TABLE} USING fts5(a, b)",
+}
+# What an SQLite message about these says; none of it may reach a log.
+_SQLITE_WORDS = ("malformed", "logic error", "no such", "no column", "constructor", "fts5",
+                 "secretmsg")
+
+
+def _corpus(conn, post, monkeypatch, n: int = 300) -> list[str]:
+    """`n` items under one word, indexed in one go, then a few more in segments of their own."""
+    force(conn, monkeypatch, "like")
+    for k in range(n):
+        _insert_behind(conn, f"loremword number {k} " * 20)
+    force(conn, monkeypatch, "fts")
+    for k in range(10):
+        post(f"loremword segment {k}")
+    return live(conn)
+
+
+def _no_sqlite_text(caplog, *words: str) -> None:
+    for record in caplog.records:
+        line = (record.getMessage() + repr(record.args) + str(record.exc_info)).lower()
+        for word in (*_SQLITE_WORDS, *words):
+            assert word not in line, line
+
+
+def _count(conn, q: str) -> int:
+    return items.count_items(conn, items.ListFilters(terms=search.parse_query(q)))
+
+
+@needs_fts
+@pytest.mark.parametrize("damage", list(_DAMAGE))
+def test_damaged_index_never_blocks_writes_or_search(conn, events, post, monkeypatch, caplog,
+                                                     damage):
+    _corpus(conn, post, monkeypatch)
+    conn.executescript(_DAMAGE[damage])
+    caplog.set_level(logging.DEBUG)
+
+    made = [post(f"loremword new {k} privateword") for k in range(20)]
+    items.delete_item(conn, events, made[0], now_utc())
+    now = now_utc()
+    conn.execute("UPDATE items SET expires_at = ? WHERE id = ?", (to_iso(now), made[1]))
+    assert sweeper._expire(conn, events, now) == (1, 0)
+    conn.execute("UPDATE items SET deleted_at = ? WHERE id = ?",
+                 (to_iso(now - timedelta(days=2)), made[2]))
+    assert sweeper._purge(conn, now) == 1
+    assert not conn.in_transaction
+    everything = live(conn)
+    newest = set(sorted(everything, reverse=True)[:100])
+    assert set(made[3:]) <= set(everything) and made[0] not in everything
+
+    if damage != "idx emptied":
+        assert found(conn, "privateword") == set(made[3:])
+        assert found(conn, "loremword") == newest
+        assert _count(conn, "loremword") == len(everything)
+        assert search.mode() == "like"
+    _no_sqlite_text(caplog, "loremword", "privateword")
+
+    # The next start finds the damage and rebuilds the index.
+    caplog.clear()
+    assert db.migrate(conn) == max(v for v, _ in db._migration_files())
+    assert search.mode() == "fts"
+    # By now FTS5's merges of the new rows have rewritten the segment whose `_idx` was emptied
+    # (lookups find everything again): `test_start_check_finds_lookups_that_find_nothing`.
+    if damage != "idx emptied":
+        assert "repaired=True" in caplog.text and "rebuilt=True" in caplog.text
+    assert indexed(conn) == live(conn) == everything
+    assert found(conn, "privateword") == set(made[3:])
+    assert found(conn, "loremword") == newest
+    assert _count(conn, "loremword") == len(everything)
+    _no_sqlite_text(caplog, "loremword", "privateword")
+    caplog.clear()
+    db.migrate(conn)  # and the one after it trusts the repaired index
+    assert "rebuilt=False" in caplog.text and "repaired=False" in caplog.text
+
+
+@needs_fts
+def test_start_check_finds_lookups_that_find_nothing(conn, post, monkeypatch, caplog):
+    """FTS5's integrity check passes an index whose `_idx` is empty; its lookups find nothing."""
+    everything = _corpus(conn, post, monkeypatch)
+    conn.execute(f"DELETE FROM {search.TABLE}_idx")
+    assert _count(conn, "loremword") < len(everything)
+    with caplog.at_level(logging.INFO, logger="drop.search"):
+        db.migrate(conn)
+    assert search.mode() == "fts" and "rebuilt=True" in caplog.text
+    assert "repaired=True" in caplog.text
+    assert _count(conn, "loremword") == len(everything)
+
+
+@needs_fts
+@pytest.mark.parametrize("damage", [
+    f"DROP TABLE {search.TABLE}_config",
+    f"UPDATE {search.TABLE}_config SET v = 99 WHERE k = 'version'",
+])
+def test_start_repairs_a_table_fts5_cannot_open(conn, settings, post, monkeypatch, caplog,
+                                                damage):
+    """FTS5 refuses to open (or drop) the table; its own shadow tables are dropped instead."""
+    everything = _corpus(conn, post, monkeypatch, 40)
+    conn.execute(damage)
+    others = _schema(conn)
+    restarted = db.connect(settings.data_dir / "drop.db")  # FTS5 opens the table anew
+    try:
+        with caplog.at_level(logging.INFO, logger="drop.search"):
+            db.migrate(restarted)
+        assert search.mode() == "fts" and "repaired=True" in caplog.text
+        assert indexed(restarted) == everything
+        assert _count(restarted, "loremword") == len(everything)
+        assert _schema(restarted) == others
+    finally:
+        restarted.close()
+    _no_sqlite_text(caplog, "loremword")
+
+
+def _schema(conn) -> list[tuple]:
+    """Every table, index and trigger but the index's own, with the row count of each table."""
+    rows = conn.execute("SELECT type, name, sql FROM sqlite_master"
+                        f" WHERE name NOT LIKE '{search.TABLE}%' ORDER BY name").fetchall()
+    return [(*r, conn.execute(f"SELECT count(*) FROM '{r[1]}'").fetchone()[0]
+             if r[0] == "table" else None) for r in rows]
+
+
+@needs_fts
+def test_failed_repair_changes_nothing_and_runs_on_like(conn, settings, post, monkeypatch,
+                                                        caplog):
+    everything = _corpus(conn, post, monkeypatch, 40)
+    conn.execute(f"DROP TABLE {search.TABLE}_config")
+    before = conn.execute("SELECT type, name, sql FROM sqlite_master ORDER BY name").fetchall()
+    others = _schema(conn)
+    monkeypatch.setattr(search, "_FORMAT", 99)  # the stand-in _config is refused too
+    restarted = db.connect(settings.data_dir / "drop.db")
+    try:
+        with caplog.at_level(logging.INFO, logger="drop.search"):
+            db.migrate(restarted)
+        assert search.mode() == "like" and not restarted.in_transaction
+        # The shadow tables it dropped before the failure are back: the repair is one transaction.
+        after = restarted.execute("SELECT type, name, sql FROM sqlite_master ORDER BY name")
+        assert [tuple(r) for r in after] == [tuple(r) for r in before]
+        assert _schema(restarted) == others
+        page, _ = items.list_items(restarted, None, 100,
+                                   items.ListFilters(terms=search.parse_query("loremword")))
+        assert {it["id"] for it in page} == set(everything)
+    finally:
+        restarted.close()
+    assert "OperationalError" in caplog.text
+    _no_sqlite_text(caplog, "loremword")
+
+
+def test_index_fault_never_fails_a_write_or_a_search(conn, events, post, monkeypatch, caplog):
+    """Runs without FTS5 too: a plain table in the index's place, without its columns, while the
+    process believes it is on the index."""
+    force(conn, monkeypatch, "like")
+    conn.executescript(f"DROP TABLE IF EXISTS {search.TABLE}; CREATE TABLE {search.TABLE} (x)")
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(search, "_mode", "fts")
+    a = post("nuword one")
+    assert search.mode() == "like" and not conn.in_transaction
+    b = post("nuword two")
+    monkeypatch.setattr(search, "_mode", "fts")
+    assert found(conn, "nuword") == {a, b}  # MATCH fails on the plain table; LIKE answers
+    assert search.mode() == "like"
+    monkeypatch.setattr(search, "_mode", "fts")
+    assert _count(conn, "nuword") == 2 and search.mode() == "like"
+    monkeypatch.setattr(search, "_mode", "fts")
+    items.delete_item(conn, events, a, now_utc())
+    assert live(conn) == [b] and search.mode() == "like"
+    assert "OperationalError" in caplog.text
+    _no_sqlite_text(caplog, "nuword")
+
+
+def test_index_fault_that_ends_the_transaction_never_fails_a_write(conn, events, post,
+                                                                    monkeypatch, caplog):
+    """Runs without FTS5 too. Some faults (corruption, here a trigger) make SQLite roll back the
+    whole transaction, not only the statement: the write runs once more without the index."""
+    force(conn, monkeypatch, "like")
+    conn.executescript(f"""
+        DROP TABLE IF EXISTS {search.TABLE};
+        CREATE TABLE {search.TABLE} (item_id, title, body, names);
+        INSERT INTO {search.TABLE}(item_id) VALUES ('orphan');
+        CREATE TRIGGER {search.TABLE}_ins BEFORE INSERT ON {search.TABLE}
+            BEGIN SELECT RAISE(ROLLBACK, 'secretmsg'); END;
+        CREATE TRIGGER {search.TABLE}_del BEFORE DELETE ON {search.TABLE}
+            BEGIN SELECT RAISE(ROLLBACK, 'secretmsg'); END;
+    """)
+    caplog.set_level(logging.DEBUG)
+    made = []
+    for k in range(4):
+        monkeypatch.setattr(search, "_mode", "fts")
+        made.append(post(f"xiword {k}"))
+        assert search.mode() == "like"
+    assert live(conn) == sorted(made)
+    monkeypatch.setattr(search, "_mode", "fts")
+    items.delete_item(conn, events, made[0], now_utc())
+    now = now_utc()
+    conn.execute("UPDATE items SET expires_at = ? WHERE id = ?", (to_iso(now), made[1]))
+    monkeypatch.setattr(search, "_mode", "fts")
+    assert sweeper._expire(conn, events, now) == (1, 0)
+    conn.execute("UPDATE items SET deleted_at = ? WHERE id = ?",
+                 (to_iso(now - timedelta(days=2)), made[2]))
+    monkeypatch.setattr(search, "_mode", "fts")
+    assert sweeper._purge(conn, now) == 1
+    assert live(conn) == [made[3]] and not conn.in_transaction
+    assert found(conn, "xiword") == {made[3]}
+    created = [e for e in events.since(0) if e["type"] == "item.created"]
+    assert sorted(e["item_id"] for e in created) == sorted(made)  # each event once
+    _no_sqlite_text(caplog, "xiword")
+
+
+def test_foreign_table_is_left_alone_without_fts5(conn, post, monkeypatch):
+    """Where SQLite has no FTS5, a table of the index's name is not the server's to touch."""
+    force(conn, monkeypatch, "like")
+    conn.executescript(f"DROP TABLE IF EXISTS {search.TABLE}; CREATE TABLE {search.TABLE} (x);"
+                       f" INSERT INTO {search.TABLE} VALUES ('kept');")
+    a = post("omicronword")
+    assert db.migrate(conn) == max(v for v, _ in db._migration_files())
+    assert search.mode() == "like"
+    assert found(conn, "omicronword") == {a}
+    assert [tuple(r) for r in conn.execute(f"SELECT x FROM {search.TABLE}")] == [("kept",)]

@@ -440,6 +440,18 @@ describe("a search result list (M6)", () => {
     expect(newestPages()).toHaveLength(4);
   });
 
+  test("an answer that arrives after the list is gone (a newer search replaced it) reports no count", async () => {
+    held = [];
+    const onTotal = vi.fn();
+    const { unmount } = renderSearch(onTotal);
+    await flush();
+    expect(newestPages()).toHaveLength(1);
+    unmount();
+    await act(async () => held!.shift()?.());
+    await flush();
+    expect(onTotal).not.toHaveBeenCalled();
+  });
+
   test("a query the server refuses (422 bad_q) shows its message, with nothing to retry", async () => {
     const message = "Search for at most 8 words.";
     vi.stubGlobal(

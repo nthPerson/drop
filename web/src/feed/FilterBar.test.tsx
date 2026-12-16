@@ -98,7 +98,7 @@ test("enter_applies_at_once", () => {
   expect(onChange).toHaveBeenCalledTimes(1);
 });
 
-test("escape_clears_then_blurs", () => {
+test("escape_clears_then_keeps_the_focus", () => {
   const { field, onChange } = renderFixed({ filters: { ...EMPTY_FILTERS, text: "zebra" } });
   field.focus();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -107,8 +107,9 @@ test("escape_clears_then_blurs", () => {
   expect(onChange).toHaveBeenCalledTimes(1);
   expect(onChange).toHaveBeenCalledWith(EMPTY_FILTERS);
   expect(field).toHaveFocus();
+  // Escape in the empty field leaves the focus where it is, not on the page's body.
   fireEvent.keyDown(field, { key: "Escape" });
-  expect(field).not.toHaveFocus();
+  expect(field).toHaveFocus();
   expect(onChange).toHaveBeenCalledTimes(1);
   act(() => vi.advanceTimersByTime(1000));
   expect(onChange).toHaveBeenCalledTimes(1);

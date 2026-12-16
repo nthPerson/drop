@@ -184,8 +184,17 @@ export function Feed({
   const prependAnchor = useRef<{ height: number; top: number } | null>(null);
   const notifyActivity = useEffectEvent(() => onActivity?.());
   const counting = onTotal !== undefined;
+  // A list is mounted afresh for each search text; an answer that arrives after it is gone (an
+  // earlier text answering late) would report its count as the current one's.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const reportTotal = useEffectEvent((page: ItemPage) => {
-    if (page.total !== undefined) onTotal?.(page.total);
+    if (mounted.current && page.total !== undefined) onTotal?.(page.total);
   });
   // The latest filter, read when a fresh copy of an item arrives (not a dependency of the stream).
   const matchesRef = useRef(matches);

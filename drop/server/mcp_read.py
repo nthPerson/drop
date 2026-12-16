@@ -229,7 +229,8 @@ LIST = Tool(
         Param("pinned_only", "bool", description="Only pinned items."),
         Param("query", "str", min=1, max=QUERY_MAX,
               description="Only items whose title, text or file names contain every one of these"
-                          " words (case is ignored)."),
+                          " words (case is ignored for A to Z, and for all letters when the index"
+                          " is in use)."),
         Param("before", "str", min=26, max=26, pattern=ID_PATTERN,
               description="The next_before of an earlier answer: the items after it."),
     ),

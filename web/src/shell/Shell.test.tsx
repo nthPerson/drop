@@ -1244,6 +1244,45 @@ describe("search and filters (M6)", () => {
     expect(screen.getByRole("searchbox", { name: "Search" })).toHaveValue("");
   });
 
+  test("phone Clear that closes the panel puts the focus on the Search button", async () => {
+    // Filters chosen on the desktop layout keep the phone's panel open after the window narrows;
+    // Clear then takes the panel, and its own field, away.
+    let wide = true;
+    const listeners = new Set<() => void>();
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      get matches() {
+        return wide;
+      },
+      media: query,
+      addEventListener: (_: string, f: () => void) => listeners.add(f),
+      removeEventListener: (_: string, f: () => void) => listeners.delete(f),
+    }));
+    render(<App />);
+    search(await screen.findByRole("searchbox", { name: "Search" }), "zebra");
+    act(() => {
+      wide = false;
+      for (const f of [...listeners]) f();
+    });
+    const button = await screen.findByRole("button", { name: "Close search" });
+    const panel = document.querySelector(".search-panel");
+    expect(panel).not.toBeNull();
+    fireEvent.click(within(panel as HTMLElement).getByRole("button", { name: "Clear" }));
+    expect(document.querySelector(".search-panel")).toBeNull();
+    expect(button).toHaveAccessibleName("Search");
+    expect(button).toHaveFocus();
+  });
+
+  test("phone Clear in a panel that stays open keeps the focus in its field", async () => {
+    narrow();
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Search" }));
+    const field = screen.getByRole("searchbox", { name: "Search" });
+    search(field, "zebra");
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(document.querySelector(".search-panel")).not.toBeNull();
+    expect(field).toHaveFocus();
+  });
+
   test("no_filter_bar_in_settings_or_machine", async () => {
     history.replaceState(null, "", "/#/settings");
     const { unmount } = render(<App />);

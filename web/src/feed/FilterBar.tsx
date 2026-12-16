@@ -24,10 +24,15 @@ interface Props {
   layout: "bar" | "panel";
   /** The search field, for `/` and for the phone's Search button to focus. */
   inputRef: RefObject<HTMLInputElement | null>;
+  /**
+   * Where Clear puts the focus when the field goes away with the filters (the phone's panel, shown
+   * only because something filtered, closes); the field itself otherwise.
+   */
+  focusAfterClear?: RefObject<HTMLElement | null>;
 }
 
 /** The search field, the type chips, the sender select, and while anything filters, the count and Clear (UI §8). */
-export function FilterBar({ filters, onChange, total, devices, thisDeviceId, layout, inputRef }: Props) {
+export function FilterBar({ filters, onChange, total, devices, thisDeviceId, layout, inputRef, focusAfterClear }: Props) {
   // The field keeps its own text; the filters take it (trimmed) after a pause, on Enter, or with a chip.
   const [text, setText] = useState(filters.text);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -63,12 +68,11 @@ export function FilterBar({ filters, onChange, total, devices, thisDeviceId, lay
       e.preventDefault();
       apply(e.currentTarget.value);
     } else if (e.key === "Escape") {
+      // Clears the text; in an empty field it does nothing, and the focus stays here.
       e.preventDefault();
       if (e.currentTarget.value !== "") {
         setText("");
         apply("");
-      } else {
-        e.currentTarget.blur();
       }
     }
   };
@@ -85,7 +89,7 @@ export function FilterBar({ filters, onChange, total, devices, thisDeviceId, lay
     cancel();
     setText("");
     latest.current.onChange(EMPTY_FILTERS);
-    inputRef.current?.focus();
+    (focusAfterClear ?? inputRef).current?.focus();
   };
 
   const byName = [...(devices ?? [])].sort((a, b) => a.name.localeCompare(b.name));
