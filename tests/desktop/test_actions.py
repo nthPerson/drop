@@ -151,3 +151,73 @@ def test_uri_grammar():
         assert actions.parse_uri(bad) is None, bad
     uri = actions.uri("show", d, KEY)
     assert uri == f"nth-drop:show?d={d}&k={KEY}" and actions.URI.fullmatch(uri)
+
+
+CLSID = "{0AFACED1-E828-11D1-9187-B532F1E9575D}"
+
+
+@pytest.mark.parametrize("placed", [f"x.{CLSID}/a.pdf", f"sub/x.{CLSID}/deeper/a.pdf",
+                                    f"a.pdf.{CLSID}", f"sub/x.{CLSID.lower()}/a.pdf"])
+def test_resolve_refuses_a_shell_folder_on_the_way(root, placed):
+    target = root.joinpath(*placed.split("/"))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"%PDF-1.7")
+    assert actions.resolve(make_arrival(placed=(placed,)), policy_with_root("inbox", root)) is None
+
+
+def test_resolve_refuses_a_root_named_as_a_shell_folder(tmp_path):
+    shell_root = tmp_path / f"Drop.{CLSID}"
+    shell_root.mkdir()
+    (shell_root / "a.pdf").write_bytes(b"%PDF")
+    policy = policy_with_root("inbox", shell_root)
+    assert actions.resolve(make_arrival(placed=("a.pdf",)), policy) is None
+
+
+def test_open_kind_opens_only_the_allow_list(tmp_path):
+    marked = (lambda p: True)
+    assert actions.OPEN_TYPES == {
+        ".pdf", ".txt", ".md", ".log", ".json", ".docx", ".xlsx", ".pptx", ".odt", ".ods",
+        ".odp", ".epub", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff",
+        ".heic", ".heif", ".avif", ".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus", ".aac",
+        ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi"}
+    for extension in sorted(actions.OPEN_TYPES):
+        path = _file(tmp_path, "f" + extension, b"plain bytes")
+        assert actions.open_kind(path, has_motw=marked) == "open", extension
+    for name in ("x.html", "x.htm", "x.xhtml", "x.svg", "x.xml", "x.xsl", "x.csv", "x.rtf",
+                 "x.zip", "x.docm", "x.xlsm", "x.pptm", "x.dotm", "x.one", "x.onepkg", "x.xyz",
+                 "noext", "x.pdf\u200b", "x."):
+        assert actions.open_kind(_file(tmp_path, name, b"plain"), has_motw=marked) == "show", name
+    # As Windows opens them: trailing dots and spaces dropped, case ignored.
+    assert actions.open_kind(_file(tmp_path, "y.pdf.", b"plain"), has_motw=marked) == "open"
+    assert actions.open_kind(_file(tmp_path, "Y2.PDF", b"plain"), has_motw=marked) == "open"
+    assert actions.may_shell_open(_file(tmp_path, "z.pdf", b"plain"))
+    assert not actions.may_shell_open(_file(tmp_path, "z.exe", b"plain"))
+    assert not actions.may_shell_open(tmp_path)  # a folder goes to open_folder
+    assert actions.may_shell_open("https://example.com/")
+    assert not actions.may_shell_open("javascript:alert(1)")
+
+
+def test_safe_web_url_refuses_invisible_characters():
+    for ch in ("\u200b", "\u200c", "\u200d", "\u200e", "\u200f", "\u061c", "\u2060", "\u2064",
+               "\ufeff", "\ufffe"):
+        assert actions.safe_web_url(f"https://example.com/a{ch}b") is None, hex(ord(ch))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Windows")
+def test_resolve_refuses_junction_on_the_way(tmp_path):
+    import _winapi
+
+    base = tmp_path.resolve()
+    root, outside = base / "home", base / "outside"
+    (root / "sub").mkdir(parents=True)
+    (root / "sub" / "a.txt").write_bytes(b"hello")
+    outside.mkdir()
+    (outside / "a.txt").write_bytes(b"MZ")
+    policy = policy_with_root("inbox", root)
+    _winapi.CreateJunction(str(outside), str(root / "j"))
+    assert actions.resolve(make_arrival(placed=("j/a.txt",)), policy) is None
+    assert actions.resolve(make_arrival(placed=("j",)), policy) is None
+    assert actions.resolve(make_arrival(placed=("sub/a.txt",)), policy) == root / "sub" / "a.txt"
+    os.rename(root, base / "moved")  # the root itself turned into a junction
+    _winapi.CreateJunction(str(base / "moved"), str(root))
+    assert actions.resolve(make_arrival(placed=("sub/a.txt",)), policy) is None

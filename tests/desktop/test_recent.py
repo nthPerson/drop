@@ -63,3 +63,27 @@ def test_arrival_for_a_delivery_cleans_label_and_sender():
     assert (text.root, text.placed, text.renamed, text.sender) == (None, (), False, "")
     assert len(text.label) == 200 and text.label.endswith("\u2026")
     assert recent.arrival_for(claimed(title="Notes"), None).label == "Notes"
+
+
+def test_record_retries_a_held_file(tmp_path, monkeypatch):
+    import os
+
+    path = tmp_path / "recent.json"
+    real_replace, failures, sleeps = os.replace, [2], []
+
+    def held(src, dst):
+        if failures[0] > 0:
+            failures[0] -= 1
+            raise PermissionError("held by a reader")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", held)
+    arrival = make_arrival()
+    recent.record(path, arrival, sleep=sleeps.append)
+    assert recent.read(path) == [arrival] and sleeps == [recent.RECORD_WAIT_S] * 2
+    failures[0] = 10 ** 6
+    with __import__("pytest").raises(PermissionError):
+        recent.record(path, make_arrival(), sleep=sleeps.append)
+    assert len(sleeps) == 2 + recent.RECORD_TRIES - 1
+    assert recent.read(path) == [arrival]
+    assert [p.name for p in tmp_path.iterdir()] == ["recent.json"]

@@ -196,3 +196,26 @@ def test_link_open_refuses_non_http(place):
     assert _run(cfg, environ, seams, "--", _uri("open", arrival),
                 handler=_item_server(arrival, "https://example.com/a?b=c", [])) == 0
     assert seams.calls == [("shell_open", "https://example.com/a?b=c")]
+
+
+def test_open_folder_goes_through_open_folder(place):
+    inbox, cfg, environ = place
+    (inbox / "photos").mkdir()
+    (inbox / "photos" / "a.jpg").write_bytes(b"\xff\xd8")
+    seams = FakeSeams(motw=False)  # a folder carries no mark
+    assert _run(cfg, environ, seams, "--", _uri("open", _record(cfg, placed=("photos",)))) == 0
+    assert _run(cfg, environ, seams, "--", _uri("open", _record(cfg, placed=()))) == 0
+    assert seams.calls == [("open_folder", inbox / "photos"), ("open_folder", inbox)]
+
+
+def test_shell_open_only_for_allowed_files(place, monkeypatch):
+    inbox, cfg, environ = place
+    (inbox / "tool.exe").write_bytes(b"plain")
+    (inbox / "folder").mkdir()
+    monkeypatch.setattr(handle.actions, "open_kind", lambda path, has_motw: "open")
+    seams = FakeSeams()
+    assert _run(cfg, environ, seams, "--", _uri("open", _record(cfg, placed=("tool.exe",)))) == 5
+    assert seams.calls == []
+    # A folder never reaches shell_open, whatever open_kind says.
+    assert _run(cfg, environ, seams, "--", _uri("open", _record(cfg, placed=("folder",)))) == 0
+    assert seams.calls == [("open_folder", inbox / "folder")]

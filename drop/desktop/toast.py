@@ -32,6 +32,7 @@ CREATE_NO_WINDOW = 0x08000000  # subprocess.CREATE_NO_WINDOW, which exists on Wi
 TIMEOUT_S = 20
 MAX_QUEUE = 50
 TITLE_CHARS = 80
+LABEL_CHARS = 200
 BODY_CHARS = 300
 
 # Shows the toast whose XML is on stdin. Constant: nothing in it comes from the feed.
@@ -47,14 +48,18 @@ POWERSHELL_TOAST = (
     ".Show([Windows.UI.Notifications.ToastNotification]::new($xml))")
 
 _SPACES = str.maketrans({c: " " for c in "\t\n\v\f\r\u2028\u2029"})
-_C1_AND_NONCHARS = re.compile("[\x80-\x9f\ufffe\uffff]")
+# C1 controls, the noncharacters, and the invisible marks `BIDI_CHARS` leaves out: zero-width
+# space, joiners and marks (U+200B to U+200F), the Arabic letter mark, word joiner and invisible
+# operators (U+2060 to U+2064) and the byte order mark.
+_C1_AND_NONCHARS = re.compile("[\x80-\x9f\u200b-\u200f\u061c\u2060-\u2064\ufeff\ufffe\uffff]")
 # What XML 1.0 cannot hold even as a character reference.
 _NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 def toast_text(s: str, limit: int) -> str:
-    """`s` for a toast: line breaks and tabs as spaces; C0 and C1 controls, bidi overrides and
-    isolates, lone surrogates and the noncharacters U+FFFE and U+FFFF removed; cut to `limit`
+    """`s` for a toast: line breaks and tabs as spaces; C0 and C1 controls, bidi overrides,
+    isolates and marks, zero-width and other invisible characters, lone surrogates and the
+    noncharacters U+FFFE and U+FFFF removed; cut to `limit`
     characters with "…". Anything but a string gives ""."""
     if not isinstance(s, str):
         return ""
@@ -98,18 +103,26 @@ def _uri(action: str, arrival: Arrival) -> str:
     return f"nth-drop:{action}?d={arrival.delivery}&k={arrival.key}"
 
 
-def arrival_toast(arrival: Arrival, open_kind: str) -> str:
+def arrival_toast(arrival: Arrival, open_kind: str, *, recorded: bool = True) -> str:
     """The toast for `arrival`. A folder delivery offers Open only when `open_kind` is "open"
     (`actions.open_kind`, judged again at the click), and Show in folder; its body click shows
     it. A notice of a text offers Copy and Open in Drop, of a link Open link and Copy, of anything
-    else Open in Drop; its body click opens the item in Drop."""
+    else Open in Drop; its body click opens the item in Drop. With `recorded` False (the arrival
+    could not be written to `recent.json`, where every button would look for it) the toast has
+    no buttons and no body click.
+
+    A folder toast names what was saved when that is one name, or was renamed: the last segment
+    of the first placed name, not the title the sender chose."""
     title = toast_text(f"From {arrival.sender}", TITLE_CHARS) if arrival.sender else "Drop"
     if arrival.mode == "folder":
         where = arrival.root or ""
-        sub = arrival.placed[0].rpartition("/")[0] if arrival.placed else ""
+        sub, _, saved = arrival.placed[0].rpartition("/") if arrival.placed else ("", "", "")
         if sub:
             where += "/" + sub
-        body = f'"{arrival.label}" saved to {where}' + (" (renamed)" if arrival.renamed else "")
+        label = arrival.label
+        if saved and (arrival.renamed or len(arrival.placed) == 1):
+            label = toast_text(saved, LABEL_CHARS)
+        body = f'"{label}" saved to {where}' + (" (renamed)" if arrival.renamed else "")
         buttons = [("Open", _uri("open", arrival))] if open_kind == "open" else []
         buttons.append(("Show in folder", _uri("show", arrival)))
         launch = _uri("show", arrival)
@@ -122,6 +135,8 @@ def arrival_toast(arrival: Arrival, open_kind: str) -> str:
         else:
             buttons = [("Open in Drop", _uri("item", arrival))]
         launch = _uri("item", arrival)
+    if not recorded:
+        buttons, launch = [], None
     return toast_xml(title, toast_text(body, BODY_CHARS), buttons, launch)
 
 

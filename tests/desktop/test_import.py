@@ -2,6 +2,8 @@ import importlib
 import pkgutil
 import sys
 
+import pytest
+
 import drop.desktop
 
 
@@ -33,3 +35,28 @@ def test_clipboard_open_is_retried_ten_times():
     assert len(tries) == 10 and sleeps == [0.05] * 9
     answers = iter([False, False, True])
     assert win32.retry(lambda: next(answers), sleep=sleeps.append)
+
+
+def test_seams_take_the_old_five_by_keyword():
+    from drop.desktop import win32
+
+    def noop(*args):
+        return None
+
+    seams = win32.Seams(show_in_folder=noop, shell_open=noop, set_clipboard_text=noop,
+                        has_motw=noop, post_close=noop)
+    assert seams.open_folder is win32.open_folder
+    assert win32.seams().open_folder is win32.open_folder
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Windows")
+def test_has_motw_reads_the_zone_stream(tmp_path):
+    from drop.common.names import ZONE_STREAM
+    from drop.desktop import win32
+
+    path = tmp_path.resolve() / "a.pdf"
+    path.write_bytes(b"%PDF")
+    assert win32.has_motw(path) is False
+    with open(str(path) + ZONE_STREAM, "wb") as fh:
+        fh.write(b"[ZoneTransfer]\r\nZoneId=3\r\n")
+    assert win32.has_motw(path) is True

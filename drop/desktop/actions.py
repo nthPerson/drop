@@ -21,6 +21,7 @@ from drop.common.connector_rules import BLOCKED_SUFFIXES, head_refused, windows_
 from drop.common.fsops import is_link_like
 from drop.common.safewrite import WriteRefused, sub_segments
 from drop.desktop.recent import Arrival
+from drop.desktop.toast import toast_text
 
 # The whole of a URI a toast launches; matched with `fullmatch` only. Groups: the action, the
 # parameters, the delivery id (a ULID) and the key.
@@ -40,6 +41,16 @@ MORE_BLOCKED = frozenset({
     ".mas", ".mat", ".mau", ".mav", ".maw", ".mda", ".mdb", ".mde", ".mdt", ".mdw", ".mdz",
     ".accde", ".ops", ".pcd", ".plg", ".pst", ".tmp", ".vsmacros", ".vsw", ".xnk", ".theme",
     ".themepack", ".deskthemepack", ".mht", ".mhtml"})
+
+# The only types "Open" may open (by `windows_extension`): documents, images, audio and video
+# whose usual handlers run no code from the file. Not on it on purpose: web pages, SVG, XML and
+# XSL (script in the browser), CSV and RTF, archives, macro-enabled Office types and OneNote
+# (embedded attachments). Everything else gets Show in folder.
+OPEN_TYPES = frozenset({
+    ".pdf", ".txt", ".md", ".log", ".json", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp",
+    ".epub", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic",
+    ".heif", ".avif", ".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus", ".aac", ".mp4", ".m4v",
+    ".mov", ".mkv", ".webm", ".avi"})
 
 # The ASCII characters a URL may hold (RFC 3986); `"`, `<`, `>`, `\`, `^`, `` ` ``, `{`, `|`
 # and `}` could end a quoted argument or confuse a browser, so they are refused.
@@ -67,7 +78,9 @@ def resolve(arrival: Arrival, policy: Policy, *, index: int = 0) -> Path | None:
     """Where `arrival`'s placed name `index` is now (its root when nothing was placed); None
     unless all of these hold: its root alias is in the current `policy`; the name passes
     `safewrite.sub_segments` (no `..`, no drive, no `:`); nothing from the root down is a link,
-    junction or other reparse point; its real path lies inside the root's; and it exists."""
+    junction or other reparse point, nor named as a shell folder (`x.{CLSID}`, which hands the
+    rest of the path to that CLSID's code); its real path lies inside the root's; and it
+    exists."""
     root = policy.roots.get(arrival.root) if isinstance(arrival.root, str) else None
     if root is None:
         return None
@@ -82,6 +95,8 @@ def resolve(arrival: Arrival, policy: Policy, *, index: int = 0) -> Path | None:
             return None
     else:
         segments = []
+    if any(_shell_folder(name) for name in (Path(root.path).name, *segments)):
+        return None
     try:
         path = Path(root.path)
         if is_link_like(path):
@@ -99,18 +114,41 @@ def resolve(arrival: Arrival, policy: Policy, *, index: int = 0) -> Path | None:
     return path
 
 
+def _shell_folder(name: str) -> bool:
+    """Whether Windows reads `name` as a shell folder junction (`name.{CLSID}`)."""
+    return windows_extension(name).startswith(".{")
+
+
 def _blocked(name: str) -> bool:
     extension = windows_extension(name)
     return extension in BLOCKED_SUFFIXES or extension in MORE_BLOCKED
 
 
+def _openable_type(name: str) -> bool:
+    return windows_extension(name) in OPEN_TYPES and not _blocked(name)
+
+
+def may_shell_open(target: str | Path) -> bool:
+    """Whether `win32.shell_open` may be given `target`: an http(s) URL `safe_web_url` accepts
+    as it is, or a regular file (not a link) whose type `open_kind` may open. Never a folder:
+    ShellExecute may append `.exe` or `.bat` to a folder's name and run a sibling."""
+    if isinstance(target, str) and safe_web_url(target) == target:
+        return True
+    try:
+        path = Path(target)
+        return (not is_link_like(path) and stat.S_ISREG(os.lstat(path).st_mode)
+                and _openable_type(path.name))
+    except (OSError, ValueError):
+        return False
+
+
 def open_kind(path: Path, *, has_motw: Callable[[Path], bool]) -> str:
     """Gives "open" when `path` may be opened as Explorer would open it, else "show" (Show in folder).
 
-    A folder is opened, unless its name ends as a blocked type or as `.{CLSID}` (a shell
-    folder). A file is opened only when its type is not blocked (`BLOCKED_SUFFIXES` and
-    `MORE_BLOCKED`, by `windows_extension`), its first bytes are not an executable's
-    (`head_refused`), and it carries its Mark of the Web (`has_motw`). Anything else, a link or
+    A folder is opened (by `win32.open_folder`), unless its name ends as a blocked type or as
+    `.{CLSID}` (a shell folder). A file is opened only when its type is on `OPEN_TYPES` and not
+    blocked (`BLOCKED_SUFFIXES`, `MORE_BLOCKED`), both by `windows_extension`; its first bytes
+    are not an executable's (`head_refused`); and it carries its Mark of the Web (`has_motw`). Anything else, a link or
     anything that cannot be read, is shown."""
     try:
         if is_link_like(path):
@@ -119,7 +157,7 @@ def open_kind(path: Path, *, has_motw: Callable[[Path], bool]) -> str:
         if stat.S_ISDIR(mode):
             extension = windows_extension(path.name)
             return "show" if _blocked(path.name) or extension.startswith(".{") else "open"
-        if not stat.S_ISREG(mode) or _blocked(path.name):
+        if not stat.S_ISREG(mode) or not _openable_type(path.name):
             return "show"
         with open(path, "rb") as fh:
             head = fh.read(HEAD_BYTES)
@@ -132,9 +170,11 @@ def open_kind(path: Path, *, has_motw: Callable[[Path], bool]) -> str:
 
 def safe_web_url(text: object) -> str | None:
     """`text` when it is an `http` or `https` URL with a host and no user name, at most
-    `MAX_WEB_URL` characters, with no space, control or bidi character and only the ASCII
-    characters a URL may hold; else None."""
+    `MAX_WEB_URL` characters, with no space, control, bidi or invisible character (none that
+    `toast_text` would strip) and only the ASCII characters a URL may hold; else None."""
     if not isinstance(text, str) or not text or len(text) > MAX_WEB_URL:
+        return None
+    if toast_text(text, len(text)) != text:
         return None
     for ch in text:
         if ch.isspace() or UNCLEAN.match(ch) or "\x80" <= ch <= "\x9f":

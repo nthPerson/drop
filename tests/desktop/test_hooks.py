@@ -133,3 +133,23 @@ def test_agent_run_desktop_builds_windows_hooks(tmp_path, monkeypatch):
         "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe".casefold()
     assert desktop.toaster.system_dir.casefold() == "C:\\Windows\\System32".casefold()
     assert desktop.config_dir == cfg
+
+
+def test_delivered_still_toasts_when_the_record_fails(tmp_path, monkeypatch, caplog):
+    root, cfg = tmp_path / "home", tmp_path / "cfg"
+    root.mkdir()
+    (root / "report.pdf").write_bytes(b"%PDF")
+
+    def held(*args, **kwargs):
+        raise PermissionError("held by a reader")
+
+    monkeypatch.setattr(hooks.recent, "record", held)
+    toaster = FakeToaster()
+    desktop = hooks.WindowsDesktop(cfg, policy_with_root("inbox", root), toaster,
+                                   has_motw=lambda p: True)
+    caplog.set_level("INFO", logger="drop")
+    desktop.delivered(claimed(title="secret title"),
+                      DeliveryResult(str(root / "report.pdf"), ["report.pdf"], []))
+    shown = ET.fromstring(toaster.shown[0])
+    assert shown.get("launch") is None and _buttons(toaster.shown[0]) == []
+    assert "PermissionError" in caplog.text and "secret" not in caplog.text

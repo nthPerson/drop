@@ -1,5 +1,5 @@
 """The Win32 calls the desktop makes, each one a seam: callers take them as `Seams` (`seams()`
-gives these), and tests pass fakes. `ctypes` is used inside the functions only, so this module
+gives these, `open_folder` among them), and tests pass fakes. `ctypes` is used inside the functions only, so this module
 imports anywhere; off Windows only `has_motw` answers (True: nothing is marked there).
 
 None of them takes a command line: a path is opened by ShellExecute (`os.startfile`, with the
@@ -20,22 +20,11 @@ CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
 WM_CLOSE = 0x0010
 COINIT_APARTMENTTHREADED = 0x2
+SEE_MASK_IDLIST = 0x00000004
+SEE_MASK_NOASYNC = 0x00000100
+SW_SHOWNORMAL = 1
 CLIPBOARD_TRIES = 10
 CLIPBOARD_WAIT_S = 0.05
-
-
-@dataclass(frozen=True)
-class Seams:
-    show_in_folder: Callable[[Path], None]
-    shell_open: Callable[[str], None]
-    set_clipboard_text: Callable[[str], None]
-    has_motw: Callable[[Path], bool]
-    post_close: Callable[[str], bool]
-
-
-def seams() -> Seams:
-    """The real ones."""
-    return Seams(show_in_folder, shell_open, set_clipboard_text, has_motw, post_close)
 
 
 def show_in_folder(path: Path) -> None:
@@ -57,9 +46,7 @@ def show_in_folder(path: Path) -> None:
     shell32.SHOpenFolderAndSelectItems.restype = ctypes.c_long
     initialised = ole32.CoInitializeEx(None, COINIT_APARTMENTTHREADED)
     try:
-        pidl = shell32.ILCreateFromPathW(os.path.abspath(path))
-        if not pidl:
-            raise OSError("ILCreateFromPathW failed")
+        pidl = _item_id_list(shell32, path)
         try:
             result = shell32.SHOpenFolderAndSelectItems(pidl, 0, None, 0)
         finally:
@@ -71,8 +58,60 @@ def show_in_folder(path: Path) -> None:
             ole32.CoUninitialize()
 
 
+def _item_id_list(shell32: object, path: Path) -> int:
+    pidl = shell32.ILCreateFromPathW(os.path.abspath(path))  # type: ignore[attr-defined]
+    if not pidl:
+        raise OSError("ILCreateFromPathW failed")
+    return pidl
+
+
+def open_folder(path: Path) -> None:
+    """Opens the folder `path` in Explorer by its item id list (`ShellExecuteExW` with
+    `SEE_MASK_IDLIST`), never by name: ShellExecute given a bare name may append `.exe` or
+    `.bat` and run a sibling of that name. Zone checks stay on. `OSError` when it cannot."""
+    import ctypes
+    from ctypes import wintypes
+
+    class ShellExecuteInfo(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("fMask", wintypes.ULONG),
+                    ("hwnd", wintypes.HWND), ("lpVerb", wintypes.LPCWSTR),
+                    ("lpFile", wintypes.LPCWSTR), ("lpParameters", wintypes.LPCWSTR),
+                    ("lpDirectory", wintypes.LPCWSTR), ("nShow", ctypes.c_int),
+                    ("hInstApp", wintypes.HINSTANCE), ("lpIDList", ctypes.c_void_p),
+                    ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY),
+                    ("dwHotKey", wintypes.DWORD), ("hIconOrMonitor", wintypes.HANDLE),
+                    ("hProcess", wintypes.HANDLE)]
+
+    ole32 = ctypes.WinDLL("ole32")
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    ole32.CoInitializeEx.restype = ctypes.c_long
+    shell32.ILCreateFromPathW.argtypes = [wintypes.LPCWSTR]
+    shell32.ILCreateFromPathW.restype = ctypes.c_void_p
+    shell32.ILFree.argtypes = [ctypes.c_void_p]
+    shell32.ILFree.restype = None
+    shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(ShellExecuteInfo)]
+    shell32.ShellExecuteExW.restype = wintypes.BOOL
+    initialised = ole32.CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+    try:
+        pidl = _item_id_list(shell32, path)
+        try:
+            info = ShellExecuteInfo(cbSize=ctypes.sizeof(ShellExecuteInfo),
+                                    fMask=SEE_MASK_IDLIST | SEE_MASK_NOASYNC, lpVerb="open",
+                                    nShow=SW_SHOWNORMAL, lpIDList=pidl)
+            if not shell32.ShellExecuteExW(ctypes.byref(info)):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            shell32.ILFree(pidl)
+    finally:
+        if initialised in (0, 1):
+            ole32.CoUninitialize()
+
+
 def shell_open(target: str) -> None:
-    """Opens `target`, a path or an http(s) URL, as Explorer would (`os.startfile`)."""
+    """Opens `target` as Explorer would (`os.startfile`, with its zone checks). Only a file
+    whose type is on `actions.OPEN_TYPES`, or an http(s) URL: the handler checks
+    `actions.may_shell_open` first. Never a folder (`open_folder`)."""
     os.startfile(target)  # type: ignore[attr-defined]  # Windows only
 
 
@@ -157,3 +196,22 @@ def post_close(window_class: str) -> bool:
     if not window:
         return False
     return bool(user32.PostMessageW(window, WM_CLOSE, 0, 0))
+
+
+@dataclass(frozen=True)
+class Seams:
+    """The Win32 calls, for injection. `open_folder` is last and defaults to the real one, so a
+    caller that names only the first five by keyword still works."""
+
+    show_in_folder: Callable[[Path], None]
+    shell_open: Callable[[str], None]
+    set_clipboard_text: Callable[[str], None]
+    has_motw: Callable[[Path], bool]
+    post_close: Callable[[str], bool]
+    open_folder: Callable[[Path], None] = open_folder
+
+
+def seams() -> Seams:
+    """The real ones."""
+    return Seams(show_in_folder, shell_open, set_clipboard_text, has_motw, post_close,
+                 open_folder)

@@ -11,6 +11,8 @@ import hmac
 import json
 import re
 import secrets
+import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from pathlib import Path
@@ -26,6 +28,8 @@ from drop.desktop.toast import toast_text
 MAX_ARRIVALS = 20
 MAX_PLACED = 20  # the names kept of one delivery; only the first is acted on
 MAX_FILE_BYTES = 4 * 1024 * 1024
+RECORD_TRIES = 10
+RECORD_WAIT_S = 0.05
 LABEL_CHARS = 200
 SENDER_CHARS = 64
 MODES = ("folder", "notify")
@@ -138,14 +142,26 @@ def read(path: Path) -> list[Arrival]:
     return found
 
 
-def record(path: Path, arrival: Arrival) -> None:
+def record(path: Path, arrival: Arrival, *,
+           sleep: Callable[[float], None] = time.sleep) -> None:
     """Puts `arrival` first (replacing an earlier record of the same delivery) and keeps the
-    newest `MAX_ARRIVALS`, writing the file atomically."""
-    kept = [a for a in read(path) if a.delivery != arrival.delivery]
-    arrivals = [arrival, *kept][:MAX_ARRIVALS]
+    newest `MAX_ARRIVALS`, writing the file atomically.
+
+    On Windows the replace fails with `PermissionError` while another process (the handler, the
+    tray) has the file open, so it is tried `RECORD_TRIES` times, `RECORD_WAIT_S` apart, before
+    the error is raised."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    write_atomically(path, json.dumps({"arrivals": [a.as_json() for a in arrivals]}) + "\n",
-                     newline="\n")
+    for attempt in range(RECORD_TRIES):
+        kept = [a for a in read(path) if a.delivery != arrival.delivery]
+        arrivals = [arrival, *kept][:MAX_ARRIVALS]
+        text = json.dumps({"arrivals": [a.as_json() for a in arrivals]}) + "\n"
+        try:
+            write_atomically(path, text, newline="\n")
+            return
+        except PermissionError:
+            if attempt == RECORD_TRIES - 1:
+                raise
+            sleep(RECORD_WAIT_S)
 
 
 def find(path: Path, delivery: str, key: str) -> Arrival | None:

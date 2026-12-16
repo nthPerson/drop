@@ -63,8 +63,10 @@ def test_powershell_argv_is_constant():
         return subprocess.CompletedProcess(argv, 0)
 
     toaster = toast.Toaster(run, PS, SYSTEM)
-    toaster.show(toast.arrival_toast(make_arrival(label="first secret label"), "open"))
-    toaster.show(toast.arrival_toast(make_arrival(label="second secret '; calc"), "show"))
+    toaster.show(toast.arrival_toast(make_arrival(label="first secret label", placed=()),
+                                     "open"))
+    toaster.show(toast.arrival_toast(make_arrival(label="second secret '; calc", placed=()),
+                                     "show"))
     assert toaster.wait(10)
     assert len(calls) == 2
     argv = [PS, "-NoProfile", "-NonInteractive", "-Command", toast.POWERSHELL_TOAST]
@@ -85,7 +87,7 @@ def test_powershell_argv_is_constant():
 def test_folder_toast_open_only_when_open_kind_open():
     arrival = make_arrival(label="report.pdf", placed=("work/q4/report (1).pdf",), renamed=True)
     root, texts, buttons = _parts(toast.arrival_toast(arrival, "open"))
-    assert texts == ["From Phone", "\"report.pdf\" saved to inbox/work/q4 (renamed)"]
+    assert texts == ["From Phone", "\"report (1).pdf\" saved to inbox/work/q4 (renamed)"]
     assert [b[0] for b in buttons] == ["Open", "Show in folder"]
     assert buttons[0][1].startswith("nth-drop:open?") and buttons[1][1].startswith("nth-drop:show?")
     assert root.get("launch").startswith("nth-drop:show?")
@@ -93,7 +95,7 @@ def test_folder_toast_open_only_when_open_kind_open():
     assert [b[0] for b in buttons] == ["Show in folder"]
     assert root.get("launch").startswith("nth-drop:show?")
     plain = make_arrival(sender="", placed=("a.txt",))
-    assert _parts(toast.arrival_toast(plain, "open"))[1] == ["Drop", "\"report.pdf\" saved to inbox"]
+    assert _parts(toast.arrival_toast(plain, "open"))[1] == ["Drop", "\"a.txt\" saved to inbox"]
 
 
 def test_text_toast_copy_and_item():
@@ -161,3 +163,25 @@ def test_toaster_queue_holds_at_most_50(caplog):
     assert results.count(True) == 50 and results[-1] is False
     release.set()
     assert toaster.wait(10)
+
+
+def test_toast_text_strips_invisible_characters():
+    hidden = "\u200b\u200c\u200d\u200e\u200f\u061c\u2060\u2061\u2062\u2063\u2064\ufeff"
+    assert toast.toast_text(f"a{hidden}b", 100) == "ab"
+
+
+def test_folder_toast_names_what_was_saved():
+    renamed = make_arrival(label="invoice.pdf", placed=("sub/invoice (1).pdf",), renamed=True)
+    assert _parts(toast.arrival_toast(renamed, "open"))[1][1] == \
+        "\"invoice (1).pdf\" saved to inbox/sub (renamed)"
+    one = make_arrival(label="invoice.pdf", placed=("invoice.pdf.lnk",))
+    assert _parts(toast.arrival_toast(one, "show"))[1][1] == "\"invoice.pdf.lnk\" saved to inbox"
+    many = make_arrival(label="Photos", placed=("a.jpg", "b.jpg"))
+    assert _parts(toast.arrival_toast(many, "open"))[1][1] == "\"Photos\" saved to inbox"
+
+
+def test_toast_without_record_has_no_buttons():
+    for arrival in (make_arrival(), make_arrival(mode="notify", kind="text", root=None,
+                                                 placed=(), label="hello")):
+        root, texts, buttons = _parts(toast.arrival_toast(arrival, "open", recorded=False))
+        assert root.get("launch") is None and buttons == [] and len(texts) == 2

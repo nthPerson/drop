@@ -5,6 +5,7 @@ current once `drop install` has made them. `drop agent run --desktop` builds it 
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -14,6 +15,8 @@ from drop.agent.model import Claimed, DeliveryResult
 from drop.agent.policy import Policy
 from drop.cli import config as client_config
 from drop.desktop import actions, recent, toast, win32
+
+log = logging.getLogger("drop.desktop.hooks")
 
 DESKTOP_DIR = "desktop"
 MANIFEST = "installed.json"
@@ -43,9 +46,17 @@ class WindowsDesktop:
 
     def delivered(self, c: Claimed, result: DeliveryResult | None) -> None:
         """Records the arrival first (a toast's buttons find it there), then queues its toast:
-        Open is offered only when its first path resolves and `open_kind` says "open"."""
+        Open is offered only when its first path resolves and `open_kind` says "open". When the
+        record cannot be written, the failure is logged by its type and the toast is shown
+        without buttons or body click."""
         arrival = recent.arrival_for(c, result)
-        recent.record(self.recent_path, arrival)
+        try:
+            recent.record(self.recent_path, arrival)
+            recorded = True
+        except OSError as error:  # still show the arrival, without the buttons that need it
+            log.warning("delivery %s: recent.json not written (%s)", arrival.delivery,
+                        type(error).__name__)
+            recorded = False
         if not self.notifies:
             return
         kind = "show"
@@ -53,7 +64,7 @@ class WindowsDesktop:
             path = actions.resolve(arrival, self.policy)
             if path is not None:
                 kind = actions.open_kind(path, has_motw=self.has_motw)
-        self.toaster.show(toast.arrival_toast(arrival, kind))
+        self.toaster.show(toast.arrival_toast(arrival, kind, recorded=recorded))
 
     def machines(self, devices: list[dict]) -> None:
         """Refreshes the Send to shortcuts (`drop.desktop.sendto.refresh`), only when

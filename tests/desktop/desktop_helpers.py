@@ -50,6 +50,9 @@ class FakeSeams:
     def show_in_folder(self, path):
         self.calls.append(("show_in_folder", Path(path)))
 
+    def open_folder(self, path):
+        self.calls.append(("open_folder", Path(path)))
+
     def shell_open(self, target):
         self.calls.append(("shell_open", str(target)))
 

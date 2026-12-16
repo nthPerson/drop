@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import stat
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -104,20 +105,29 @@ class _Handler:
         url = actions.safe_web_url(origin + path) if origin else None
         if url is None:
             raise _Refused()
-        self.seams.shell_open(url)
+        self._shell_open(url)
+
+    def _shell_open(self, target: str) -> None:
+        """`shell_open` only for an http(s) URL or a file of a type on `actions.OPEN_TYPES`,
+        whatever the caller judged: anything else is refused here."""
+        if not actions.may_shell_open(target):
+            raise _Refused()
+        self.seams.shell_open(target)
 
     def open(self, arrival: Arrival) -> None:
         if arrival.mode == "folder":
             path = self._path(arrival)
-            if actions.open_kind(path, has_motw=self.seams.has_motw) == "open":
-                self.seams.shell_open(str(path))
-            else:
+            if actions.open_kind(path, has_motw=self.seams.has_motw) != "open":
                 self.seams.show_in_folder(path)
+            elif stat.S_ISDIR(os.lstat(path).st_mode):
+                self.seams.open_folder(path)  # by its item id list, never by name
+            else:
+                self._shell_open(str(path))
         elif arrival.kind == "link":
             url = actions.safe_web_url(self._item_text(arrival).strip())
             if url is None:
                 raise _Refused()
-            self.seams.shell_open(url)
+            self._shell_open(url)
         else:
             raise _Refused()
 
@@ -154,6 +164,8 @@ def run(argv: Sequence[str], *, environ: Mapping[str, str] | None = None,
             act(arrival)
     except _Refused as refused:
         return _refuse(refused.code, EXIT_REFUSED)
+    except OSError:  # the path went away between the checks and the action
+        return _refuse("refused", EXIT_REFUSED)
     except CliError as error:
         code = error.code if ERROR_CODE.fullmatch(error.code) else "server_error"
         return _refuse(code, error.exit_code)
