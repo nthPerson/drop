@@ -142,14 +142,15 @@ Windows desktop. Each milestone adds its own here as it lands.
       desktop ...`, and the Send to and Start Menu entries are gone. Then `drop install` and
       `drop doctor` again (with `--hotkey` or `--no-send-to` if this PC used them).
 
-- [ ] M6 (0.7.0): search, filters, notification choices and badges are built and not deployed.
-      After the deploy, reinstall the client wheel on every machine (`docs/SETUP.md` H6) and go
-      through this list. Checks from a terminal first (the controller does them): the server's log
-      shows `search index: mode=fts rebuilt=True items=N ms=M repaired=False` with M under 5,000,
-      and `rebuilt=False` after a restart; `drop ls --search WORD --json` lists a known item;
-      `drop ls --search '"' --json` exits 0 with no error; nine words exit 1 with `bad_q`; over
-      T, `/api/v1/me` says `server.search` is `fts`. The zip length cannot be checked without
-      Access: item 4 covers it.
+- [ ] M6 (0.7.0): search, filters, notification choices and badges are deployed, and every
+      machine runs the 0.7.0 client. Checked from a terminal against the live server: its log
+      shows `search index: mode=fts rebuilt=True items=0 ms=0 repaired=False`, then
+      `rebuilt=False`; `drop ls --search` found a test text by one word, by two words in another
+      order and in another case, and a test folder by a file name inside it; `"`, `50%`, `off_now`,
+      `NEAR(...)`, `title:...` and `word*` matched only literally; a two-letter word worked; nine
+      words exit 1 with `bad_q`; after `drop rm` the search found nothing. Not checked: `/me`'s
+      `server.search` over T (the log line says `fts`), and the zip length, which needs Access
+      (item 4). What is left is the screen, on a desktop browser and on the phones:
   1. [ ] Desktop search. Type a word from an old item: it appears with "1 item". Clear brings
      the feed back where it was. Press `/` from anywhere outside the composer to focus the search.
   2. [ ] Chips and sender. Images shows only pictures; From "iPhone Shortcut" shows only its items.
@@ -709,8 +710,9 @@ it was the wrong choice.
 
 ## Not started
 
-- M6 Search and filters: done (0.7.0, built and not deployed).
-- After M6: small extras from the spec's deferred list (§14)
+Nothing: M0 to M6 are built and deployed (0.7.0). The small extras planned for after M6 (unread
+badges, notification choices per device) were built with M6. What remains is below and in the
+"Deferred from ..." sections above.
 
 ## Deferred (spec §14)
 

@@ -6,12 +6,12 @@ folders between the owner's own devices. Single user. `README.md` explains use a
 
 ## Where things stand
 
-- **Built (M0 to M5):** the server and the web app; listener T, enrolment, the `drop` CLI
-  and the Claude Code skill; per-machine agents and deliveries into their folders; the Claude
-  connector (listener M); the phone app (installable, Web Push, Android share target, iPhone
-  Shortcut); the Windows desktop (`drop install`: tray, toasts, Send to, clipboard key,
-  pause). All six are deployed and live, version 0.6.1.
-- **Built, not deployed (M6):** search, filters, notification choices, badges, version 0.7.0.
+- **Built (M0 to M6), all deployed and live, version 0.7.0:** the server and the web app;
+  listener T, enrolment, the `drop` CLI and the Claude Code skill; per-machine agents and
+  deliveries into their folders; the Claude connector (listener M); the phone app (installable,
+  Web Push, Android share target, iPhone Shortcut); the Windows desktop (`drop install`: tray,
+  toasts, Send to, clipboard key, pause); search, filters, notification choices and badges.
+  The milestone plan is finished; what is left is in `docs/dev/backlog.md`.
 - The spec is the authority: `docs/superpowers/specs/2026-12-14-drop-design.md`. The milestone
   plan is `docs/superpowers/plans/2026-12-14-drop-development-plan.md`. The interface is
   decided in `docs/superpowers/specs/2026-12-14-drop-ui-design.md` (layout, cards, the "To:"
