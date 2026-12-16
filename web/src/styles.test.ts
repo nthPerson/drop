@@ -320,3 +320,14 @@ test("no_hover_rule_changes_display_visibility_or_opacity", () => {
     );
   }
 });
+
+test("a notification choice's checkbox covers its whole row, at least the control height, and draws its box beside the words", () => {
+  const row = block(/\n\.push-pref \{([^}]*)\}/);
+  expect(row).toContain("min-height: var(--control-height)");
+  expect(row).toContain("position: relative");
+  const input = block(/\n\.push-pref input \{([^}]*)\}/);
+  for (const rule of ["position: absolute", "inset: 0", "width: 100%", "height: 100%", "opacity: 0"]) expect(input).toContain(rule);
+  expect(input).not.toMatch(/(^|[^-])(width|height): \d+px/);
+  expect(block(/\.push-pref input:checked \+ \.push-pref-box \{([^}]*)\}/)).toContain("background: var(--primary)");
+  expect(block(/\.push-pref input:focus-visible \+ \.push-pref-box \{([^}]*)\}/)).toContain("outline: 2px solid var(--primary)");
+});

@@ -96,6 +96,8 @@ export function applyFetched(state: FeedState, item: Item, matches: (i: Item) =>
 }
 
 const everything = () => true;
+/** The events after which a counted list asks for its newest page again. */
+const ITEM_EVENTS = new Set(["item.created", "item.updated", "item.deleted", "item.expired"]);
 const EMPTY_FEED = "Nothing here yet. Anything you send from any device shows up here.";
 
 interface Props {
@@ -108,6 +110,12 @@ interface Props {
   matches?: (item: Item) => boolean;
   /** What an empty view says. */
   empty?: string;
+  /**
+   * Given every match's number (a search's result count). When set, each request for the newest
+   * page asks for it (`count=true`), and every item event asks for the newest page again, so the
+   * count and the list follow what the server matches.
+   */
+  onTotal?: (total: number) => void;
   /** Called on every live event, so the shell can refresh storage figures. */
   onActivity?: () => void;
   /**
@@ -149,6 +157,7 @@ export function Feed({
   query = "",
   matches = everything,
   empty = EMPTY_FEED,
+  onTotal,
   onActivity,
   sent,
   devices,
@@ -164,7 +173,8 @@ export function Feed({
   // Goes up on every `delivery.expired` and on every stream (re)open: the notices are fetched again.
   const [noticesKey, setNoticesKey] = useState(0);
   const showNotices = query === "";
-  const [loadError, setLoadError] = useState<string | null>(null);
+  // A query the server refuses (422 `bad_q`) is said as it says it, with nothing to retry.
+  const [loadError, setLoadError] = useState<{ message: string; retry: boolean } | null>(null);
   const [olderStatus, setOlderStatus] = useState<"idle" | "loading" | "error">("idle");
 
   const scrollRef = useRef<HTMLElement>(null);
@@ -173,6 +183,19 @@ export function Feed({
   const stickToBottom = useRef(true);
   const prependAnchor = useRef<{ height: number; top: number } | null>(null);
   const notifyActivity = useEffectEvent(() => onActivity?.());
+  const counting = onTotal !== undefined;
+  // A list is mounted afresh for each search text; an answer that arrives after it is gone (an
+  // earlier text answering late) would report its count as the current one's.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const reportTotal = useEffectEvent((page: ItemPage) => {
+    if (mounted.current && page.total !== undefined) onTotal?.(page.total);
+  });
   // The latest filter, read when a fresh copy of an item arrives (not a dependency of the stream).
   const matchesRef = useRef(matches);
   useLayoutEffect(() => {
@@ -180,24 +203,31 @@ export function Feed({
   }, [matches]);
   /** `/items?<query>&`: the start of every page request. */
   const list = `/items?${query ? `${query}&` : ""}`;
+  /** The newest page, with the count when the shell wants it. */
+  const newest = `${list}${counting ? "count=true&" : ""}limit=${PAGE_SIZE}`;
 
   const loadFirstPage = useCallback(async () => {
     setLoadError(null);
     for (;;) {
       try {
-        const page = await api<ItemPage>(`${list}limit=${PAGE_SIZE}`);
+        const page = await api<ItemPage>(newest);
         setState((s) => refreshMerge(s, page));
+        reportTotal(page);
         return;
       } catch (e) {
         if (e instanceof SignedOutError) {
           await waitForSignIn();
           continue;
         }
-        setLoadError(e instanceof ApiError ? e.message : "Can't reach the Drop server.");
+        setLoadError(
+          e instanceof ApiError
+            ? { message: e.message, retry: !(e.status === 422 && e.code === "bad_q") }
+            : { message: "Can't reach the Drop server.", retry: true },
+        );
         return;
       }
     }
-  }, [list]);
+  }, [newest]);
 
   const loadOlder = useCallback(async (before: string) => {
     setOlderStatus("loading");
@@ -215,13 +245,34 @@ export function Feed({
   // On every stream (re)open: catch up on whatever happened while no resume point existed.
   const refreshNewest = useCallback(async () => {
     try {
-      const page = await api<ItemPage>(`${list}limit=${PAGE_SIZE}`);
+      const page = await api<ItemPage>(newest);
       setState((s) => refreshMerge(s, page));
+      reportTotal(page);
       setLoadError(null);
     } catch {
       // Signed out: the banner shows, and the stream reopens after sign-in. Offline: same on reconnect.
     }
-  }, [list]);
+  }, [newest]);
+
+  // A counted list (a search) asks for its newest page again on each item event, so the count and
+  // the page follow the server. A burst of events makes one request in flight and one more after it.
+  const refreshing = useRef({ busy: false, again: false });
+  const refreshCounted = useCallback(async () => {
+    const r = refreshing.current;
+    if (r.busy) {
+      r.again = true;
+      return;
+    }
+    r.busy = true;
+    try {
+      do {
+        r.again = false;
+        await refreshNewest();
+      } while (r.again);
+    } finally {
+      r.busy = false;
+    }
+  }, [refreshNewest]);
 
   // Where each recently dropped card stood. The server's `item.deleted` can reach the page before
   // the DELETE's own answer, so the card a preview deleted may be gone when `removed` arrives.
@@ -289,6 +340,7 @@ export function Feed({
           } else {
             void refetch(e.item_id);
           }
+          if (counting && ITEM_EVENTS.has(e.type)) void refreshCounted();
         },
         {
           onOpen: () => {
@@ -297,7 +349,7 @@ export function Feed({
           },
         },
       ),
-    [drop, refetch, refreshNewest],
+    [drop, refetch, refreshNewest, counting, refreshCounted],
   );
 
   // A card deleted from its preview: dropped now unless an event did it first, and the focus goes to
@@ -394,10 +446,12 @@ export function Feed({
         )}
         {loadError && (
           <div className="feed-empty">
-            <p role="alert">{loadError}</p>
-            <button type="button" className="primary-btn" onClick={() => void loadFirstPage()}>
-              Try again
-            </button>
+            <p role="alert">{loadError.message}</p>
+            {loadError.retry && (
+              <button type="button" className="primary-btn" onClick={() => void loadFirstPage()}>
+                Try again
+              </button>
+            )}
           </div>
         )}
         {!loadError && !loaded && <p className="feed-empty muted">Loading…</p>}

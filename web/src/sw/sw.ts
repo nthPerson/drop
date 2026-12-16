@@ -3,7 +3,7 @@
 // (`vite.sw.config.ts`), served with `Cache-Control: no-cache` so an update is picked up.
 
 import { openIdbOutbox, type OutboxStore } from "../share/idb";
-import { cleanCaches, clickTarget, handleFetch, openTarget, shapeNotification, type ClientsLike, type SwDeps } from "./handlers";
+import { cleanCaches, clickTarget, handleFetch, openTarget, shapeNotification, type ClientsLike, type Shaped, type SwDeps } from "./handlers";
 
 declare const self: ServiceWorkerGlobalScope;
 
@@ -44,8 +44,20 @@ self.addEventListener("push", (event) => {
     return;
   }
   const shaped = shapeNotification(data);
-  if (shaped) event.waitUntil(self.registration.showNotification(shaped.title, shaped.options));
+  if (shaped) event.waitUntil(show(shaped));
 });
+
+/** Shows the notification, then sets the app icon's badge where the browser has one (0 clears it). */
+async function show(shaped: Shaped): Promise<void> {
+  await self.registration.showNotification(shaped.title, shaped.options);
+  const { badge } = shaped;
+  if (badge === undefined || !("setAppBadge" in self.navigator)) return;
+  try {
+    await (badge > 0 ? self.navigator.setAppBadge(badge) : self.navigator.clearAppBadge());
+  } catch {
+    // A badge is a nicety: a browser that refuses it changes nothing else.
+  }
+}
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();

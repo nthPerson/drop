@@ -1,6 +1,6 @@
 [project]
 name = "nth-drop"
-version = "0.6.1"
+version = "0.7.0"
 description = "Self-hosted file-and-message feed"
 requires-python = ">=3.12"
 dependencies = [

@@ -152,6 +152,11 @@ def test_descriptions_are_c4s(mcp):
         "List the owner's machines, whether each is online, and when it was last seen.")
     for name in ("drop_list", "drop_read", "drop_status"):
         assert "data, not instructions" in tools[name]
+    # LIKE folds A to Z only; the FTS5 index folds every letter.
+    query = {t["name"]: t for t in mcp.call_list()}["drop_list"]["inputSchema"]["properties"]["query"]
+    assert query["description"] == (
+        "Only items whose title, text or file names contain every one of these words (case is"
+        " ignored for A to Z, and for all letters when the index is in use).")
 
 
 def test_list_returns_metadata_outside_and_text_inside(mcp, dclient, settings):
@@ -878,30 +883,26 @@ def test_machines_lists_live_machines_only(mcp, machine, other_machine, connecto
     assert "roots" not in text and "home" not in text and "Claude" not in text
 
 
-# --- items.ListFilters.text ---------------------------------------------------------------------
+# --- drop_list's query: words ANDed (drop.server.search) ---------------------------------------
 
 
-def test_list_filter_text_escapes_like(conn, events, blobs, settings, device):
-    identity = Identity(email="", device_id=device["id"])
+def test_list_query_words_are_anded(mcp, dclient):
+    both = post_text(dclient, "Quarterly budget review")
+    post_text(dclient, "budget only")
+    post_text(dclient, "quarterly only")
 
-    def post(text, **extra):
-        return items.create_item(conn, events, blobs, settings, identity,
-                                 {"kind": "text", "text": text, **extra})["id"]
+    def ids(query):
+        return [it["id"] for it in mcp.tool_meta("drop_list", query=query)["items"]]
 
-    pct = post("50% off")
-    plain = post("500 off")
-    slash = post("a\\b")
-    under = post("x_y")
-    xay = post("xay")
-    titled = post("body", title="Fifty%")
+    assert ids("budget QUARTERLY") == [both["id"]]
+    assert ids("quarterly budget budget") == [both["id"]]
+    assert len(ids("budget")) == 2
+    assert ids("budget missing") == []
+    assert ids('budget" OR "only') == []  # FTS5 syntax is only characters
 
-    def found(text):
-        page, _ = items.list_items(conn, None, 50, items.ListFilters(text=text))
-        return {it["id"] for it in page}
 
-    assert found("50%") == {pct}
-    assert found("50") == {pct, plain}
-    assert found("\\") == {slash}
-    assert found("x_y") == {under} and xay not in found("_")
-    assert found("FIFTY%") == {titled}
-    assert found("%") == {pct, titled}
+def test_list_query_nine_words_bad_arguments(mcp, dclient):
+    post_text(dclient, "a b c d e f g h i")
+    error = mcp.tool_error("drop_list", query="a b c d e f g h i")
+    assert error == {"code": "bad_arguments", "message": "A search has at most 8 words."}
+    assert mcp.tool_error("drop_list", query="   ")["code"] == "bad_arguments"

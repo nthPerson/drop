@@ -6,14 +6,16 @@ attachment. Every file response also carries a sandboxing CSP, `nosniff` and a s
 resource policy, so a file can never run as a page on the app's origin.
 
 Bodies are streamed in chunks from files opened in worker threads; nothing is read whole.
+A zip's `Content-Length` comes from a dry run of the same writer over zeros (`zip_length`).
 """
 
 import io
 import os
 import re
 import sqlite3
+import stat
 import zipfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, BinaryIO
@@ -221,47 +223,118 @@ class _ZipEntry:
     stamp: datetime
 
 
-async def _zip_stream(entries: list[_ZipEntry], blobs: BlobStore) -> AsyncIterator[bytes]:
+class BlobSizeError(OSError):
+    """A stored file is not the size its item records. Raised mid-stream it aborts the response,
+    so the client sees a body shorter than its `Content-Length` (an error), never a padded or
+    silently short archive. The message names nothing: a logged traceback must not hold content."""
+
+    def __init__(self) -> None:
+        super().__init__("a stored file is not the size its item records")
+
+
+class _Zeros(io.RawIOBase):
+    """`size` zero bytes, handed out one read at a time: the dry run's stand-in for a blob."""
+
+    def __init__(self, size: int) -> None:
+        self._left = size
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int = -1) -> bytes:  # type: ignore[override]
+        n = self._left if n < 0 else min(n, self._left)
+        self._left -= n
+        return bytes(n)
+
+
+def _zip_parts(
+    entries: list[_ZipEntry], open_source: Callable[[_ZipEntry], BinaryIO]
+) -> Iterator[bytes]:
+    """The archive, one bounded step per part: at most one CHUNK of file data plus headers.
+
+    Both the response and `zip_length` run this, so the length is exact by construction: every
+    byte but the file data and CRCs follows from the entries alone (names, sizes, modes, stamps
+    from the database; Zip64 decided by the declared size and the offsets). Each file is read for
+    exactly its recorded size; a source that ends early or has more raises `BlobSizeError`.
+    """
     sink = _Sink()
     archive = zipfile.ZipFile(sink, "w", zipfile.ZIP_STORED)  # unseekable: streams, Zip64 as needed
+    target = None
+    try:
+        for entry in entries:
+            if entry.is_dir:
+                info = zipfile.ZipInfo(entry.path + "/", _zip_time(entry.stamp))
+                info.external_attr = (0o40755 << 16) | 0x10
+                archive.writestr(info, b"")
+                yield sink.drain()
+                continue
+            info = zipfile.ZipInfo(entry.path, _zip_time(entry.stamp))
+            info.compress_type = zipfile.ZIP_STORED
+            info.file_size = entry.size  # lets zipfile switch to Zip64 only for a large file
+            info.external_attr = (0o100755 if entry.mode_exec else 0o100644) << 16
+            source = open_source(entry)
+            try:
+                target = archive.open(info, "w")
+                remaining = entry.size
+                while remaining > 0:
+                    data = source.read(min(CHUNK, remaining))
+                    if not data:
+                        raise BlobSizeError
+                    target.write(data)
+                    remaining -= len(data)
+                    yield sink.drain()
+                if source.read(1):
+                    raise BlobSizeError
+                target.close()
+                target = None
+            finally:
+                source.close()  # a cancelled stream (client gone) stops here without reading on
+            yield sink.drain()
+        archive.close()
+        yield sink.drain()
+    finally:
+        # Abandoned midway (client gone, or a size error): settle zipfile's state into the sink,
+        # which nobody drains again, so it is not left to complain from its deallocator.
+        if target is not None:
+            target.close()
+        archive.close()  # does nothing after the normal close above
 
-    def add_dir(entry: _ZipEntry) -> bytes:
-        info = zipfile.ZipInfo(entry.path + "/", _zip_time(entry.stamp))
-        info.external_attr = (0o40755 << 16) | 0x10
-        archive.writestr(info, b"")
-        return sink.drain()
 
-    def begin(entry: _ZipEntry) -> tuple[zipfile.ZipInfo, BinaryIO, BinaryIO]:
-        assert entry.sha256 is not None
-        info = zipfile.ZipInfo(entry.path, _zip_time(entry.stamp))
-        info.compress_type = zipfile.ZIP_STORED
-        info.file_size = entry.size  # lets zipfile switch to Zip64 only for a large file
-        info.external_attr = (0o100755 if entry.mode_exec else 0o100644) << 16
-        return info, blobs.open(entry.sha256), archive.open(info, "w")  # type: ignore[return-value]
+def zip_length(entries: list[_ZipEntry]) -> int:
+    """The exact byte length of the archive `_zip_stream` sends for `entries`: the same writer
+    over zeros. Reads no blob and holds one part at a time, never the item's size."""
+    return sum(len(part) for part in _zip_parts(entries, lambda e: _Zeros(e.size)))
 
-    def step(source: BinaryIO, target: BinaryIO) -> tuple[bool, bytes]:
-        data = source.read(CHUNK)
-        if data:
-            target.write(data)
-        return bool(data), sink.drain()
 
-    for entry in entries:
-        if entry.is_dir:
-            yield await run_in_threadpool(add_dir, entry)
-            continue
-        _, source, target = await run_in_threadpool(begin, entry)
-        try:
-            more = True
-            while more:
-                more, out = await run_in_threadpool(step, source, target)
-                if out:
-                    yield out
-            await run_in_threadpool(target.close)
-            yield await run_in_threadpool(sink.drain)
-        finally:
-            source.close()  # a cancelled stream (client gone) stops here without reading on
-    await run_in_threadpool(archive.close)
-    yield sink.drain()
+async def _zip_stream(
+    entries: list[_ZipEntry], open_source: Callable[[_ZipEntry], BinaryIO]
+) -> AsyncIterator[bytes]:
+    parts = _zip_parts(entries, open_source)
+    try:
+        while (part := await run_in_threadpool(next, parts, None)) is not None:
+            if part:
+                yield part
+    finally:
+        parts.close()  # no await here: a cancelled stream's clean-up is cancelled again
+
+
+def _blob_has_size(blobs: BlobStore, sha256: str, size: int) -> bool:
+    try:
+        st = os.stat(blobs.path(sha256))
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_size == size
+
+
+def _zip_name(item_id: str, kind: str, title: str | None, entries: list[_ZipEntry]) -> str:
+    if title:
+        return f"{title}.zip"
+    if kind == "files" and entries:
+        name = entries[0].path.rsplit("/", 1)[-1]
+        stem = name.rsplit(".", 1)[0] or name
+        more = len(entries) - 1
+        return f"{stem} and {more} more.zip" if more else f"{stem}.zip"
+    return f"drop-{item_id}.zip"
 
 
 @router.get("/items/{item_id}/zip")
@@ -284,11 +357,19 @@ def download_zip(item_id: str, request: Request, conn: Conn) -> Response:
     ]
     blobs: BlobStore = request.app.state.blobs
     # Decided before the first byte: once the archive has started, a gap could only truncate it.
-    if any(e.sha256 is not None and not blobs.exists(e.sha256) for e in entries):
+    # A blob of another size than recorded would break the promised length, so it counts as gone.
+    if any(e.sha256 is not None and not _blob_has_size(blobs, e.sha256, e.size) for e in entries):
         raise not_found()
-    name = f"{item['title']}.zip" if item["title"] else f"drop-{item_id}.zip"
+    length = zip_length(entries)  # this handler runs in a worker thread, before the response
+    name = _zip_name(item_id, item["kind"], item["title"], entries)
+
+    def open_blob(entry: _ZipEntry) -> BinaryIO:
+        assert entry.sha256 is not None  # only file entries are opened
+        return blobs.open(entry.sha256)
+
     return StreamingResponse(
-        _zip_stream(entries, blobs),
+        _zip_stream(entries, open_blob),
         media_type="application/zip",
-        headers={**_ZIP_HEADERS, "Content-Disposition": content_disposition(name, False)},
+        headers={**_ZIP_HEADERS, "Content-Disposition": content_disposition(name, False),
+                 "Content-Length": str(length)},
     )

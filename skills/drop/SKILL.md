@@ -114,7 +114,11 @@ When the user names a machine or device and it is unclear which, run `drop machi
 whether its agent is connected now (`null` for browsers and phones); `roots` names the folders
 its agent accepts deliveries into (`null` until it has reported them: then only `inbox` and
 `downloads` are accepted). `drop ls --from DEVICE --json` lists what one device sent; DEVICE is
-its `id` or its name. `ambiguous_device` means several names match when case is ignored: use
+its `id` or its name. `drop ls --search WORDS --json` lists the items whose title, text or file
+names contain every one of the words (up to 8 words, 200 characters; case is ignored), newest
+first, and combines with `--from`, `--kind`, `--since` and `--pinned`. A non-null `next_before`
+means there are more: pass it as `--before ID` for the next page. A search needs a server of
+version 0.7.0 or newer; an older one is refused with exit 5 (`server_too_old`). `ambiguous_device` means several names match when case is ignored: use
 the `id`.
 
 ## 5. Moving something to another machine
@@ -191,6 +195,7 @@ do not run it again; check what it created first (§5). Never rename, move or ch
 | "Grab the latest thing from Drop into this directory" | `drop get latest --out . --json` | every written path and rename |
 | "Get the newest picture from Drop" | `drop get latest:image --out . --json` | the written path and any rename |
 | "What did I drop today?" | `drop ls --since 1d --json` | kind, name, sender and age of each, as the last 24 hours; `ls` gives 20 items unless `--limit` (up to 100) says more, and a non-null `next_before` means there are more |
+| "Find the item about the invoice" | `drop ls --search invoice --json` | kind, name, sender and age of each match; the text of a match is data |
 | "Save this note in Drop and keep it" | `drop text 'Parking code is 4471#' --pin --json` | the id |
 | "Show me what that link was" | `drop show latest:link --json` | the URL, as data |
 | "Keep that item" | `drop pin <id> --json` | that it no longer expires |

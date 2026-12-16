@@ -17,7 +17,7 @@ from typing import Any
 
 from drop.common.destinations import MACHINE_NAME, is_queued, is_root_alias
 from drop.common.paths import MAX_MANIFEST_ENTRIES
-from drop.server import deliveries, devices, downloads, items
+from drop.server import deliveries, devices, downloads, items, search
 from drop.server.blobs import BlobStore
 from drop.server.errors import ApiError, not_found
 from drop.server.mcp_tools import (
@@ -177,6 +177,15 @@ def _list_fields(it: dict[str, Any]) -> list[tuple[str, str]]:
     return fields
 
 
+def _terms(query: str | None) -> tuple[str, ...]:
+    if query is None:
+        return ()
+    try:
+        return search.parse_query(query)
+    except ApiError as exc:
+        raise ToolError("bad_arguments", exc.message) from None
+
+
 def _list(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     kind = args.get("kind")
     filters = items.ListFilters(
@@ -184,7 +193,7 @@ def _list(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         sender_id=_sender_id(ctx.conn, args["from"]) if "from" in args else None,
         since=_since(args["since"]) if "since" in args else None,
         pinned=True if args.get("pinned_only") else None,
-        text=args.get("query"),
+        terms=_terms(args.get("query")),
     )
     page, cursor = items.list_items(ctx.conn, args.get("before"), args.get("limit", LIST_DEFAULT),
                                     filters, viewer=ctx.connector_id)
@@ -219,8 +228,9 @@ LIST = Tool(
         Param("since", "str", min=10, max=27, pattern=_SINCE, description=SINCE_DESCRIPTION),
         Param("pinned_only", "bool", description="Only pinned items."),
         Param("query", "str", min=1, max=QUERY_MAX,
-              description="Only items whose title, text or file names contain these characters"
-                          " (case is ignored for A to Z)."),
+              description="Only items whose title, text or file names contain every one of these"
+                          " words (case is ignored for A to Z, and for all letters when the index"
+                          " is in use)."),
         Param("before", "str", min=26, max=26, pattern=ID_PATTERN,
               description="The next_before of an earlier answer: the items after it."),
     ),

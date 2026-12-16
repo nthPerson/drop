@@ -4,21 +4,27 @@ import type { Device, DeviceInfo, Item } from "../api/types";
 import { App } from "../App";
 import { FOLLOW_RETRIES, FOLLOW_RETRY_MS } from "../device/DeviceGate";
 import { BROWSER_DEVICE_KEY } from "../machines/browserOn";
+import { NO_MATCH } from "../lib/filters";
+import { controls } from "../test/controls";
 import { LIMITS, makeDevice, makeItem, makeMe } from "../test/factories";
 
 // The shell is under test, not the feed: no event stream, no item pages. The tests of deleting from
 // the preview switch the real feed on (`realFeed.on`), with an event stream that never sends.
 const feedActivity = vi.hoisted(() => ({ current: null as (() => void) | null }));
 const realFeed = vi.hoisted(() => ({ on: false }));
+/** What a stand-in list with `onTotal` (a search) reports as its count. */
+const stubTotal = vi.hoisted(() => ({ n: 3 }));
 vi.mock("../feed/Feed", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../feed/Feed")>();
+  const { useEffect } = await import("react");
+  function Stub(props: Parameters<typeof actual.Feed>[0]) {
+    const { query, empty, onActivity, onTotal } = props;
+    if (!query) feedActivity.current = onActivity ?? null;
+    useEffect(() => onTotal?.(stubTotal.n), [onTotal]);
+    return <main className="feed">{query ? `feed ${query}: ${empty}` : "feed"}</main>;
+  }
   return {
-    Feed: (props: Parameters<typeof actual.Feed>[0]) => {
-      if (realFeed.on) return <actual.Feed {...props} />;
-      const { query, empty, onActivity } = props;
-      if (!query) feedActivity.current = onActivity ?? null;
-      return <main className="feed">{query ? `feed ${query}: ${empty}` : "feed"}</main>;
-    },
+    Feed: (props: Parameters<typeof actual.Feed>[0]) => (realFeed.on ? <actual.Feed {...props} /> : <Stub {...props} />),
   };
 });
 // The composer is a stand-in too, unless a test switches the real one on (`realComposer.on`).
@@ -162,13 +168,13 @@ describe("wide", () => {
     expect(within(sidebar).getByRole("meter")).toHaveAttribute("value", "2254857830");
   });
 
-  test("the feed row is marked current; the composer has its To: row; search (M6) does not show", async () => {
+  test("the feed row is marked current; the composer has its To: row; the search field (M6) is in the title bar", async () => {
     realComposer.on = true;
     render(<App />);
     const sidebar = await screen.findByRole("complementary");
     expect(within(sidebar).getByRole("link", { name: "Feed" })).toHaveAttribute("aria-current", "page");
     expect(within(sidebar).getByRole("link", { name: /^Pinned/ })).not.toHaveAttribute("aria-current");
-    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(within(screen.getByRole("banner")).getByRole("searchbox", { name: "Search" })).toBeVisible();
     expect(screen.getByRole("button", { name: "To: Feed" })).toBeVisible();
     expect(screen.getByRole("heading", { level: 1, name: "Feed" })).toBeVisible();
     expect(screen.getByPlaceholderText("Type, paste or drop anything…")).toBeVisible();
@@ -192,7 +198,7 @@ describe("wide", () => {
     ).toBeVisible();
     expect(screen.getByText("feed")).not.toBeVisible();
     expect(screen.getByText("composer")).not.toBeVisible();
-    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.getByRole("searchbox", { name: "Search" })).toBeVisible();
   });
 
   test("the Pinned count follows /me after feed activity", async () => {
@@ -770,14 +776,31 @@ describe("the unread count on the Feed row", () => {
     await vi.waitFor(() => expect(row).toHaveTextContent(/^Feed$/), { timeout: 2000 });
   });
 
-  test("the phone layout shows no count, in the bar or the menu", async () => {
+  test("the phone layout shows the count beside the bar's title (M6) in every view, and none in the menu", async () => {
     narrow();
     unreadFor[THIS.id] = 2;
     render(<App />);
+    const bar = await screen.findByRole("banner");
+    const count = await within(bar).findByRole("img", { name: "2 unread for this device" });
+    expect(count).toHaveTextContent(/^2$/);
+    expect(count).toHaveClass("nav-count");
     fireEvent.click(await screen.findByRole("button", { name: "Menu" }));
     await settle();
-    expect(screen.queryByLabelText(/unread for this device/)).toBeNull();
-    expect(screen.queryByText(/unread/i)).toBeNull();
+    expect(within(screen.getByRole("dialog")).queryByLabelText(/unread for this device/)).toBeNull();
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("link", { name: "Settings" }));
+    expect(await within(screen.getByRole("banner")).findByRole("img", { name: "2 unread for this device" })).toBeVisible();
+    unreadFor[THIS.id] = 0;
+    act(() => feedActivity.current?.());
+    await vi.waitFor(() => expect(screen.queryByLabelText(/unread for this device/)).toBeNull(), { timeout: 2000 });
+  });
+
+  test("the tab's title counts the unread items (M6)", async () => {
+    unreadFor[THIS.id] = 2;
+    render(<App />);
+    await vi.waitFor(() => expect(document.title).toBe("(2) Drop"));
+    unreadFor[THIS.id] = 0;
+    act(() => feedActivity.current?.());
+    await vi.waitFor(() => expect(document.title).toBe("Drop"), { timeout: 2000 });
   });
 });
 
@@ -1086,4 +1109,200 @@ describe("the installed app", () => {
     expect(standalone.goHome).not.toHaveBeenCalled();
   });
 
+});
+
+describe("search and filters (M6)", () => {
+  /** Types into the search field and applies it at once (Enter). */
+  function search(field: HTMLElement, text: string) {
+    fireEvent.change(field, { target: { value: text } });
+    fireEvent.keyDown(field, { key: "Enter" });
+  }
+  const countText = () => document.querySelector(".result-count")?.textContent;
+
+  test("slash_focuses_search_not_from_composer", async () => {
+    realComposer.on = true;
+    render(<App />);
+    const field = await screen.findByRole("searchbox", { name: "Search" });
+    const text = screen.getByPlaceholderText("Type, paste or drop anything…");
+    await settle();
+
+    // From anywhere else, `/` focuses the field and types nothing.
+    expect(fireEvent.keyDown(document.body, { key: "/" })).toBe(false);
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("");
+
+    // In the composer (or any field), `/` is a character.
+    text.focus();
+    expect(fireEvent.keyDown(text, { key: "/" })).toBe(true);
+    expect(text).toHaveFocus();
+    const to = screen.getByRole("combobox", { name: "Sender" });
+    to.focus();
+    fireEvent.keyDown(to, { key: "/" });
+    expect(to).toHaveFocus();
+
+    // With Ctrl, Alt or Meta held it is someone else's shortcut.
+    to.blur();
+    for (const mod of ["ctrlKey", "altKey", "metaKey"]) {
+      expect(fireEvent.keyDown(document.body, { key: "/", [mod]: true })).toBe(true);
+      expect(field).not.toHaveFocus();
+    }
+  });
+
+  test("filtering_hides_feed_and_clear_restores_scroll", async () => {
+    render(<App />);
+    const feed = await screen.findByText("feed");
+    feed.scrollTop = 420;
+    const field = screen.getByRole("searchbox", { name: "Search" });
+    expect(document.querySelector(".result-count")).toBeNull();
+
+    search(field, "zebra quartz");
+    // The result list shows above the composer; the feed stays mounted, hidden, where it was.
+    expect(screen.getByText(`feed q=zebra%20quartz: ${NO_MATCH}`)).toBeVisible();
+    expect(feed).not.toBeVisible();
+    expect(feed.closest("[hidden]")).not.toBeNull();
+    expect(screen.getByText("composer")).toBeVisible();
+    await vi.waitFor(() => expect(countText()).toBe("3 items"));
+
+    // A chip changes the query (and asks again); the count is the new list's.
+    stubTotal.n = 1;
+    fireEvent.click(screen.getByRole("button", { name: "Links" }));
+    expect(screen.getByText(`feed q=zebra%20quartz&kind=link: ${NO_MATCH}`)).toBeVisible();
+    await vi.waitFor(() => expect(countText()).toBe("1 item"));
+    stubTotal.n = 3;
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.queryByText(/^feed q=/)).toBeNull();
+    expect(screen.getByText("feed")).toBe(feed);
+    expect(feed).toBeVisible();
+    expect(feed.scrollTop).toBe(420);
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("");
+    expect(document.querySelector(".result-count")).toBeNull();
+  });
+
+  test("filters_apply_in_pinned", async () => {
+    history.replaceState(null, "", "/#/pinned");
+    render(<App />);
+    const field = await screen.findByRole("searchbox", { name: "Search" });
+    search(field, "notes");
+    expect(screen.getByText(`feed pinned=true&q=notes: ${NO_MATCH}`)).toBeVisible();
+    await vi.waitFor(() => expect(countText()).toBe("3 items"));
+
+    // The same filters in the feed, after Settings, and back in Pinned; never in the address.
+    const sidebar = screen.getByRole("complementary");
+    fireEvent.click(within(sidebar).getByRole("link", { name: "Feed" }));
+    expect(screen.getByText(`feed q=notes: ${NO_MATCH}`)).toBeVisible();
+    expect(screen.getByRole("searchbox", { name: "Search" })).toHaveValue("notes");
+    fireEvent.click(within(sidebar).getByRole("link", { name: "Settings" }));
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    fireEvent.click(within(sidebar).getByRole("link", { name: /^Pinned/ }));
+    expect(screen.getByText(`feed pinned=true&q=notes: ${NO_MATCH}`)).toBeVisible();
+    expect(screen.getByRole("searchbox", { name: "Search" })).toHaveValue("notes");
+    expect(location.hash).toBe("#/pinned");
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.getByText("feed pinned=true: Nothing is pinned. Pin an item to keep it past 30 days.")).toBeVisible();
+  });
+
+  test("a sender chosen in the bar asks the server for that device's items", async () => {
+    render(<App />);
+    const select = await screen.findByRole("combobox", { name: "Sender" });
+    await vi.waitFor(() => expect(within(select).getByRole("option", { name: "lark-server" })).toBeDefined());
+    fireEvent.change(select, { target: { value: LARK.id } });
+    expect(screen.getByText(`feed from=${LARK.id}: ${NO_MATCH}`)).toBeVisible();
+  });
+
+  test("phone_search_button_opens_panel_and_close_clears", async () => {
+    narrow();
+    render(<App />);
+    const button = await screen.findByRole("button", { name: "Search" });
+    const bar = screen.getByRole("banner");
+    expect(controls(bar).map((c) => c.getAttribute("aria-label"))).toEqual(["Search", "Menu"]);
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("searchbox")).toBeNull();
+
+    fireEvent.click(button);
+    expect(button).toHaveAccessibleName("Close search");
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    const panel = document.getElementById(button.getAttribute("aria-controls") ?? "");
+    expect(panel).toHaveClass("search-panel");
+    const field = within(panel!).getByRole("searchbox", { name: "Search" });
+    expect(field).toHaveFocus();
+    expect(panel!.querySelector(".filter-bar-panel")).not.toBeNull();
+
+    search(field, "zebra");
+    expect(screen.getByText(`feed q=zebra: ${NO_MATCH}`)).toBeVisible();
+    expect(screen.getByText("feed")).not.toBeVisible();
+
+    // Closing the panel clears the filters: the feed is back.
+    fireEvent.click(button);
+    expect(document.querySelector(".search-panel")).toBeNull();
+    expect(button).toHaveAccessibleName("Search");
+    expect(screen.queryByText(/^feed q=/)).toBeNull();
+    expect(screen.getByText("feed")).toBeVisible();
+    fireEvent.click(button);
+    expect(screen.getByRole("searchbox", { name: "Search" })).toHaveValue("");
+  });
+
+  test("phone Clear that closes the panel puts the focus on the Search button", async () => {
+    // Filters chosen on the desktop layout keep the phone's panel open after the window narrows;
+    // Clear then takes the panel, and its own field, away.
+    let wide = true;
+    const listeners = new Set<() => void>();
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      get matches() {
+        return wide;
+      },
+      media: query,
+      addEventListener: (_: string, f: () => void) => listeners.add(f),
+      removeEventListener: (_: string, f: () => void) => listeners.delete(f),
+    }));
+    render(<App />);
+    search(await screen.findByRole("searchbox", { name: "Search" }), "zebra");
+    act(() => {
+      wide = false;
+      for (const f of [...listeners]) f();
+    });
+    const button = await screen.findByRole("button", { name: "Close search" });
+    const panel = document.querySelector(".search-panel");
+    expect(panel).not.toBeNull();
+    fireEvent.click(within(panel as HTMLElement).getByRole("button", { name: "Clear" }));
+    expect(document.querySelector(".search-panel")).toBeNull();
+    expect(button).toHaveAccessibleName("Search");
+    expect(button).toHaveFocus();
+  });
+
+  test("phone Clear in a panel that stays open keeps the focus in its field", async () => {
+    narrow();
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Search" }));
+    const field = screen.getByRole("searchbox", { name: "Search" });
+    search(field, "zebra");
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(document.querySelector(".search-panel")).not.toBeNull();
+    expect(field).toHaveFocus();
+  });
+
+  test("no_filter_bar_in_settings_or_machine", async () => {
+    history.replaceState(null, "", "/#/settings");
+    const { unmount } = render(<App />);
+    expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Type" })).toBeNull();
+    unmount();
+
+    history.replaceState(null, "", "/#/machine/thinkpad");
+    const machine = render(<App />);
+    expect(await screen.findByRole("heading", { level: 1, name: "thinkpad" })).toBeVisible();
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Sender" })).toBeNull();
+    machine.unmount();
+
+    narrow();
+    history.replaceState(null, "", "/#/settings");
+    render(<App />);
+    expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Search" })).toBeNull();
+    expect(screen.queryByRole("searchbox")).toBeNull();
+  });
 });

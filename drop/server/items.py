@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from drop.common.ids import is_id, new_id
 from drop.common.paths import PathError, has_unsafe_chars, validate_manifest
 from drop.common.timeutil import from_iso, now_utc, to_iso
-from drop.server import deliveries
+from drop.server import deliveries, search
 from drop.server.access import Identity
 from drop.server.blobs import BlobStore, normal_sha256
 from drop.server.config import Settings
@@ -60,15 +60,9 @@ class ListFilters:
     kinds: frozenset[str] = frozenset()  # any of `LIST_KINDS`; empty means every kind
     sender_id: str | None = None
     since: str | None = None  # a `to_iso` timestamp; items created at or after it
-    # Characters the title, the text or an entry's path contains, taken literally (`%`, `_` and
-    # `\` included); SQLite's LIKE ignores the case of A-Z only.
-    text: str | None = None
-
-
-def _like(text: str) -> str:
-    """`text` as a LIKE pattern for "contains", its wildcards escaped with `\\`."""
-    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
+    # Words (`search.parse_query`) that must each occur, literally, in the title, the text or an
+    # entry's path (`search.where`).
+    terms: tuple[str, ...] = ()
 
 
 def parse_kinds(raw: str) -> frozenset[str]:
@@ -288,37 +282,42 @@ def create_item(
     item_id = new_id()
     created = now_utc()
     expires = None if pin else to_iso(created + timedelta(days=settings.expiry_days))
-    with events.tx():
-        if guard is not None:
-            guard(conn)
-        # Inside the write transaction, so no blob can vanish between this check and the insert.
-        _check_blobs(conn, blobs, entries)
-        conn.execute(
-            "INSERT INTO items (id, kind, title, body_text, sender_device_id, origin, total_bytes,"
-            " file_count, created_at, expires_at, pinned_at, pinned_by_device_id)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (item_id, kind, title, text, identity.device_id, origin, total, len(entries),
-             to_iso(created), expires, to_iso(created) if pin else None,
-             identity.device_id if pin else None),
-        )
-        conn.executemany(
-            "INSERT INTO item_entries (item_id, idx, rel_path, type, blob_sha256, thumb_sha256,"
-            " size, mime, mode_exec, mtime) VALUES (?, ?, ?, 'file', ?, ?, ?, ?, ?, ?)",
-            [(item_id, idx, e["path"], e["sha256"], e["thumb_sha256"], e["size"], e["mime"],
-              e["mode_exec"], e["mtime"]) for idx, e in enumerate(entries)],
-        )
-        conn.executemany(
-            "INSERT INTO item_entries (item_id, idx, rel_path, type) VALUES (?, ?, ?, 'dir')",
-            [(item_id, len(entries) + i, d) for i, d in enumerate(dirs)],
-        )
-        events.append("item.created", item_id=item_id, device_id=identity.device_id)
-        if dest is not None:
-            # A refused destination raises here and rolls the item back with it.
-            deliveries.insert_tx(conn, events, item_id=item_id, dest=dest,
-                                 requested_by=identity.device_id, requested_via=origin,
-                                 now=created)
-            conn.execute("UPDATE items SET target_device_id = ? WHERE id = ?",
-                         (dest.target_id, item_id))
+
+    def write() -> None:  # one transaction: the item, its entries, index row, event, delivery
+        with events.tx():
+            if guard is not None:
+                guard(conn)
+            # Inside the write transaction, so no blob can vanish between this check and the insert.
+            _check_blobs(conn, blobs, entries)
+            conn.execute(
+                "INSERT INTO items (id, kind, title, body_text, sender_device_id, origin, total_bytes,"
+                " file_count, created_at, expires_at, pinned_at, pinned_by_device_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (item_id, kind, title, text, identity.device_id, origin, total, len(entries),
+                 to_iso(created), expires, to_iso(created) if pin else None,
+                 identity.device_id if pin else None),
+            )
+            conn.executemany(
+                "INSERT INTO item_entries (item_id, idx, rel_path, type, blob_sha256, thumb_sha256,"
+                " size, mime, mode_exec, mtime) VALUES (?, ?, ?, 'file', ?, ?, ?, ?, ?, ?)",
+                [(item_id, idx, e["path"], e["sha256"], e["thumb_sha256"], e["size"], e["mime"],
+                  e["mode_exec"], e["mtime"]) for idx, e in enumerate(entries)],
+            )
+            conn.executemany(
+                "INSERT INTO item_entries (item_id, idx, rel_path, type) VALUES (?, ?, ?, 'dir')",
+                [(item_id, len(entries) + i, d) for i, d in enumerate(dirs)],
+            )
+            search.index_item_tx(conn, item_id)
+            events.append("item.created", item_id=item_id, device_id=identity.device_id)
+            if dest is not None:
+                # A refused destination raises here and rolls the item back with it.
+                deliveries.insert_tx(conn, events, item_id=item_id, dest=dest,
+                                     requested_by=identity.device_id, requested_via=origin,
+                                     now=created)
+                conn.execute("UPDATE items SET target_device_id = ? WHERE id = ?",
+                             (dest.target_id, item_id))
+
+    search.retry_without_index(write)
     return get_item(conn, item_id, viewer=identity.device_id)
 
 
@@ -444,12 +443,10 @@ def _where(before: str | None, filters: ListFilters) -> tuple[str, list[Any]]:
     if filters.since is not None:
         clauses.append("i.created_at >= ?")
         params.append(filters.since)
-    if filters.text is not None:
-        clauses.append(
-            "(i.title LIKE ? ESCAPE '\\' OR i.body_text LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1"
-            " FROM item_entries e WHERE e.item_id = i.id AND e.rel_path LIKE ? ESCAPE '\\'))"
-        )
-        params += [_like(filters.text)] * 3
+    if filters.terms:
+        found, found_params = search.where(filters.terms)
+        clauses.append(f"({found})")
+        params += found_params
     return " AND ".join(clauses), params
 
 
@@ -463,11 +460,15 @@ def list_items(
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Live items matching `filters`, newest first, older than `before`, as `viewer` (a device
     id) sees them; the cursor for the next page or None."""
-    where, params = _where(before, filters)
-    rows = conn.execute(
-        f"SELECT {_ITEM_COLUMNS} FROM {_ITEM_FROM} WHERE {where} ORDER BY i.id DESC LIMIT ?",
-        (*params, limit + 1),
-    ).fetchall()
+
+    def run() -> list[sqlite3.Row]:
+        where, params = _where(before, filters)  # again on LIKE after the index failed
+        return conn.execute(
+            f"SELECT {_ITEM_COLUMNS} FROM {_ITEM_FROM} WHERE {where} ORDER BY i.id DESC LIMIT ?",
+            (*params, limit + 1),
+        ).fetchall()
+
+    rows = search.answered(run, filters.terms)
     more = len(rows) > limit
     items = [_item_json(r) for r in rows[:limit]]
     # The row's file_count only counts files, so count entries to decide on truncation.
@@ -495,6 +496,16 @@ def list_items(
             if d["result"] is not None:  # parsed once by `deliveries.for_items`; cut here
                 d["result"]["renames"] = d["result"]["renames"][:LIST_RENAMES_MAX]
     return items, (items[-1]["id"] if more else None)
+
+
+def count_items(conn: sqlite3.Connection, filters: ListFilters = ListFilters()) -> int:
+    """How many live items match `filters`, on every page."""
+
+    def run() -> int:
+        where, params = _where(None, filters)
+        return conn.execute(f"SELECT COUNT(*) FROM items i WHERE {where}", params).fetchone()[0]
+
+    return search.answered(run, filters.terms)
 
 
 def pinned_count(conn: sqlite3.Connection) -> int:
@@ -616,10 +627,15 @@ def delete_item(
 ) -> None:
     """Soft-delete: sets `deleted_at`, so the item leaves the feed and `get_item`, and cancels its
     open deliveries. `device_id` is the acting device, recorded in the events."""
-    with events.tx():
-        _live_row(conn, item_id)
-        conn.execute("UPDATE items SET deleted_at = ? WHERE id = ?", (to_iso(now), item_id))
-        events.append("item.deleted", item_id=item_id, device_id=device_id)
-        deliveries.end_open_tx(conn, events, item_ids=[item_id], status="cancelled",
-                               code="item_deleted", message="The item was deleted.", now=now,
-                               actor=device_id or "")
+
+    def write() -> None:
+        with events.tx():
+            _live_row(conn, item_id)
+            conn.execute("UPDATE items SET deleted_at = ? WHERE id = ?", (to_iso(now), item_id))
+            search.forget_tx(conn, [item_id])
+            events.append("item.deleted", item_id=item_id, device_id=device_id)
+            deliveries.end_open_tx(conn, events, item_ids=[item_id], status="cancelled",
+                                   code="item_deleted", message="The item was deleted.",
+                                   now=now, actor=device_id or "")
+
+    search.retry_without_index(write)

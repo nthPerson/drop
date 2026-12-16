@@ -1014,3 +1014,51 @@ def test_doctor_reads_an_unreadable_pause_flag_as_not_paused(enrolled_cli, tailn
     assert code == 5
     assert checks["agent"]["ok"] is False and "Paused" not in checks["agent"]["detail"]
     assert "not connected" in checks["agent"]["detail"]  # checked as any other agent: no crash
+
+
+# --- drop ls --search and --before ---------------------------------------------------------------
+
+
+def test_ls_search_passes_q(enrolled_cli, mclient, monkeypatch):
+    monkeypatch.setattr("drop.server.app_tailnet.VERSION", "0.7.0")
+    for text in ("quarterly budget", "budget only", "other"):
+        assert mclient.post("/api/v1/items", json={"kind": "text", "text": text}).status_code == 201
+    r = enrolled_cli("ls", "--search", "BUDGET quarterly", "--json")
+    assert r.code == 0, r
+    assert set(r.out) == {"ok", "items", "next_before"} and len(r.out["items"]) == 1
+    assert "quarterly budget" in r.out["items"][0]["preview"]
+    assert len(enrolled_cli("ls", "--search", "budget", "--json").out["items"]) == 2
+
+
+@pytest.mark.parametrize("version", ["0.6.0", "", "seven"])
+def test_ls_search_refused_by_0_6_server(enrolled_cli, mclient, monkeypatch, version):
+    monkeypatch.setattr("drop.server.app_tailnet.VERSION", version)
+    assert mclient.post("/api/v1/items", json={"kind": "text", "text": "x"}).status_code == 201
+    r = enrolled_cli("ls", "--search", "budget", "--json")
+    assert (r.code, r.out["error"]["code"]) == (5, "server_too_old")
+    shown = version or "an unknown version"
+    assert r.out["error"]["message"] == (f"The Drop server runs {shown}; drop ls --search needs "
+                                         "0.7.0 or newer.")
+    assert r.out["error"]["hint"] == "Upgrade the Drop server first."
+    assert enrolled_cli("ls", "--json").code == 0  # without --search nothing is asked
+
+
+def test_ls_before_passes_cursor(enrolled_cli, mclient):
+    ids = [mclient.post("/api/v1/items", json={"kind": "text", "text": f"n{i}"}).json()["id"]
+           for i in range(3)]
+    first = enrolled_cli("ls", "--limit", "1", "--json").out
+    assert [i["id"] for i in first["items"]] == [ids[2]] and first["next_before"] == ids[2]
+    second = enrolled_cli("ls", "--limit", "1", "--before", first["next_before"], "--json").out
+    assert [i["id"] for i in second["items"]] == [ids[1]]
+    r = enrolled_cli("ls", "--before", "nope", "--json")
+    assert (r.code, r.out["error"]["code"]) == (1, "bad_before")
+
+
+def test_ls_search_bad_q_exit_1(enrolled_cli, monkeypatch):
+    """A 422 is a usage error (exit 1) in `error_from_response`; the server's message is shown."""
+    monkeypatch.setattr("drop.server.app_tailnet.VERSION", "0.7.0")
+    r = enrolled_cli("ls", "--search", "a b c d e f g h i", "--json")
+    assert (r.code, r.out["error"]["code"]) == (1, "bad_q")
+    assert r.out["error"]["message"] == "A search has at most 8 words."
+    human = enrolled_cli("ls", "--search", "a b c d e f g h i")
+    assert human.code == 1 and "A search has at most 8 words." in human.err

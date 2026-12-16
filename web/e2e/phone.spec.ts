@@ -206,40 +206,45 @@ test("a registered phone removed from another device's Settings leaves the picke
   await expect(page.getByRole("button", { name: /^To: / })).toBeVisible();
 });
 
+/** Stubs the push service and the permission for `page` (see the comments inside). */
+async function stubPushService(page: Page): Promise<void> {
+  // The push service is stubbed: a real subscription needs Google's push service. The endpoint is
+  // under `.invalid`, which the server accepts outside production and which never answers.
+  // Headless Chromium says `Notification.permission` is "denied" even when the permission is
+  // granted, so the permission is stubbed too.
+  await page.addInitScript(() => {
+    Object.defineProperty(Notification, "permission", { configurable: true, get: () => "granted" });
+    Notification.requestPermission = async () => "granted";
+    let current: PushSubscription | null = null;
+    const b64u = (bytes: Uint8Array) =>
+      btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    PushManager.prototype.subscribe = async function () {
+      const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+      const p256dh = b64u(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
+      const auth = b64u(crypto.getRandomValues(new Uint8Array(16)));
+      const endpoint = `https://push.invalid/${crypto.randomUUID()}`;
+      const sub = {
+        endpoint,
+        toJSON: () => ({ endpoint, keys: { p256dh, auth } }),
+        unsubscribe: async () => {
+          current = null;
+          return true;
+        },
+      };
+      current = sub as unknown as PushSubscription;
+      return current;
+    };
+    PushManager.prototype.getSubscription = async function () {
+      return current;
+    };
+  });
+}
+
 test.describe("with notifications allowed", () => {
   test.use({ permissions: ["notifications"] });
 
   test("turning the switch on subscribes this device, and the test notification reports 1 failed", async ({ page }) => {
-    // The push service is stubbed: a real subscription needs Google's push service. The endpoint is
-    // under `.invalid`, which the server accepts outside production and which never answers.
-    // Headless Chromium says `Notification.permission` is "denied" even when the permission is
-    // granted, so the permission is stubbed too.
-    await page.addInitScript(() => {
-      Object.defineProperty(Notification, "permission", { configurable: true, get: () => "granted" });
-      Notification.requestPermission = async () => "granted";
-      let current: PushSubscription | null = null;
-      const b64u = (bytes: Uint8Array) =>
-        btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-      PushManager.prototype.subscribe = async function () {
-        const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
-        const p256dh = b64u(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
-        const auth = b64u(crypto.getRandomValues(new Uint8Array(16)));
-        const endpoint = `https://push.invalid/${crypto.randomUUID()}`;
-        const sub = {
-          endpoint,
-          toJSON: () => ({ endpoint, keys: { p256dh, auth } }),
-          unsubscribe: async () => {
-            current = null;
-            return true;
-          },
-        };
-        current = sub as unknown as PushSubscription;
-        return current;
-      };
-      PushManager.prototype.getSubscription = async function () {
-        return current;
-      };
-    });
+    await stubPushService(page);
     await nameDevice(page, unique("phone-push"));
     await openSettings(page);
 
@@ -264,5 +269,33 @@ test.describe("with notifications allowed", () => {
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-pressed", "false");
     expect(await subscribed()).toBe(false);
+  });
+
+  test("once on, a phone chooses what it is told about, and the choice is kept", async ({ page }) => {
+    await stubPushService(page);
+    await nameDevice(page, unique("phone-prefs"));
+    await openSettings(page);
+    const toggle = page.getByRole("button", { name: "Notifications" });
+    const choices = page.getByRole("group", { name: "Notify this device about" });
+    const arrivals = choices.getByRole("checkbox", { name: "Items sent to this device" });
+    await expect(choices).toHaveCount(0);
+
+    await toggle.click();
+    await expect(arrivals).toBeChecked();
+    await expect(choices.getByRole("checkbox", { name: "Deliveries it asked for that fail or expire" })).toBeChecked();
+    expect(await tooSmall(choices), "notification choices").toEqual([]);
+    await arrivals.uncheck();
+    await expect(arrivals).not.toHaveAttribute("aria-disabled", "true");
+
+    // Kept by the server for this device: after a reload (the stubbed browser forgets its
+    // subscription, so the switch is pressed again) the box is still unticked.
+    await page.reload();
+    await toggle.click();
+    await expect(arrivals).not.toBeChecked();
+    await arrivals.check();
+    await expect(arrivals).not.toHaveAttribute("aria-disabled", "true");
+    await page.reload();
+    await toggle.click();
+    await expect(arrivals).toBeChecked();
   });
 });

@@ -22,6 +22,10 @@ interface Options {
   putStatus?: number;
   /** What `POST /push/test` answers. */
   testCounts?: { sent: number; failed: number; removed: number };
+  /** This device's notification choices as `GET /push` reports them (both on by default). */
+  prefs?: { arrivals: boolean; problems: boolean };
+  /** `PUT /push/prefs` answers this error status instead of 200. */
+  prefsStatus?: number;
 }
 
 export interface PushEnv {
@@ -47,6 +51,7 @@ export function stubPush(o: Options = {}): PushEnv {
     }),
   };
   let current = o.subscribed && !o.lost ? sub : null;
+  let prefs = { arrivals: true, problems: true, ...o.prefs };
   const registration = {
     pushManager: {
       subscribe: vi.fn(async (opts: PushSubscriptionOptionsInit) => {
@@ -88,13 +93,17 @@ export function stubPush(o: Options = {}): PushEnv {
       if (typeof init?.body === "string") env.bodies[key] = JSON.parse(init.body);
       switch (key) {
         case "GET /push":
-          return json(200, { public_key: SERVER_KEY, subscribed: !!o.subscribed });
+          return json(200, { public_key: SERVER_KEY, subscribed: !!o.subscribed, ...prefs });
         case "PUT /push/subscription":
           return o.putStatus
             ? json(o.putStatus, { error: { code: "not_push_service", message: "Notifications go only through a known push service." } })
             : json(200, { subscription: { id: "01JF0000000000000000SUB001", device_id: "01JF0000000000000000000ME0", created_at: "2026-12-15T10:00:00Z" } });
         case "POST /push/unsubscribe":
           return json(200, { removed: 1 });
+        case "PUT /push/prefs":
+          if (o.prefsStatus) return json(o.prefsStatus, { error: { code: "bad_prefs", message: "Send arrivals, problems or both, each true or false." } });
+          prefs = { ...prefs, ...(env.bodies[key] as Partial<typeof prefs>) };
+          return json(200, prefs);
         case "POST /push/test":
           return json(200, o.testCounts ?? { sent: 0, failed: 1, removed: 0 });
       }

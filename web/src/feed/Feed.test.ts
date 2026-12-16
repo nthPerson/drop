@@ -307,3 +307,173 @@ describe("a feed loaded afresh (the device this browser is on changed)", () => {
     expect(screen.getByText(`item ${B}`)).toBeVisible();
   });
 });
+
+describe("a search result list (M6)", () => {
+  const A = "01JF0000000000000000000AAA";
+  const B = "01JF0000000000000000000BBB";
+  const C = "01JF0000000000000000000CCC";
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  let urls: string[];
+  /** What the newest page lists, newest first, and its `total`. */
+  let listed: Item[];
+  let total: number;
+  /** Holds the newest-page answers until the test releases them, when set. */
+  let held: (() => void)[] | null;
+
+  beforeEach(() => {
+    urls = [];
+    listed = [item(A, { text: "zebra one" })];
+    total = 7;
+    held = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        const single = /^\/api\/v1\/items\/(\w+)$/.exec(url)?.[1];
+        if (single) return json(item(single, { text: `zebra ${single}` }));
+        const answer = { items: [...listed], next_before: null, ...(url.includes("count=true") ? { total } : {}) };
+        if (held) await new Promise<void>((done) => held!.push(done));
+        return json(answer);
+      }),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const renderSearch = (onTotal?: (n: number) => void) =>
+    render(
+      createElement(Feed, {
+        query: "q=zebra",
+        matches: (i: Item) => (i.text ?? "").includes("zebra"),
+        empty: "Nothing matches.",
+        onTotal,
+        devices: null,
+        thisDeviceId: "01JF0000000000000000000ME0",
+        wide: true,
+        onOpen: () => {},
+      }),
+    );
+  const newestPages = () => urls.filter((u) => u.startsWith("/api/v1/items?") && !u.includes("before="));
+  const flush = async () => {
+    for (let i = 0; i < 5; i++) await act(async () => {});
+  };
+
+  test("onTotal_requests_count_and_reports", async () => {
+    const onTotal = vi.fn();
+    renderSearch(onTotal);
+    expect(await screen.findByText("zebra one")).toBeVisible();
+    expect(urls).toEqual(["/api/v1/items?q=zebra&count=true&limit=50"]);
+    expect(onTotal).toHaveBeenLastCalledWith(7);
+    total = 8;
+    await act(async () => stream.onOpen?.());
+    expect(urls[1]).toBe("/api/v1/items?q=zebra&count=true&limit=50");
+    expect(onTotal).toHaveBeenLastCalledWith(8);
+  });
+
+  test("without onTotal, no count is asked and events refetch only the item", async () => {
+    renderSearch();
+    expect(await screen.findByText("zebra one")).toBeVisible();
+    expect(urls).toEqual(["/api/v1/items?q=zebra&limit=50"]);
+    await act(async () => stream.onEvent?.({ seq: 1, type: "item.created", item_id: B, at: "2026-12-14T10:43:00Z" }));
+    await flush();
+    expect(urls).toEqual(["/api/v1/items?q=zebra&limit=50", `/api/v1/items/${B}`]);
+  });
+
+  test("filtered_list_refreshes_newest_on_item_event", async () => {
+    const onTotal = vi.fn();
+    renderSearch(onTotal);
+    expect(await screen.findByText("zebra one")).toBeVisible();
+    expect(newestPages()).toHaveLength(1);
+
+    // A matching item arrives: it joins, and the newest page (and the count) is asked again.
+    listed = [item(B, { text: `zebra ${B}` }), item(A, { text: "zebra one" })];
+    total = 8;
+    await act(async () => stream.onEvent?.({ seq: 1, type: "item.created", item_id: B, at: "2026-12-14T10:43:00Z" }));
+    await flush();
+    expect(screen.getByText(`zebra ${B}`)).toBeVisible();
+    expect(newestPages()).toHaveLength(2);
+    expect(newestPages()[1]).toBe("/api/v1/items?q=zebra&count=true&limit=50");
+    expect(onTotal).toHaveBeenLastCalledWith(8);
+
+    // Deleted and expired items leave, and the count follows.
+    listed = [item(A, { text: "zebra one" })];
+    total = 7;
+    await act(async () => stream.onEvent?.({ seq: 2, type: "item.deleted", item_id: B, at: "2026-12-14T10:44:00Z" }));
+    await flush();
+    expect(screen.queryByText(`zebra ${B}`)).toBeNull();
+    expect(newestPages()).toHaveLength(3);
+    expect(onTotal).toHaveBeenLastCalledWith(7);
+    total = 6;
+    await act(async () => stream.onEvent?.({ seq: 3, type: "item.expired", item_id: C, at: "2026-12-14T10:45:00Z" }));
+    await flush();
+    expect(newestPages()).toHaveLength(4);
+    expect(onTotal).toHaveBeenLastCalledWith(6);
+    await act(async () => stream.onEvent?.({ seq: 4, type: "item.updated", item_id: A, at: "2026-12-14T10:46:00Z" }));
+    await flush();
+    expect(newestPages()).toHaveLength(5);
+    // Other events (a seen, a delivery) do not ask for the list.
+    await act(async () => stream.onEvent?.({ seq: 5, type: "item.seen", item_id: A, at: "2026-12-14T10:47:00Z" }));
+    await act(async () => stream.onEvent?.({ seq: 6, type: "delivery.updated", item_id: A, at: "2026-12-14T10:47:00Z" }));
+    await flush();
+    expect(newestPages()).toHaveLength(5);
+  });
+
+  test("a burst of events asks for the newest page at most once in flight and once more after", async () => {
+    renderSearch(vi.fn());
+    expect(await screen.findByText("zebra one")).toBeVisible();
+    held = [];
+    for (let seq = 1; seq <= 5; seq++) {
+      await act(async () => stream.onEvent?.({ seq, type: "item.deleted", item_id: C, at: "2026-12-14T10:43:00Z" }));
+    }
+    await flush();
+    expect(newestPages()).toHaveLength(2);
+    // The one in flight answers: the queued one goes, once.
+    await act(async () => held!.shift()?.());
+    await flush();
+    expect(newestPages()).toHaveLength(3);
+    await act(async () => held!.shift()?.());
+    await flush();
+    expect(newestPages()).toHaveLength(3);
+    // Quiet again: the next event asks again.
+    held = null;
+    await act(async () => stream.onEvent?.({ seq: 9, type: "item.deleted", item_id: C, at: "2026-12-14T10:44:00Z" }));
+    await flush();
+    expect(newestPages()).toHaveLength(4);
+  });
+
+  test("an answer that arrives after the list is gone (a newer search replaced it) reports no count", async () => {
+    held = [];
+    const onTotal = vi.fn();
+    const { unmount } = renderSearch(onTotal);
+    await flush();
+    expect(newestPages()).toHaveLength(1);
+    unmount();
+    await act(async () => held!.shift()?.());
+    await flush();
+    expect(onTotal).not.toHaveBeenCalled();
+  });
+
+  test("a query the server refuses (422 bad_q) shows its message, with nothing to retry", async () => {
+    const message = "Search for at most 8 words.";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => json({ error: { code: "bad_q", message } }, 422)),
+    );
+    const onTotal = vi.fn();
+    renderSearch(onTotal);
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByText("Nothing matches.")).toBeNull();
+    expect(screen.queryByText("Loading…")).toBeNull();
+    expect(onTotal).not.toHaveBeenCalled();
+  });
+
+  test("any other load error still offers Try again", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => json({ error: { code: "internal", message: "Something broke." } }, 500)),
+    );
+    renderSearch(vi.fn());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Something broke.");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
+  });
+});

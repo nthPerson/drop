@@ -37,7 +37,7 @@ from drop.cli.output import Context, Result, terminal_safe
 from drop.cli.refs import KINDS, parse_since, resolve_ref
 from drop.common.envelope import wrap_untrusted
 from drop.common.timeutil import from_iso
-from drop.common.version import VERSION, parse_version
+from drop.common.version import MIN_SEARCH_SERVER_VERSION, VERSION, parse_version
 
 LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 PREVIEW_CHARS = 200
@@ -72,6 +72,9 @@ def register(subparsers: Any) -> None:
     p.add_argument("--from", dest="sender", metavar="M", help="a device name or id")
     p.add_argument("--since", metavar="T", help="30m, 2h, 3d, 2w, 2026-12-14 or a time")
     p.add_argument("--pinned", action="store_true", help="pinned items only")
+    p.add_argument("--search", metavar="TEXT",
+                   help="words that must all appear in the title, text or file names")
+    p.add_argument("--before", metavar="ID", help="the next_before of an earlier page")
     p.set_defaults(func=ls)
 
     p = subparsers.add_parser("show", help="show one item and its text")
@@ -607,9 +610,29 @@ def _wrap(text: str, item: dict[str, Any]) -> str:
     return wrap_untrusted(text, item_id=item["id"], sender=sender)
 
 
+def _require_search(api: ApiClient) -> None:
+    """Refuses (exit 5, `server_too_old`) a server older than search: it would ignore `q` and
+    list everything. A version that is missing or cannot be read counts as too old."""
+    server = api.get_json("/api/v1/me").get("server")
+    theirs = server.get("version") if isinstance(server, dict) else None
+    found = parse_version(theirs)
+    if found is not None and found >= parse_version(MIN_SEARCH_SERVER_VERSION):
+        return
+    shown = theirs if isinstance(theirs, str) and theirs else "an unknown version"
+    raise CliError("server_too_old",
+                   f"The Drop server runs {shown}; drop ls --search needs "
+                   f"{MIN_SEARCH_SERVER_VERSION} or newer.", exit_code=EXIT_REFUSED,
+                   hint="Upgrade the Drop server first.")
+
+
 def ls(args: argparse.Namespace, ctx: Context) -> Result:
     api = ctx.api()
     params: dict[str, Any] = {"limit": args.limit}
+    if args.search is not None:
+        _require_search(api)
+        params["q"] = args.search
+    if args.before is not None:
+        params["before"] = args.before
     if args.kind is not None:
         params["kind"] = args.kind
     if args.sender is not None:

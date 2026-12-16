@@ -13,7 +13,7 @@ from starlette.types import Receive, Scope, Send
 
 from drop.common.ids import is_id
 from drop.common.timeutil import from_iso, now_utc, to_iso
-from drop.server import db, items
+from drop.server import db, items, search
 from drop.server.access import Identity, require_owner
 from drop.server.errors import ApiError
 from drop.server.events import EventLog, sse_frames
@@ -64,7 +64,12 @@ def list_items(
     kind: str | None = None,
     sender: Annotated[str | None, Query(alias="from")] = None,
     since: str | None = None,
+    q: str | None = None,
+    count: bool = False,
 ) -> dict[str, Any]:
+    """A page of the feed, newest first; every filter given is ANDed. `q` is words that must all
+    occur in the title, the text or a file name. With `count`, `total` is how many items match
+    on every page (`before` and `limit` aside)."""
     if before is not None and not is_id(before):
         raise ApiError(422, "bad_before", "before is the id of an item.")
     if sender is not None and not is_id(sender):
@@ -76,10 +81,14 @@ def list_items(
         kinds=frozenset() if kind is None else items.parse_kinds(kind),
         sender_id=sender,
         since=since,
+        terms=() if q is None else search.parse_query(q),
     )
     page, next_before = items.list_items(conn, before, limit, filters,
                                          viewer=identity.device_id)
-    return {"items": page, "next_before": next_before}
+    answer: dict[str, Any] = {"items": page, "next_before": next_before}
+    if count:
+        answer["total"] = items.count_items(conn, filters)
+    return answer
 
 
 @router.get("/items/{item_id}")

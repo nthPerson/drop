@@ -23,6 +23,7 @@ from drop.server import (
     push,
     routes_deliveries,
     routes_items,
+    search,
     shortcut,
     sweeper,
     uploads,
@@ -98,6 +99,8 @@ def server_info(settings: Settings, conn: sqlite3.Connection) -> dict[str, Any]:
         "max_segment_bytes": MAX_SEGMENT_BYTES,
         # where the feed is, for the Windows tray and toasts: the configured origin as it is
         "web_url": settings.public_origin,
+        # "fts" (the trigram index) or "like" (this SQLite has none): how `q` is answered
+        "search": search.mode(),
     }
 
 

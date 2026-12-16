@@ -6,7 +6,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from starlette.testclient import TestClient
 
-from drop.server import push
+from drop.server import db, push
 from drop.server import webpush as W
 
 FCM = "https://fcm.googleapis.com/fcm/send/"
@@ -78,7 +78,8 @@ def _count(conn):
 
 def test_get_push_makes_one_key_pair_and_keeps_it(client, conn):
     first, second = client.get("/api/v1/push").json(), client.get("/api/v1/push").json()
-    assert (first == second == {"public_key": first["public_key"], "subscribed": False}
+    assert (first == second == {"public_key": first["public_key"], "subscribed": False,
+                                "arrivals": True, "problems": True}
             and len(W.unb64u(first["public_key"])) == 65)
 
 
@@ -408,3 +409,62 @@ def test_invalid_suffix_accepted_outside_prod(access_settings, access_keys, conn
     sent = owner.post("/api/v1/push/test", json={}).json()
     assert (r.status_code, _count(conn), [u for u, _ in stub.posts], sent["sent"]) == (
         200, 1, [INVALID], 1)
+
+
+# --- notification choices (M6) -------------------------------------------------------------
+
+
+def test_get_push_reports_prefs(client, phone, conn):
+    # Without a device both are on; a device reads its own row.
+    assert {k: client.get("/api/v1/push").json()[k] for k in ("arrivals", "problems")} == {
+        "arrivals": True, "problems": True}
+    with db.tx(conn):
+        conn.execute("UPDATE devices SET push_problems = 0 WHERE id = ?",
+                     (phone.headers["X-Drop-Device"],))
+    got = phone.get("/api/v1/push").json()
+    assert (got["arrivals"], got["problems"]) == (True, False)
+
+
+def test_put_prefs_partial_update(phone, conn, caplog):
+    caplog.set_level("INFO", logger="drop")
+    me = phone.headers["X-Drop-Device"]
+    seq = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
+    r = phone.put("/api/v1/push/prefs", json={"arrivals": False})
+    assert (r.status_code, r.json()) == (200, {"arrivals": False, "problems": True})
+    r = phone.put("/api/v1/push/prefs", json={"problems": False})
+    assert r.json() == {"arrivals": False, "problems": False}
+    r = phone.put("/api/v1/push/prefs", json={"arrivals": True, "problems": True})
+    assert r.json() == {"arrivals": True, "problems": True}
+    row = conn.execute("SELECT push_arrivals, push_problems FROM devices WHERE id = ?",
+                       (me,)).fetchone()
+    assert tuple(row) == (1, 1)
+    # No event, and the log names the device and the two choices only.
+    assert conn.execute("SELECT count(*) FROM events WHERE seq > ?", (seq,)).fetchone()[0] == 0
+    assert f"push prefs: device={me} arrivals=0 problems=1" in caplog.text
+
+
+@pytest.mark.parametrize("body", [{}, {"arrivals": 1}, {"x": True}, {"arrivals": None},
+                                  {"arrivals": True, "x": True}, {"problems": "false"}])
+def test_put_prefs_bad_422(phone, conn, body):
+    me = phone.headers["X-Drop-Device"]
+    r = phone.put("/api/v1/push/prefs", json=body)
+    assert (r.status_code, r.json()["error"]) == (422, {
+        "code": "bad_prefs", "message": "Send arrivals, problems or both, each true or false."})
+    row = conn.execute("SELECT push_arrivals, push_problems FROM devices WHERE id = ?",
+                       (me,)).fetchone()
+    assert tuple(row) == (1, 1)
+
+
+def test_put_prefs_bad_422_on_a_body_that_is_no_object(phone):
+    r = phone.put("/api/v1/push/prefs", json=[{"arrivals": True}])
+    assert r.status_code == 422
+
+
+def test_put_prefs_needs_device_428(client):
+    r = client.put("/api/v1/push/prefs", json={"arrivals": False})
+    assert (r.status_code, r.json()["error"]["code"]) == (428, "device_required")
+
+
+def test_put_prefs_requires_owner(access_client):
+    r = access_client.put("/api/v1/push/prefs", json={"arrivals": False})
+    assert (r.status_code, r.json()["error"]["code"]) == (401, "signed_out")

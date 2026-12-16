@@ -181,13 +181,6 @@ def test_zip_names_title_mtime_and_files_kind(dclient, upload_bytes):
     assert f"{y}-{mo:02d}-{d:02d}T{h:02d}:{mi:02d}" == created[:16]
     assert z.testzip() is None
 
-def test_zip_untitled_falls_back_to_item_id(dclient, upload_bytes):
-    ha = upload_bytes(dclient, b"a"); hb = upload_bytes(dclient, b"b")
-    it = dclient.post("/api/v1/items", json={"kind": "files", "entries": [
-        {"path": "a", "sha256": ha, "size": 1}, {"path": "b", "sha256": hb, "size": 1}]}).json()
-    cd = dclient.get(f"/api/v1/items/{it['id']}/zip").headers["content-disposition"]
-    assert f'filename="drop-{it["id"]}.zip"' in cd
-
 def test_zip_of_deleted_item_404(dclient, upload_bytes):
     ha = upload_bytes(dclient, b"a"); hb = upload_bytes(dclient, b"b")
     it = dclient.post("/api/v1/items", json={"kind": "files", "entries": [
@@ -228,7 +221,7 @@ def test_streams_close_their_files_when_the_client_goes_away(tmp_path):
                _ZipEntry("b", False, sha, 1_000_000, False, stamp)]
 
     async def zip_case():
-        gen = _zip_stream(entries, store)
+        gen = _zip_stream(entries, lambda e: store.open(e.sha256))
         await anext(gen)
         await anext(gen)
         await gen.aclose()
@@ -252,3 +245,168 @@ def test_streams_close_their_files_when_the_client_goes_away(tmp_path):
             await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
         return f
     assert asyncio.run(file_case()).closed
+
+
+def _dir_item(dclient, upload_bytes, files, empty_dirs=(), title=None):
+    entries = [{"path": p, "sha256": upload_bytes(dclient, data), "size": len(data),
+                "mode_exec": exe} for p, data, exe in files]
+    body = {"kind": "dir", "entries": entries, "empty_dirs": list(empty_dirs)}
+    if title:
+        body["title"] = title
+    r = dclient.post("/api/v1/items", json=body)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+_LONG = "n" * 196 + ".txt"
+_ZIP_CASES = {
+    "one empty folder": ([], ["p"]),
+    "an empty file": ([("p/e.bin", b"", False)], []),
+    "non-ascii": ([("été/ñ.txt", "ñ".encode(), False)], []),
+    "200-character name": ([(f"d/{_LONG}", b"long", False)], []),
+    "exec file": ([("bin/run.sh", b"#!/bin/sh\n", True)], []),
+    "a file of CHUNK + 1 bytes": ([("p/big.bin", b"\x01" * (256 * 1024 + 1), False)], []),
+    "3 files and 2 empty folders": (
+        [("d/a.txt", b"a", False), ("d/b/c.txt", b"cc", True), ("d/z", b"", False)],
+        ["d/e1", "d/b/e2"]),
+}
+
+
+@pytest.mark.parametrize("case", list(_ZIP_CASES))
+def test_zip_content_length_equals_body(dclient, upload_bytes, case):
+    files, dirs = _ZIP_CASES[case]
+    assert len(_LONG) == 200
+    it = _dir_item(dclient, upload_bytes, files, dirs)
+    r = dclient.get(f"/api/v1/items/{it['id']}/zip")
+    assert r.status_code == 200
+    assert int(r.headers["content-length"]) == len(r.content)
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    assert z.testzip() is None
+    assert set(z.namelist()) == {p for p, _, _ in files} | {d + "/" for d in dirs}
+    for path, data, exe in files:
+        assert z.read(path) == data
+        assert bool((z.getinfo(path).external_attr >> 16) & 0o111) == exe
+    for d in dirs:
+        assert z.getinfo(d + "/").is_dir()
+
+
+def test_untitled_files_zip_named_after_first_file(dclient, upload_bytes):
+    entries = [{"path": p, "sha256": upload_bytes(dclient, p.encode()), "size": len(p)}
+               for p in ("report.pdf", "b.txt", "c")]
+    it = dclient.post("/api/v1/items", json={"kind": "files", "entries": entries}).json()
+    cd = dclient.get(f"/api/v1/items/{it['id']}/zip").headers["content-disposition"]
+    assert cd.endswith("filename*=UTF-8''report%20and%202%20more.zip")
+    assert 'filename="report and 2 more.zip"' in cd
+
+
+@pytest.mark.parametrize("first,expected", [
+    ("archive.tar.gz", "archive.tar%20and%201%20more.zip"),  # stem: before the last dot
+    ("README", "README%20and%201%20more.zip"),  # no dot: the whole name
+    (".bashrc", ".bashrc%20and%201%20more.zip"),  # nothing before the dot: the whole name
+])
+def test_untitled_files_zip_stem_forms(dclient, upload_bytes, first, expected):
+    entries = [{"path": p, "sha256": upload_bytes(dclient, p.encode()), "size": len(p)}
+               for p in (first, "other")]
+    it = dclient.post("/api/v1/items", json={"kind": "files", "entries": entries}).json()
+    cd = dclient.get(f"/api/v1/items/{it['id']}/zip").headers["content-disposition"]
+    assert cd.endswith("''" + expected)
+
+
+def test_titled_and_dir_zip_names_unchanged(dclient, upload_bytes, conn):
+    ha = upload_bytes(dclient, b"a"); hb = upload_bytes(dclient, b"b")
+    titled = dclient.post("/api/v1/items", json={"kind": "files", "title": "Holiday", "entries": [
+        {"path": "a.txt", "sha256": ha, "size": 1}, {"path": "b.txt", "sha256": hb, "size": 1}]}).json()
+    cd = dclient.get(f"/api/v1/items/{titled['id']}/zip").headers["content-disposition"]
+    assert cd.endswith("''Holiday.zip")
+    folder = _dir_item(dclient, upload_bytes, [("photos/a.jpg", b"a", False)])
+    cd = dclient.get(f"/api/v1/items/{folder['id']}/zip").headers["content-disposition"]
+    assert cd.endswith("''photos.zip")
+    with conn:  # a folder item without a title (none is made today) keeps the id fallback
+        conn.execute("UPDATE items SET title = '' WHERE id = ?", (folder["id"],))
+    cd = dclient.get(f"/api/v1/items/{folder['id']}/zip").headers["content-disposition"]
+    assert f'filename="drop-{folder["id"]}.zip"' in cd
+
+
+def test_missing_blob_still_404_before_any_byte(dclient, upload_bytes, blobs):
+    import hashlib
+    it = _dir_item(dclient, upload_bytes, [("p/a.txt", b"present", False),
+                                           ("p/b.txt", b"vanishes", False)])
+    blobs.path(hashlib.sha256(b"vanishes").hexdigest()).unlink()
+    with dclient.stream("GET", f"/api/v1/items/{it['id']}/zip") as r:
+        assert r.status_code == 404
+        assert r.headers["content-type"] == "application/json"
+        assert r.read().startswith(b'{"error"')
+
+
+@pytest.mark.parametrize("on_disk", [b"shorte", b"shorter!"], ids=["shorter", "longer"])
+def test_blob_of_another_size_is_404_before_any_byte(dclient, upload_bytes, blobs, on_disk):
+    import hashlib
+    it = _dir_item(dclient, upload_bytes, [("p/a.txt", b"present", False),
+                                           ("p/b.txt", b"shorter", False)])
+    blobs.path(hashlib.sha256(b"shorter").hexdigest()).write_bytes(on_disk)
+    r = dclient.get(f"/api/v1/items/{it['id']}/zip")
+    assert r.status_code == 404 and _code(r) == "not_found"
+
+
+@pytest.mark.parametrize("on_disk", [b"x" * 9, b"x" * 11], ids=["shorter", "longer"])
+def test_blob_changing_size_mid_stream_raises_never_pads(on_disk):
+    import asyncio
+    from datetime import UTC, datetime
+
+    from drop.server.downloads import BlobSizeError, _zip_stream, _ZipEntry, zip_length
+
+    stamp = datetime(2024, 1, 1, tzinfo=UTC)
+    entries = [_ZipEntry("a", False, "ab" * 32, 10, False, stamp),
+               _ZipEntry("b", False, "cd" * 32, 1, False, stamp)]
+    sources = {"a": on_disk, "b": b"y"}
+    got = []
+
+    async def run():
+        async for part in _zip_stream(entries, lambda e: io.BytesIO(sources[e.path])):
+            got.append(part)
+    with pytest.raises(BlobSizeError):
+        asyncio.run(run())
+    sent = b"".join(got)
+    assert len(sent) < zip_length(entries)
+    assert b"PK\x05\x06" not in sent  # no end record: the client never gets a closed archive
+    assert b"y" not in sent and sent.count(b"x") <= 10
+
+
+def test_zip_length_reads_no_blob_and_stays_small():
+    import tracemalloc
+    from datetime import UTC, datetime
+
+    from drop.server.downloads import _zip_parts, _ZipEntry, zip_length
+
+    stamp = datetime(2024, 1, 1, tzinfo=UTC)
+    size = 100 * 1024 * 1024
+    entries = [_ZipEntry("big.bin", False, "ab" * 32, size, True, stamp),
+               _ZipEntry("dir", True, None, 0, False, stamp)]
+    tracemalloc.start()
+    try:
+        length = zip_length(entries)  # sha256 points nowhere: a read would fail
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 8 * 1024 * 1024
+    assert length > size
+
+    class Zeros(io.RawIOBase):  # an independent source of the same bytes
+        def __init__(self, n):
+            self.n = n
+
+        def read(self, k=-1):
+            k = min(k, self.n); self.n -= k
+            return bytes(k)
+    assert sum(len(p) for p in _zip_parts(entries, lambda e: Zeros(e.size))) == length
+
+
+def test_zip_head_and_range_unchanged(dclient, upload_bytes):
+    it = _dir_item(dclient, upload_bytes, [("p/a.txt", b"abc", False)])
+    url = f"/api/v1/items/{it['id']}/zip"
+    full = dclient.get(url)
+    r = dclient.get(url, headers={"Range": "bytes=0-9"})
+    assert r.status_code == 200 and r.content == full.content
+    assert r.headers["content-length"] == full.headers["content-length"]
+    assert "content-range" not in r.headers
+    assert dclient.head(url).status_code == 405  # no HEAD today (FastAPI adds none); kept

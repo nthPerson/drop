@@ -17,6 +17,7 @@ title or a body.
 """
 
 import asyncio
+import dataclasses
 import ipaddress
 import json
 import logging
@@ -34,7 +35,7 @@ from fastapi import APIRouter, Body, Depends, Request
 
 from drop.common.ids import new_id
 from drop.common.timeutil import now_utc, to_iso
-from drop.server import db, webpush
+from drop.server import db, items, webpush
 from drop.server.access import Identity, require_owner
 from drop.server.errors import ApiError
 from drop.server.events import Broker, EventLog
@@ -268,12 +269,17 @@ class Notice:
     tag: str  # the notification's tag, and the push Topic when it is one
     ttl: int
     urgency: str
+    badge: int | None = None  # the device's unread count, for the installed app's icon
 
 
 def _encode(notice: Notice, origin: str, title: str, body: str) -> bytes:
-    message = {"web_push": 8030, "notification": {
+    message: dict[str, Any] = {"web_push": 8030, "notification": {
         "title": title, "body": body, "navigate": origin + notice.path, "tag": notice.tag,
         "renotify": True}}
+    if notice.badge is not None:
+        # Where WebKit reads the badge in a declarative push is not yet checked on an iPhone (the
+        # M6 plan's "Verify first", row 2): this line is the one place that decides it.
+        message["notification"]["app_badge"] = str(notice.badge)
     # "replace": a lone surrogate in stored text becomes "?" instead of failing the push.
     return json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode(
         "utf-8", "replace")
@@ -295,7 +301,8 @@ def _cut(text: str, fits: Any) -> str:
 
 def payload(notice: Notice, origin: str) -> bytes:
     """The declarative push message (`web_push: 8030`), cut to `webpush.MAX_PLAINTEXT` bytes:
-    the body first, then the title, each ending "…". `navigate` and `tag` are never cut."""
+    the body first, then the title, each ending "…". `navigate`, `tag` and the badge are never
+    cut."""
     title, body = notice.title, notice.body
     data = _encode(notice, origin, title, body)
     if len(data) > webpush.MAX_PLAINTEXT:
@@ -315,7 +322,9 @@ _DELIVERY = (
     # The target machine's agent shows its own notification (M5), so a browser push would be
     # a second one. Only a JSON true counts: an agent that never sent the key reads as NULL.
     " CASE WHEN t.kind = 'machine' AND json_valid(t.agent_state)"  # CASE: never parses bad JSON
-    " THEN json_extract(t.agent_state, '$.notifies') = 1 END AS target_notifies"
+    " THEN json_extract(t.agent_state, '$.notifies') = 1 END AS target_notifies,"
+    # The owner's choices (M6): 0 turns off arrivals for the target, problems for the requester.
+    " t.push_arrivals AS target_arrivals, r.push_problems AS by_problems"
     " FROM deliveries d JOIN devices t ON t.id = d.target_device_id"
     " LEFT JOIN devices r ON r.id = d.requested_by_device_id WHERE d.id = ?"
 )
@@ -325,11 +334,13 @@ def _notice(event: dict[str, Any], row: sqlite3.Row) -> tuple[str | None, Notice
     item_path = f"/#/item/{row['item_id']}" if row["item_id"] else "/#/"
     label, target = row["item_label"], row["target_name"]
     if event["type"] == "delivery.created":
-        if row["mode"] != "notify" or row["target_notifies"]:
+        if row["mode"] != "notify" or row["target_notifies"] or row["target_arrivals"] == 0:
             return None, None
         return row["target_device_id"], Notice(
             title=row["by_name"] or "Drop", body=label, path=item_path,
             tag=row["item_id"] or row["id"], ttl=NOTIFY_TTL, urgency="high")
+    if event["type"] in ("delivery.failed", "delivery.expired") and row["by_problems"] == 0:
+        return None, None
     if event["type"] == "delivery.failed":
         where = f"{target}:{row['root']}" if row["root"] else target
         return row["requested_by_device_id"], Notice(
@@ -346,8 +357,10 @@ def notices_for(conn: sqlite3.Connection,
                 events: list[dict[str, Any]]) -> list[tuple[str, Notice]]:
     """The pushes `events` call for, as (device id, notice): a notify delivery to its target,
     a failed or expired delivery to the device that asked for it. Nothing for any other event,
-    for a device without a subscription, or for a notify delivery to a machine whose agent
-    said `notifies: true` (it shows its own notification; its failed and expired still go)."""
+    for a device without a subscription, for a notify delivery to a machine whose agent said
+    `notifies: true` (it shows its own notification; its failed and expired still go), for an
+    arrival at a device that turned arrivals off, or for a failure or expiry to a requester that
+    turned problems off. Each notice carries its device's unread count as `badge`."""
     out: list[tuple[str, Notice]] = []
     for event in events:
         if event["type"] not in ("delivery.created", "delivery.failed", "delivery.expired"):
@@ -361,7 +374,8 @@ def notices_for(conn: sqlite3.Connection,
             continue
         device_id, notice = _notice(event, row)
         if device_id is not None and notice is not None and has_subscription(conn, device_id):
-            out.append((device_id, notice))
+            out.append((device_id, dataclasses.replace(
+                notice, badge=items.unread_count(conn, device_id))))
     return out
 
 
@@ -526,12 +540,46 @@ def _events(request: Request, conn: sqlite3.Connection) -> EventLog:
     return EventLog(conn, request.app.state.broker)
 
 
+def _prefs(conn: sqlite3.Connection, device_id: str | None) -> dict[str, bool]:
+    """This device's notification choices; both on without a device."""
+    row = None if device_id is None else conn.execute(
+        "SELECT push_arrivals, push_problems FROM devices WHERE id = ?", (device_id,)).fetchone()
+    if row is None:
+        return {"arrivals": True, "problems": True}
+    return {"arrivals": bool(row[0]), "problems": bool(row[1])}
+
+
 @router.get("/push")
 def get_push(request: Request, identity: Owner, conn: Conn) -> dict[str, Any]:
     pair = keys(conn, create=True, events=_events(request, conn))
     assert pair is not None
     subscribed = identity.device_id is not None and has_subscription(conn, identity.device_id)
-    return {"public_key": pair.public, "subscribed": subscribed}
+    return {"public_key": pair.public, "subscribed": subscribed,
+            **_prefs(conn, identity.device_id)}
+
+
+_PREF_COLUMNS = {"arrivals": "push_arrivals", "problems": "push_problems"}
+
+
+@router.put("/push/prefs")
+def put_prefs(body: JsonObject, identity: Owner, conn: Conn) -> dict[str, bool]:
+    """Set this device's notification choices: `arrivals`, `problems` or both, each a JSON
+    boolean. Appends no event: the choices are read by this device's Settings and the notifier."""
+    device_id = _device(identity)
+    if not body or not all(k in _PREF_COLUMNS and isinstance(v, bool) for k, v in body.items()):
+        raise ApiError(422, "bad_prefs", "Send arrivals, problems or both, each true or false.")
+    sets = ", ".join(f"{_PREF_COLUMNS[k]} = ?" for k in sorted(body))  # names from the table only
+    with db.tx(conn):
+        # fetchall: an unfinished RETURNING statement would block the COMMIT.
+        rows = conn.execute(
+            f"UPDATE devices SET {sets} WHERE id = ? AND revoked_at IS NULL"
+            " RETURNING push_arrivals, push_problems",
+            (*(int(body[k]) for k in sorted(body)), device_id)).fetchall()
+    if not rows:
+        raise _device_required()
+    arrivals, problems = rows[0]
+    log.info("push prefs: device=%s arrivals=%d problems=%d", device_id, arrivals, problems)
+    return {"arrivals": bool(arrivals), "problems": bool(problems)}
 
 
 @router.put("/push/subscription")

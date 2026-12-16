@@ -92,8 +92,8 @@ lives here.
 
 ## Web app and API
 
-- The feed loads 50 items at a time and `GET /items` takes only `before` and `limit`.
-  Any view that filters (Pinned, search, type, sender) must filter on the server;
+- The feed loads 50 items at a time and `GET /items` filters on the server (`kind`, `from`,
+  `since`, `pinned`, `q`). Any view that filters (Pinned, search, type, sender) must filter on the server;
   filtering the loaded pages silently drops older items.
 - Only raster images, audio and video are served inline (`INLINE_TYPES` in
   `downloads.py`). PDFs and text download. The owner decided to keep it that way.
@@ -261,6 +261,21 @@ lives here.
   `receive` that counts its calls; `TestClient` cannot show it.
 - Starlette's `TestClient(app)` without `with` skips the lifespan: use it for a second client on a
   running app, or for a prod-env app whose lifespan would start the notifier and sweeper.
+- Derived data such as a search index must not be able to fail the write of the data it is derived
+  from. Keep its writes in a savepoint (`search._write`), and check its health at start, not only
+  its row count. After an FTS5 error, roll back the whole transaction and run the write again
+  without the index (`IndexLost`, `search.retry_without_index`): rolling back to the savepoint is
+  not enough on every SQLite version (on 3.50 a later statement in the same transaction can still
+  fail on the damaged table), and some damage ends the transaction itself. FTS5 keeps what a
+  statement wrote in memory until the next savepoint or the COMMIT, so a fault in its write or
+  merge can show at COMMIT: a second savepoint right after the write makes it write there. FTS5's
+  `integrity-check` passes an index whose `_idx` table was emptied, though every lookup then finds
+  nothing: a few real lookups catch it. FTS5 cannot drop a table whose `_config` is missing or
+  unreadable: replace only `_config` with a stand-in (`version` 4), drop the table, then drop any
+  shadow table left over (with all shadow tables dropped first, SQLite 3.46 still cannot open it).
+  Test with the real damage, not a mock, over a connection per request as the server has, and on
+  the production image's SQLite: FTS5 differs between versions, and its automatic merges can also
+  mend some damage.
 
 ## Hosts
 

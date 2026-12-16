@@ -443,7 +443,7 @@ curl -s http://127.0.0.1:8761/client/
 ```
 
 The first shows `127.0.0.1:8761` and no other address; the second prints
-`{"version":"0.6.1","wheel":"nth_drop-0.6.1-py3-none-any.whl"}` (with the current version).
+`{"version":"0.7.0","wheel":"nth_drop-0.7.0-py3-none-any.whl"}` (with the current version).
 
 A port published on `127.0.0.1` is reachable from the host alone only with Docker Engine 28.0
 or later; earlier versions let other machines on the same LAN reach it too. Check with
@@ -513,7 +513,7 @@ Expect the same `{"version":...,"wheel":...}` line as in G2, then `404`.
    ```bash
    command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh
    export PATH="$HOME/.local/bin:$PATH"
-   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.6.1-py3-none-any.whl"
+   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.7.0-py3-none-any.whl"
    drop enroll --server https://host.example.ts.net:8443 --name <name> <CODE>
    drop doctor
    ```
@@ -531,7 +531,7 @@ Expect the same `{"version":...,"wheel":...}` line as in G2, then `404`.
    ```powershell
    if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex" }
    $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
-   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.6.1-py3-none-any.whl"
+   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.7.0-py3-none-any.whl"
    drop enroll --server https://host.example.ts.net:8443 --name <name> <CODE>
    drop doctor
    ```
@@ -904,7 +904,7 @@ up with H1.
   a reinstall can move), then check:
 
   ```bash
-  uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.6.1-py3-none-any.whl"
+  uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.7.0-py3-none-any.whl"
   drop agent service install
   drop doctor
   ```
@@ -915,7 +915,7 @@ up with H1.
 
   ```powershell
   drop agent service stop
-  uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.6.1-py3-none-any.whl"
+  uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.7.0-py3-none-any.whl"
   drop install
   drop doctor
   ```
@@ -938,6 +938,16 @@ up with H1.
 **The server goes first**, as above: an agent sends `notifies` (K5) only to a 0.6.0 server, so
 a 0.6.0 agent against an older server still works, but shows its pop-ups and the browser set to
 that machine notifies as well. Linux agents never send it.
+
+**From 0.6.1 to 0.7.0 (search).** The server goes first: its first start runs one database
+upgrade (two columns for the notification choices) and builds the search index, which takes a
+few seconds for a feed of ordinary size (Day-two says how to see it). Then give each machine the
+new client with the commands above, for one reason: `drop ls --search` and `--before` exist only
+in the 0.7.0 client, and a 0.7.0 client refuses to search a server older than 0.7.0. Agents and
+desktops need nothing: an agent or desktop on 0.6.x keeps working against a 0.7.0 server, and a
+0.7.0 server's web app and phone need no step of their own (reload open tabs once; a phone's app
+updates itself). An installed phone app keeps its notification switch; the two new choices under
+it start on.
 
 Give the agent a few seconds after `drop agent service install` before `drop doctor`; while it
 is still connecting, the `agent` and `presence` checks can say `FAIL` (H1).
@@ -1242,6 +1252,11 @@ in inside the app.
    notifications work once Drop is on the Home Screen: Share → Add to Home Screen, then open
    Drop from there."
 2. The line under the switch now reads "On. Items sent to this device raise a notification."
+   Under it, **Notify this device about** offers two choices, both ticked: **Items sent to this
+   device** and **Deliveries it asked for that fail or expire**. Each is saved the moment you
+   tick or untick it, and only from this phone (not from Settings on another device). With
+   the first unticked, an item sent "To:" this phone arrives in the feed with no notification.
+   With the second unticked, a failed or expired delivery you asked for is not announced.
 3. **Send a test notification**. A notification titled "Drop" arrives, with the text
    "Notifications are on for this device.", and under the button Drop says "Test notification:
    1 sent."
@@ -1720,6 +1735,37 @@ All commands run in `/srv/drop-stack` on `lark-server`.
   seconds after a start). HTTP 503 (an exception, from this one-liner) means the database cannot
   take writes or the quota is full. From the outside, `/readyz` is behind the login like every
   other path.
+- **Search.** The text search uses an index inside `drop.db`: an SQLite full-text table
+  (`item_search_v1`, trigram) holding every live item's title, text and file names. Nothing to
+  configure. At every start the server checks the index (SQLite's own integrity check of it, and
+  a few lookups) and compares it with the items, rebuilds it if it is damaged or they differ
+  (after a first start, a restore, or a rollback to an older version), and logs one line:
+
+  ```text
+  {"time": "2026-12-15T03:00:07Z", "level": "INFO", "logger": "drop.search", "message": "search index: mode=fts rebuilt=True items=1240 ms=410 repaired=False"}
+  ```
+
+  `mode` is `fts`, or `like` when this SQLite has no trigram index; `rebuilt=False` is the
+  normal line after a restart; `ms` is how long the check or rebuild took (the check alone takes up
+  to two seconds for 70 MB of text, and the server runs it twice at each start; a rebuild takes
+  seconds for a feed of tens of megabytes of text). `repaired=True` means the index was damaged
+  and was rebuilt. The same word is `server.search` in the answer of `GET /api/v1/me` (over listener T,
+  with a device token). `like` means searching works and gives the same
+  answers, only slower: each search reads every item's text, so a very large feed feels it. Two
+  details differ between the modes: `fts` ignores case for every letter, `like` only for A to Z
+  (so `ärger` finds `ÄRGER` in `fts` and not in `like`); and a query holding a word shorter than
+  three characters is answered the `like` way even in `fts` mode, which is correct and slower.
+  The index is about three times the size of the text it covers. It lives inside `drop.db`, does
+  not count against the 20 GB quota, and is copied into each daily snapshot with the database. It
+  needs no restore step: a restored database is checked at the next start and its index rebuilt
+  if it is out of step. If the log says `search index unavailable`, search carries on in `like`
+  mode; check that the database file is writable. A damaged index never stops items from being
+  sent, deleted or expired: the server logs `search index failed (DatabaseError); searching
+  without it until the next start` (an `ERROR` line from `drop.search`), search carries on in
+  `like` mode with the same answers, and the next start rebuilds the index (`repaired=True`).
+  Restart the app when convenient to get the faster search back. If a search misses an item you
+  know is there, restart the app too: damage that gives no error (lookups that find nothing) is
+  found by the start check, which rebuilds the index and logs `repaired=True`.
 - **Background work.** The server sweeps every 15 minutes (expiry, purge, blob collection) and
   writes one snapshot per UTC day, after 03:00 UTC.
 - **Quarantine.** A blob file that no database row refers to (and that is more than an hour old)
