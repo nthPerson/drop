@@ -5,6 +5,7 @@ import { BROWSER_DEVICE_KEY } from "../machines/browserOn";
 import { LIMITS, makeDevice, makeMe } from "../test/factories";
 import { captureInstallPrompt } from "../lib/standalone";
 import { INSTALL_HINT } from "../api/deliveries";
+import { pushEnv, stubPush } from "../test/push";
 import { Settings } from "./Settings";
 
 const ME: RegisteredMe = {
@@ -256,5 +257,34 @@ describe("Install as an app", () => {
     // The browser's offer is used once.
     expect(screen.queryByRole("button", { name: "Install Drop" })).toBeNull();
     expect(screen.getByText(INSTALL_HINT)).toBeVisible();
+  });
+});
+
+describe("Notifications on a machine whose agent shows its own", () => {
+  const line = /shows a Windows notification for everything sent here/;
+  afterEach(() => pushEnv.restore());
+
+  const notifying = (notifies: boolean | null | undefined) =>
+    DEVICES.map((d) =>
+      d.id === LARK_DEV.id
+        ? { ...d, agent: { version: "0.6.0", platform: "windows", runs_as: "startup" as const, home: "C:/o", roots: [], notifies } }
+        : d,
+    );
+
+  test("adopted_notifying_machine_passes_agentNotifies", async () => {
+    stubPush({ permission: "granted", subscribed: false });
+    render(<Settings me={ON_LARK_DEV} devices={notifying(true)} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} devicesError={false} onRetryDevices={vi.fn()} />);
+    await screen.findByRole("button", { name: "Notifications" });
+    expect(screen.getByText(line)).toBeVisible();
+  });
+
+  test("no line for an agent that does not say it notifies, nor for a browser of its own", async () => {
+    for (const [me, notifies] of [[ON_LARK_DEV, null], [ON_LARK_DEV, false], [ON_LARK_DEV, undefined], [ME, true]] as const) {
+      stubPush({ permission: "granted", subscribed: false });
+      const { unmount } = render(<Settings me={me} devices={notifying(notifies)} onRenamed={vi.fn()} onDeviceChanged={vi.fn()} devicesError={false} onRetryDevices={vi.fn()} />);
+      await screen.findByRole("button", { name: "Notifications" });
+      expect(screen.queryByText(line)).toBeNull();
+      unmount();
+    }
   });
 });

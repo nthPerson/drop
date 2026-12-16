@@ -64,7 +64,8 @@ def test_device_list_shape(mclient, client, machine, device):
     listed = mclient.get("/api/v1/devices").json()["devices"]  # T lists the same
     lark = next(d for d in listed if d["name"] == "lark-dev")
     assert all(set(d) == keys for d in listed)
-    assert lark["agent"] == {k: STATE[k] for k in ("version", "platform", "runs_as", "home", "roots")}
+    assert lark["agent"] == {**{k: STATE[k] for k in ("version", "platform", "runs_as", "home", "roots")},
+                             "notifies": None}
 
 
 def test_a_changed_state_is_an_update_and_its_roots_are_used(mclient, dclient, machine, conn):
@@ -530,3 +531,37 @@ def test_the_agent_stream_starts_at_now(app, tailnet_app, machine, dclient, monk
 
     r = asyncio.run(main())
     assert r.status_code == 200 and "event: " not in r.text
+
+
+def _listed_agent(client, name="lark-dev"):
+    return next(d for d in client.get("/api/v1/devices").json()["devices"] if d["name"] == name)["agent"]
+
+
+def test_state_may_say_it_notifies(mclient, client, conn):
+    assert mclient.put("/api/v1/agent/state", json={**STATE, "notifies": True}).status_code == 200
+    assert _listed_agent(client)["notifies"] is True
+    assert _listed_agent(mclient)["notifies"] is True  # T lists the same
+    stored = conn.execute("SELECT json_extract(agent_state, '$.notifies') FROM devices"
+                          " WHERE name='lark-dev'").fetchone()[0]
+    assert stored == 1
+    mclient.put("/api/v1/agent/state", json={**STATE, "notifies": False})
+    assert _listed_agent(client)["notifies"] is False
+
+
+@pytest.mark.parametrize("value", [1, 0, "yes", "true", None, [], {}])
+def test_notifies_must_be_a_bool(mclient, conn, value):
+    r = mclient.put("/api/v1/agent/state", json={**STATE, "notifies": value})
+    assert (r.status_code, r.json()["error"]["code"]) == (422, "bad_state")
+    assert conn.execute("SELECT agent_state FROM devices WHERE name='lark-dev'").fetchone()[0] is None
+
+
+def test_an_unknown_state_key_is_still_refused(mclient):
+    for extra in ({"notify": True}, {"notifies": True, "web_url": "x"}):
+        r = mclient.put("/api/v1/agent/state", json={**STATE, **extra})
+        assert (r.status_code, r.json()["error"]["code"]) == (422, "bad_state")
+
+
+def test_state_without_notifies_lists_null(mclient, client):
+    mclient.put("/api/v1/agent/state", json={**STATE, "notifies": True})
+    mclient.put("/api/v1/agent/state", json=STATE)  # an older agent, or one that stopped
+    assert _listed_agent(client)["notifies"] is None

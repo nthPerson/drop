@@ -32,6 +32,9 @@ interface Props {
  */
 export function Settings({ me, devices, devicesError, onRetryDevices, onRenamed, onDeviceChanged }: Props) {
   const kind = me.device.kind;
+  // This browser is a machine whose agent shows its own notification for each delivery.
+  const agentNotifies =
+    kind === "machine" && devices?.find((d) => d.id === me.device.id)?.agent?.notifies === true;
   return (
     <main className="view settings">
       <div className="settings-inner">
@@ -53,7 +56,7 @@ export function Settings({ me, devices, devicesError, onRetryDevices, onRenamed,
               onDeviceChanged={onDeviceChanged}
             />
           )}
-          <Notifications />
+          <Notifications agentNotifies={agentNotifies} />
           {!isStandalone() && <Install />}
         </section>
         <AddMachine />

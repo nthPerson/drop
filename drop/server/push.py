@@ -311,7 +311,11 @@ def payload(notice: Notice, origin: str) -> bytes:
 
 _DELIVERY = (
     "SELECT d.id, d.item_id, d.item_label, d.target_device_id, d.mode, d.root,"
-    " d.requested_by_device_id, d.error_message, t.name AS target_name, r.name AS by_name"
+    " d.requested_by_device_id, d.error_message, t.name AS target_name, r.name AS by_name,"
+    # The target machine's agent shows its own notification (M5), so a browser push would be
+    # a second one. Only a JSON true counts: an agent that never sent the key reads as NULL.
+    " CASE WHEN t.kind = 'machine' AND json_valid(t.agent_state)"  # CASE: never parses bad JSON
+    " THEN json_extract(t.agent_state, '$.notifies') = 1 END AS target_notifies"
     " FROM deliveries d JOIN devices t ON t.id = d.target_device_id"
     " LEFT JOIN devices r ON r.id = d.requested_by_device_id WHERE d.id = ?"
 )
@@ -321,7 +325,7 @@ def _notice(event: dict[str, Any], row: sqlite3.Row) -> tuple[str | None, Notice
     item_path = f"/#/item/{row['item_id']}" if row["item_id"] else "/#/"
     label, target = row["item_label"], row["target_name"]
     if event["type"] == "delivery.created":
-        if row["mode"] != "notify":
+        if row["mode"] != "notify" or row["target_notifies"]:
             return None, None
         return row["target_device_id"], Notice(
             title=row["by_name"] or "Drop", body=label, path=item_path,
@@ -342,7 +346,8 @@ def notices_for(conn: sqlite3.Connection,
                 events: list[dict[str, Any]]) -> list[tuple[str, Notice]]:
     """The pushes `events` call for, as (device id, notice): a notify delivery to its target,
     a failed or expired delivery to the device that asked for it. Nothing for any other event,
-    or for a device without a subscription."""
+    for a device without a subscription, or for a notify delivery to a machine whose agent
+    said `notifies: true` (it shows its own notification; its failed and expired still go)."""
     out: list[tuple[str, Notice]] = []
     for event in events:
         if event["type"] not in ("delivery.created", "delivery.failed", "delivery.expired"):

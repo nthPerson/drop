@@ -40,6 +40,8 @@ const WORDING = [
   /may have stopped/i, /may have turned/i, /answered without/i,
   // M4: a phone's receipt, its picker line, the notifications switch and Save on the phone.
   /as a notification/i, /Notifications are/i, /Test notification:/i, /Couldn't (save|check|turn on)/i,
+  // M5: what is left for a browser on a machine whose agent shows its own notifications.
+  /shows a Windows notification/i, /so this browser does not/i,
 ];
 
 /** The source without its comments: a comment may name a sentence it does not write. */
