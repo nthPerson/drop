@@ -261,6 +261,17 @@ lives here.
   `receive` that counts its calls; `TestClient` cannot show it.
 - Starlette's `TestClient(app)` without `with` skips the lifespan: use it for a second client on a
   running app, or for a prod-env app whose lifespan would start the notifier and sweeper.
+- Derived data such as a search index must not be able to fail the write of the data it is derived
+  from. Keep its writes in a savepoint (`search._write`), and check its health at start, not only
+  its row count. Some FTS5 damage makes SQLite roll back the whole transaction, not only the
+  statement (`ROLLBACK TO` then fails with "no such savepoint"), so the write must be able to run
+  again without the index (`search.retry_without_index`). FTS5 keeps what a statement wrote in
+  memory until the next savepoint or the COMMIT, so a fault in its write or merge can show at
+  COMMIT: a second savepoint right after the write makes it write there. FTS5's `integrity-check`
+  passes an index whose `_idx` table was emptied, though every lookup then finds nothing: a few
+  real lookups catch it. FTS5 cannot drop a table whose `_config` is missing or unreadable; drop
+  its shadow tables, put back a stand-in `_config` (`version` 4), and the drop works. Test with
+  the real damage, not a mock: FTS5's automatic merges can also mend some of it.
 
 ## Hosts
 

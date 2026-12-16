@@ -1737,25 +1737,33 @@ All commands run in `/srv/drop-stack` on `lark-server`.
   other path.
 - **Search.** The text search uses an index inside `drop.db`: an SQLite full-text table
   (`item_search_v1`, trigram) holding every live item's title, text and file names. Nothing to
-  configure. At every start the server compares it with the items and rebuilds it if they
-  differ (after a first start, a restore, or a rollback to an older version), and logs one line:
+  configure. At every start the server checks the index (SQLite's own integrity check of it, and
+  a few lookups) and compares it with the items, rebuilds it if it is damaged or they differ
+  (after a first start, a restore, or a rollback to an older version), and logs one line:
 
   ```text
-  {"time": "2026-12-15T03:00:07Z", "level": "INFO", "logger": "drop.search", "message": "search index: mode=fts rebuilt=True items=1240 ms=410"}
+  {"time": "2026-12-15T03:00:07Z", "level": "INFO", "logger": "drop.search", "message": "search index: mode=fts rebuilt=True items=1240 ms=410 repaired=False"}
   ```
 
   `mode` is `fts`, or `like` when this SQLite has no trigram index; `rebuilt=False` is the
-  normal line after a restart; `ms` is how long the check or rebuild took (seconds for a feed of
-  tens of megabytes of text). The same word is `server.search` in the answer of `GET /api/v1/me` (over listener T,
+  normal line after a restart; `ms` is how long the check or rebuild took (the check alone takes up
+  to two seconds for 70 MB of text, and the server runs it twice at each start; a rebuild takes
+  seconds for a feed of tens of megabytes of text). `repaired=True` means the index was damaged
+  and was rebuilt. The same word is `server.search` in the answer of `GET /api/v1/me` (over listener T,
   with a device token). `like` means searching works and gives the same
   answers, only slower: each search reads every item's text, so a very large feed feels it. Two
   details differ between the modes: `fts` ignores case for every letter, `like` only for A to Z
   (so `ärger` finds `ÄRGER` in `fts` and not in `like`); and a query holding a word shorter than
   three characters is answered the `like` way even in `fts` mode, which is correct and slower.
-  The index is about three times the size of the text it covers, and it is copied into each daily
-  snapshot with the database. It needs no restore step: a restored database is checked at the
-  next start and its index rebuilt if it is out of step. If the log says `search index
-  unavailable`, search carries on in `like` mode; check that the database file is writable.
+  The index is about three times the size of the text it covers. It lives inside `drop.db`, does
+  not count against the 20 GB quota, and is copied into each daily snapshot with the database. It
+  needs no restore step: a restored database is checked at the next start and its index rebuilt
+  if it is out of step. If the log says `search index unavailable`, search carries on in `like`
+  mode; check that the database file is writable. A damaged index never stops items from being
+  sent, deleted or expired: the server logs `search index failed (DatabaseError); searching
+  without it until the next start` (an `ERROR` line from `drop.search`), search carries on in
+  `like` mode with the same answers, and the next start rebuilds the index (`repaired=True`).
+  Restart the app when convenient to get the faster search back.
 - **Background work.** The server sweeps every 15 minutes (expiry, purge, blob collection) and
   writes one snapshot per UTC day, after 03:00 UTC.
 - **Quarantine.** A blob file that no database row refers to (and that is more than an hour old)

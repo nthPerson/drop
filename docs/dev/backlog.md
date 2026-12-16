@@ -542,10 +542,9 @@ From the re-review of M5's final fix wave:
 
 ## Deferred from M6
 
-- Search: rebuilding the index over a populated one takes about twice as long as building it from
-  empty (about 12 s against 7 s for 68 MB of text). The index is about three times the size of the
-  text and is copied into every daily snapshot. `db.migrate` runs twice at every start, so the
-  index check runs twice.
+- Search: `db.migrate` runs twice at every start, so the index check runs twice and logs twice.
+  Since the final fix wave the check includes FTS5's integrity check, about two seconds for 70 MB
+  of text, so a start spends that twice.
 - Zip: no test covers the zip64 forms of the length (lower `zipfile.ZIP64_LIMIT` with
   `monkeypatch`). `_blob_has_size` reaches around `BlobStore` with `os.stat`. A first file name
   near 200 characters cuts the middle of " and N more". Closing an abandoned archive builds its
@@ -556,6 +555,15 @@ From the re-review of M5's final fix wave:
   reads the badge (`notification.app_badge`) is unverified until the owner's item 6; moving it is
   one line in `push.py`'s `_encode` plus `shapeNotification`.
 - From M6's final review:
+  - During a rollback to 0.6.1, a 0.7.0 tab's search shows every item: the old server ignores `q`
+    and sends no `total`. Show the search field only when `me.server.search` is present (M2).
+  - The live-event match (`matchesFilters`, JS `toLowerCase`) and the server's `like` (A to Z
+    only) disagree on case outside A to Z, so a new item can stay in a result list it does not
+    belong to (M4).
+  - The "To:" picker still offers a phone with arrivals off as notifiable; one line under the
+    phone's row would say so (M5).
+  - `sw.ts` `show()` has no unit test (badge set, cleared at 0, a refusing `setAppBadge`); a seam
+    like `shapeNotification`'s would let one test cover it (M6).
 
 ## Small things, no plan yet
 
