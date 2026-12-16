@@ -55,6 +55,14 @@ export const MenuIcon = () => (
   </Icon>
 );
 
+/** A magnifier: the phone's Search button. */
+export const SearchIcon = () => (
+  <Icon>
+    <circle cx="11" cy="11" r="6.5" />
+    <path d="m20 20-4.4-4.4" />
+  </Icon>
+);
+
 export const BackIcon = () => (
   <Icon>
     <path d="M19 12H5M11 6l-6 6 6 6" />
