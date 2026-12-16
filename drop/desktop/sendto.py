@@ -26,6 +26,7 @@ from drop.desktop.install import (
     manifest_lock,
     read_manifest,
     recorded_shortcuts,
+    remove_leftovers,
     write_manifest,
     write_shortcuts,
 )
@@ -109,6 +110,7 @@ def _refresh_locked(devices: list[dict], self_id: str, manifest_path: Path,
         return True
     layout = Layout.build(manifest_path.parent.parent, environ, python,
                           token_file=manifest.get("token_store") == "file")
+    remove_leftovers((layout.sendto,))
     want = {ntpath.normcase(name): spec for name, spec in wanted(devices, self_id,
                                                                   layout).items()}
     recorded = recorded_shortcuts(manifest)

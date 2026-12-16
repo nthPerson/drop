@@ -1209,3 +1209,47 @@ def test_a_powershell_error_in_the_oem_code_page_is_shortcut_failed(tmp_path):
     with pytest.raises(CliError) as e:
         _startup(tmp_path, run=run).install()
     assert (e.value.code, e.value.exit_code) == ("shortcut_failed", 5)
+
+
+# --- 0.6.1: WScript.Shell saves only plain (ANSI) names ------------------------------------------
+
+_QUOTES = "'\u2018\u2019\u201a\u201b"
+
+
+def _unquote(literal: str) -> str:
+    assert literal[0] in _QUOTES and literal[-1] in _QUOTES
+    return __import__("re").sub(f"([{_QUOTES}])\\1", r"\1", literal[1:-1])
+
+
+def test_each_shortcut_is_saved_under_a_plain_name_then_moved():
+    """WScript.Shell cannot save (or open) a `.lnk` whose name holds a character outside the
+    ANSI code page, such as the arrow of `Drop \u2192 name.lnk`: each shortcut is saved under a
+    plain temporary name in its own folder, then moved to its name with `-LiteralPath`."""
+    import ntpath
+    import re
+
+    from drop.agent.service import SAVING_LNK, ShortcutSpec, _ps_quote, shortcuts_script
+
+    odd = "C:\\Users\\o'n \u2019q $x `b %p%\\SendTo"
+    finals = [f"{odd}\\Drop \u2192 a.lnk", "C:\\S\\Drop \u2192 the feed.lnk",
+              "C:\\Start\\Drop tray.lnk"]
+    script = shortcuts_script([ShortcutSpec(f, "C:\\p.exe", "-P", "C:\\", "Drop")
+                               for f in finals])
+    literal = f"'(?:[^{_QUOTES}]|[{_QUOTES}]{{2}})*'"
+    saved = [_unquote(m) for m in re.findall(rf"CreateShortcut\(({literal})\)", script)]
+    assert len(saved) == 3 and len(set(saved)) == 3
+    for temp, final in zip(saved, finals, strict=True):
+        name = ntpath.basename(temp)
+        assert name.isascii() and SAVING_LNK.fullmatch(name)
+        assert ntpath.dirname(temp) == ntpath.dirname(final)
+        t, f = _ps_quote(temp), _ps_quote(final)
+        move = (f"try {{ Move-Item -LiteralPath {t} -Destination {f} -Force }} catch {{ "
+                f"Remove-Item -LiteralPath {t} -Force -ErrorAction SilentlyContinue; throw }}")
+        assert script.index(f"$s = $w.CreateShortcut({t})") < script.index(move)
+        assert script.index("$s.Save()", script.index(t)) < script.index(move)
+    code = _PS_LITERAL.sub("''", script)
+    for piece in ("$x", "`", "%", "\u2019", "\u2192"):
+        assert piece not in code
+    assert code.count("$s.Save()") == 3 and code.count("Move-Item -LiteralPath") == 3
+    assert shortcuts_script([ShortcutSpec(finals[0], "C:\\p.exe", "", "C:\\", "D")]) != \
+        shortcuts_script([ShortcutSpec(finals[0], "C:\\p.exe", "", "C:\\", "D")])  # random

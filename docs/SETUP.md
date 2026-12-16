@@ -443,7 +443,7 @@ curl -s http://127.0.0.1:8761/client/
 ```
 
 The first shows `127.0.0.1:8761` and no other address; the second prints
-`{"version":"0.6.0","wheel":"nth_drop-0.6.0-py3-none-any.whl"}` (with the current version).
+`{"version":"0.6.1","wheel":"nth_drop-0.6.1-py3-none-any.whl"}` (with the current version).
 
 A port published on `127.0.0.1` is reachable from the host alone only with Docker Engine 28.0
 or later; earlier versions let other machines on the same LAN reach it too. Check with
@@ -513,7 +513,7 @@ Expect the same `{"version":...,"wheel":...}` line as in G2, then `404`.
    ```bash
    command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh
    export PATH="$HOME/.local/bin:$PATH"
-   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.6.0-py3-none-any.whl"
+   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.6.1-py3-none-any.whl"
    drop enroll --server https://host.example.ts.net:8443 --name <name> <CODE>
    drop doctor
    ```
@@ -531,7 +531,7 @@ Expect the same `{"version":...,"wheel":...}` line as in G2, then `404`.
    ```powershell
    if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex" }
    $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
-   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.6.0-py3-none-any.whl"
+   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.6.1-py3-none-any.whl"
    drop enroll --server https://host.example.ts.net:8443 --name <name> <CODE>
    drop doctor
    ```
@@ -904,7 +904,7 @@ up with H1.
   a reinstall can move), then check:
 
   ```bash
-  uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.5.0-py3-none-any.whl"
+  uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.6.1-py3-none-any.whl"
   drop agent service install
   drop doctor
   ```
@@ -915,7 +915,7 @@ up with H1.
 
   ```powershell
   drop agent service stop
-  uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.6.0-py3-none-any.whl"
+  uv tool install --reinstall "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.6.1-py3-none-any.whl"
   drop install
   drop doctor
   ```
@@ -1626,7 +1626,8 @@ center. A delivery that fails gets no pop-up: look at its receipt (H5).
 ### K6. Pause and resume
 
 **Pause receiving** in the icon's menu, or `drop agent pause`, makes the agent finish the
-delivery it is writing, then leave the server. Nothing more is taken until you resume.
+delivery it is writing, then leave the server. It takes effect within about 20 seconds: the agent
+notices the pause at the next message from the server. Nothing more is taken until you resume.
 
 1. The icon changes, and `drop doctor` says `Paused (drop agent resume).` on its `agent` line
    (the `agent` and `presence` checks pass).

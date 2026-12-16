@@ -567,3 +567,36 @@ def test_cleanup_compares_paths_as_windows_does(machine, drop_cli, monkeypatch):
     assert drop_cli(machine, "install")[0] == 0
     assert [p for p in unlinked if p.casefold().endswith(".lnk")] == []
     assert all(Path(p).exists() for p in recorded)
+
+
+# --- 0.6.1: shortcuts saved under a plain name, then moved -----------------------------------
+
+
+def _leftover(folder: Path, n: int) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"drop-saving-{n:08x}.lnk"
+    path.write_bytes(b"half")
+    return path
+
+
+def test_leftover_saving_shortcuts_are_removed_and_never_recorded(machine, drop_cli):
+    """A run that died between saving and moving leaves `drop-saving-<hex>.lnk` behind: install
+    and uninstall remove it from Drop's three folders (nowhere else), and it is never recorded."""
+    from drop.agent.service import SAVING_LNK
+
+    left = [_leftover(f, n) for n, f in enumerate((machine.startup, machine.programs,
+                                                   machine.sendto))]
+    elsewhere = _leftover(machine.home, 9)
+    lookalike = machine.sendto / "drop-saving-notahex.lnk"
+    lookalike.write_bytes(b"keep")
+    code, out = drop_cli(machine, "install")
+    assert code == 0, out
+    assert not any(p.exists() for p in left) and elsewhere.exists() and lookalike.exists()
+    recorded = json.loads(machine.manifest.read_text())["shortcuts"]
+    assert not any(SAVING_LNK.fullmatch(Path(p).name) for p in recorded)
+    assert all(SAVING_LNK.fullmatch(Path(p).name) for s in machine.run.scripts
+               for p in __import__("install_helpers").saved_by(s))
+    left = [_leftover(f, n) for n, f in enumerate((machine.startup, machine.programs,
+                                                   machine.sendto))]
+    assert drop_cli(machine, "uninstall")[0] == 0
+    assert not any(p.exists() for p in left) and elsewhere.exists() and lookalike.exists()
