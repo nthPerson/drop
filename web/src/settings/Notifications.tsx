@@ -91,6 +91,7 @@ export function Notifications({ kind = "browser", agentNotifies = false }: { kin
           aria-disabled={saving[key] || undefined}
           onChange={(e) => choose(key, e.target.checked)}
         />
+        <span className="push-pref-box" aria-hidden="true" />
         {label}
       </label>
     );
