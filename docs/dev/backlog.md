@@ -62,8 +62,9 @@ Windows desktop. Each milestone adds its own here as it lands.
       client the same day; until Part I is done, listener M runs inside the container,
       unreachable from outside, and each deploy shows a warning that its hostname is not
       checked.
-- [ ] Deploy M4 (0.5.0), then follow `docs/SETUP.md` Part J. M4 has never run on a real phone:
-      each item below is the first real test of that step.
+- [ ] Follow `docs/SETUP.md` Part J. M4 (0.5.0) was deployed on 2026-12-15 and all five
+      machines were upgraded to the 0.5.0 client the same day, but M4 has never run on a real
+      phone: each item below is the first real test of that step.
 - [ ] Cloudflare (J4): create the service token `drop-shortcut`, add a `Service Auth` policy that
       includes it to the existing Drop application (no new application, no Bypass), save the
       Client ID and Secret in Drop's **Settings**, **Share from other apps**, and run J4's `curl`.
@@ -374,6 +375,34 @@ Tests (`tests/`):
 - A receipt for a phone says "Sent to <name> as a notification." It cannot say the phone showed it:
   a notify delivery to a phone is stored `delivered` at once and the push is best-effort.
 - The sender list has no filter by sender yet (the Shortcut's items are "iPhone Shortcut"); M6.
+- From M4's final review, deferred:
+  - The notifications switch cannot recover from a subscription made with an old key (after a
+    restore without `push_keys`): `turnOn` must `unsubscribe()` the browser's old subscription
+    first, or on `InvalidStateError` (`web/src/push/push.ts`).
+  - Turning off unsubscribes the browser before telling the server; if that request fails, the
+    server keeps the endpoint until a send answers 404/410. The worker has no
+    `pushsubscriptionchange` handler either.
+  - The worker drops the payload's `renotify` (`sw/handlers.ts`), so the same item sent to an
+    Android phone twice replaces its first notification silently.
+  - Save on an iPhone reports a sign-out as a fetch failure (no banner), and holds the file twice
+    (`arrayBuffer()` then `new File`): build it from `res.blob()`.
+  - The switch's lines ("Items sent to this device raise a notification.") are wrong on a desktop
+    browser, which is never a delivery target: a line per kind.
+  - Turning on waits for ever when the worker never registered (`serviceWorker.ready`): race it
+    with `ACTION_TIMEOUT_MS`.
+  - After J4 the service token passes Access for the whole hostname (the static app, `/healthz`,
+    `/readyz`; every owner route refuses it): J4 should say so, and Day-two's "`/readyz` is behind
+    the login like every other path" no longer holds for it.
+  - Push endpoints and their `aud` are taken from the raw netloc, not a canonical form (vendor
+    hosts only, no SSRF).
+  - One event can be pushed twice when a later batch raises (needs a backlog over 500 events).
+  - Shutdown can wait on the notifier's network calls (bounded by timeouts).
+  - The lifespan's notifier wiring has no test.
+  - Test hygiene: `Stub` and `Sub` imported across test modules; a test reads `_waiters`.
+  - Ingest's `_discard` runs synchronous SQLite on the event loop (up to `busy_timeout`), and a
+    cancellation inside `_reserve` leaves the row and temp file until the sweeper's 24 h pass.
+  - `test_token_compared_in_constant_time` cannot fail on what it claims: spy on the arguments.
+  - The worker's `install` precaches nothing: the app opens offline only from the second launch.
 
 ## Small things, no plan yet
 

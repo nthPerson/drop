@@ -9,7 +9,7 @@ folders between the owner's own devices. Single user. `README.md` explains use a
 - **Built (M0 to M4):** the server and the web app; listener T, enrolment, the `drop` CLI
   and the Claude Code skill; per-machine agents and deliveries into their folders; the Claude
   connector (listener M); the phone app (installable, Web Push, Android share target, iPhone
-  Shortcut). M0 to M3 are deployed and live; M4 is built.
+  Shortcut). All five are deployed and live.
 - **Not built:** Windows desktop (M5), search (M6).
 - The spec is the authority: `docs/superpowers/specs/2026-12-14-drop-design.md`. The milestone
   plan is `docs/superpowers/plans/2026-12-14-drop-development-plan.md`. The interface is
@@ -93,7 +93,9 @@ tests/           server tests; tests of the deploy scripts with stubbed docker a
 - **Every API route requires the owner by default.** Routes hang off the one router in
   `app_web.py` (`APIRouter(prefix="/api/v1", dependencies=[Depends(require_owner)])`). A test
   walks all routes and fails on an unprotected one; only `/healthz`, `/readyz` and the static
-  app are exempt. Authenticate before touching the database.
+  app are exempt. The one exception is `POST /api/v1/ingest` (`shortcut.py`'s own router): it
+  takes a Cloudflare service-token JWT plus the Shortcut's own `drops_` token, and can only add
+  one feed item; give it no second route. Authenticate before touching the database.
 - **Every route on listener T requires a device token** (only `/client/…` and
   `POST /api/v1/enroll` are exempt); who is asking comes from the socket that accepted the
   request and its token, never from a header.

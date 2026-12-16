@@ -110,7 +110,8 @@ Set-up is in [`docs/SETUP.md`](docs/SETUP.md), Part J.
   notification, and the item stays in the feed. The receipt reads "Sent to <name> as a
   notification." A phone with notifications off says "Notifications are off on this device" in the
   picker. **Settings**, **Phones, tablets and browsers** removes a lost or replaced phone, and its
-  notifications with it.
+  notifications with it; installed again, it can take its old name. An Android tablet whose
+  Chrome asks for the desktop site is still listed as a tablet.
 - **Share from other Android apps.** Choose **Drop** in the share sheet. Drop opens with a card,
   **Shared to Drop**; **Add to feed** puts it in the feed, **Discard** throws it away. Nothing is
   sent before you tap.
@@ -118,8 +119,9 @@ Set-up is in [`docs/SETUP.md`](docs/SETUP.md), Part J.
   photo or file, a web page as a link, text), up to 99 MB each. It needs a Cloudflare service
   token and a Drop token, both from **Settings**, **Share from other apps**; the steps are in
   SETUP J4 and J5. It only adds to the feed.
-- **Save to Photos.** On a phone, **Save** on a card hands the file to the share sheet, where an
-  iPhone offers **Save Image**.
+- **Save to Photos.** On an iPhone or iPad, **Save** on a card hands the file to the share sheet,
+  which offers **Save Image**; if the share sheet refuses the file twice, **Save** becomes an
+  ordinary download. On Android, **Save** downloads the file, as on a computer.
 
 ### Settings
 
