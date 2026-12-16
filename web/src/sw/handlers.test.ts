@@ -370,6 +370,24 @@ test("shape_and_click_target", () => {
   expect(clickTarget(null, ORIGIN)).toBe(ORIGIN + "/");
 });
 
+test("shape_reads_app_badge", () => {
+  const navigate = `${ORIGIN}/#/`;
+  const push = (app_badge: unknown) => ({ web_push: 8030, notification: { title: "Drop", navigate, app_badge } });
+  expect(shapeNotification(push("2"))?.badge).toBe(2);
+  expect(shapeNotification(push("0"))?.badge).toBe(0);
+  expect(shapeNotification(push("999999"))?.badge).toBe(999999);
+  expect(shapeNotification(push("2"))?.options).toEqual({ data: { navigate } });
+});
+
+test("shape_ignores_bad_badge", () => {
+  const navigate = `${ORIGIN}/#/`;
+  for (const app_badge of ["-1", "1e9", "9999999", 3, "", " 2", "2 ", "0x1", "1.5", "٣", null, undefined, ["2"]]) {
+    const shaped = shapeNotification({ web_push: 8030, notification: { title: "Drop", navigate, app_badge } });
+    expect(shaped?.title).toBe("Drop"); // the notification is still shown
+    expect(shaped).not.toHaveProperty("badge");
+  }
+});
+
 test("a notification click focuses an open window and navigates it, or opens one", async () => {
   const win = { url: ORIGIN + "/", focus: vi.fn(async () => {}), navigate: vi.fn(async () => {}) };
   const clients = { matchAll: vi.fn(async () => [win]), openWindow: vi.fn(async () => null) };

@@ -257,6 +257,45 @@ a.text-btn:hover,
   cursor: default;
 }
 
+/* M6: notification choices */
+/* Under the switch while it is on: what this device is told about, one native checkbox a row,
+   each row at least the control height (44 px on the phone) and its words part of the target. */
+.push-prefs {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.push-prefs-legend {
+  padding: 0;
+  font-size: 14px;
+}
+
+.push-pref {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--control-height);
+  cursor: pointer;
+}
+
+.push-pref input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: inherit;
+}
+
+.push-pref:has(input[aria-disabled="true"]) {
+  color: var(--muted);
+  cursor: default;
+}
+
 /* A text field or select is outlined in the muted colour, never the border colour. */
 .field {
   min-width: 0;

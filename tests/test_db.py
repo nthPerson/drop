@@ -246,7 +246,7 @@ def test_0005_suffixes_a_device_named_like_the_connector(tmp_path, monkeypatch):
     # An existing pin is not the connector's.
     rows = c.execute("SELECT pinned_at, pinned_by_device_id FROM items").fetchall()
     assert [(r[0] is not None, r[1]) for r in rows] == [(True, None)]
-    assert c.execute("PRAGMA table_info(devices)").fetchall()[-1]["name"] == "token_created_at"
+    assert "token_created_at" in {r["name"] for r in c.execute("PRAGMA table_info(devices)")}
     # One connector row, never two; the name is now free for it.
     c.execute("INSERT INTO devices (id, name, kind, created_at) VALUES"
               " (?, 'Claude (claude.ai)', 'connector', '2026-12-15T00:00:00Z')", (new_id(),))
@@ -316,4 +316,27 @@ def test_0007_suffixes_a_device_named_like_the_shortcut(tmp_path, monkeypatch):
     names = {r["id"]: r["name"] for r in c.execute("SELECT id, name FROM devices")}
     assert names == {named: f"iphone Shortcut ({named})",
                      short: f"IPHONE SHORTCUT ({named[-4:]})"}
+    c.close()
+
+
+def test_0008_adds_push_prefs_defaulting_on(tmp_path, monkeypatch):
+    from drop.server import db
+
+    every = db._migration_files()
+    c = db.connect(tmp_path / "p.db")
+    monkeypatch.setattr(db, "_migration_files", lambda: [m for m in every if m[0] <= 7])
+    assert db.migrate(c) == 7
+    phone = _add_device(c, "iPhone", "phone")
+    monkeypatch.setattr(db, "_migration_files", lambda: every)
+    assert db.migrate(c) == max(v for v, _ in every)
+    row = c.execute("SELECT push_arrivals, push_problems FROM devices WHERE id = ?",
+                    (phone,)).fetchone()
+    assert tuple(row) == (1, 1)
+    # A row made after the migration without naming them is on too, and neither takes NULL.
+    later = _add_device(c, "Laptop browser")
+    assert tuple(c.execute("SELECT push_arrivals, push_problems FROM devices WHERE id = ?",
+                           (later,)).fetchone()) == (1, 1)
+    import sqlite3
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute("UPDATE devices SET push_arrivals = NULL WHERE id = ?", (phone,))
     c.close()

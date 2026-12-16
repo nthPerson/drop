@@ -56,7 +56,7 @@ export function Settings({ me, devices, devicesError, onRetryDevices, onRenamed,
               onDeviceChanged={onDeviceChanged}
             />
           )}
-          <Notifications agentNotifies={agentNotifies} />
+          <Notifications kind={kind} agentNotifies={agentNotifies} />
           {!isStandalone() && <Install />}
         </section>
         <AddMachine />

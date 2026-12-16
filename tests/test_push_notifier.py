@@ -1,4 +1,5 @@
 import asyncio
+import json
 import threading
 import time
 from contextlib import contextmanager
@@ -11,6 +12,7 @@ from test_push import Stub, Sub
 from drop.common.timeutil import now_utc
 from drop.server import db, push
 from drop.server import deliveries as dl
+from drop.server import webpush as W
 from drop.server.events import EventLog
 from drop.server.sweeper import sweep
 
@@ -232,3 +234,95 @@ def test_notifies_is_read_only_from_a_machines_own_state(settings, conn, dclient
                      ('{"notifies": true}', phone.headers["X-Drop-Device"]))
     posts = _since(settings, conn, lambda: _send(dclient, phone.headers["X-Drop-Device"]))
     assert [u for u, _ in posts] == [sub.endpoint]
+
+
+# --- notification choices and the badge (M6) -----------------------------------------------
+
+
+def _prefs(c, **prefs):
+    r = c.put("/api/v1/push/prefs", json=prefs)
+    assert r.status_code == 200, r.text
+
+
+def _fail(conn, item, target):
+    events, did = EventLog(conn), item["deliveries"][0]["id"]
+    _, claim_id = dl.claim(conn, events, did, target, now_utc())
+    dl.fail(conn, events, did, target, claim_id, "disk_full", "The disk is full.", now_utc())
+
+
+def test_arrivals_off_phone_gets_no_notify_push(settings, conn, dclient, phone):
+    _subscribe(phone)
+    _prefs(phone, arrivals=False)
+    assert _since(settings, conn, lambda: _send(dclient, phone.headers["X-Drop-Device"])) == []
+
+
+def test_problems_off_requester_gets_no_failed_push(settings, conn, phone, machine):
+    _subscribe(phone)
+    _prefs(phone, problems=False)
+    item = _send(phone, machine.device["id"], mode="folder")
+    assert _since(settings, conn, lambda: _fail(conn, item, machine.device["id"])) == []
+
+
+def test_problems_off_requester_gets_no_expired_push(settings, conn, blobs, phone, machine):
+    _subscribe(phone)
+    _prefs(phone, problems=False)
+    _send(phone, machine.device["id"])
+    assert _since(settings, conn, lambda: sweep(
+        conn, blobs, EventLog(conn), now_utc() + timedelta(days=31))) == []
+
+
+def test_arrivals_off_does_not_stop_problems(settings, conn, blobs, dclient, phone, machine):
+    sub = _subscribe(phone)
+    _prefs(phone, arrivals=False)
+    item = _send(phone, machine.device["id"], mode="folder")
+    ((url, content),) = _since(settings, conn, lambda: _fail(conn, item, machine.device["id"]))
+    assert (url, sub.read(content)["notification"]["title"]) == (sub.endpoint, "Delivery failed")
+    _send(phone, machine.device["id"])
+    ((_, content),) = _since(settings, conn, lambda: sweep(
+        conn, blobs, EventLog(conn), now_utc() + timedelta(days=31)))
+    assert sub.read(content)["notification"]["title"] == "Not delivered"
+
+
+def test_problems_off_does_not_stop_arrivals(settings, conn, dclient, phone):
+    sub = _subscribe(phone)
+    _prefs(phone, problems=False)
+    ((url, _),) = _since(settings, conn, lambda: _send(dclient, phone.headers["X-Drop-Device"]))
+    assert url == sub.endpoint
+
+
+def test_arrivals_on_still_skips_a_notifying_machine(app, settings, conn, dclient, machine,
+                                                     mclient):
+    with _client(app, machine.device["id"]) as adopted:
+        _subscribe(adopted)
+        _prefs(adopted, arrivals=True, problems=True)
+    _agent_state(mclient, notifies=True)
+    assert _since(settings, conn, lambda: _send(dclient, machine.device["id"])) == []
+
+
+def test_notify_payload_carries_unread_badge(settings, conn, dclient, phone):
+    sub, to = _subscribe(phone), phone.headers["X-Drop-Device"]
+    _send(dclient, to, text="first")
+    ((_, content),) = _since(settings, conn, lambda: _send(dclient, to, text="second"))
+    raw = W.decrypt(content, sub.private, sub.auth)
+    assert b'"app_badge":"2"' in raw
+    assert sub.read(content)["notification"]["app_badge"] == "2"
+
+
+def test_failed_push_carries_the_requesters_own_badge(settings, conn, phone, machine):
+    sub = _subscribe(phone)
+    item = _send(phone, machine.device["id"], mode="folder")
+    ((_, content),) = _since(settings, conn, lambda: _fail(conn, item, machine.device["id"]))
+    assert sub.read(content)["notification"]["app_badge"] == "0"
+
+
+def test_badge_survives_body_cut():
+    notice = push.Notice(title="T" * 2000, body="B" * 9000, path="/#/", tag="t", ttl=60,
+                         urgency="normal", badge=7)
+    data = push.payload(notice, "https://drop.test")
+    n = json.loads(data)["notification"]
+    assert len(data) <= W.MAX_PLAINTEXT
+    assert (n["app_badge"], n["body"].endswith(push.ELLIPSIS)) == ("7", True)
+    # Without a badge there is no member at all.
+    plain = json.loads(push.payload(push.Notice(title="T", body="B", path="/#/", tag="t", ttl=60,
+                                                urgency="normal"), "https://drop.test"))
+    assert "app_badge" not in plain["notification"]
