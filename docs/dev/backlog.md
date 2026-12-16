@@ -551,10 +551,12 @@ From the re-review of M5's final fix wave:
   wait for health.
 - Search: on SQLite 3.46 (the production image's) an index that lost `_data` rows cannot be
   opened, so it cannot be dropped and rebuilt: every start logs `search index unavailable` and
-  search stays on `like`, correct but slower. By hand, with the app stopped, Python's `sqlite3`
-  in the app image can replace the rows of `item_search_v1_data` with those of a new FTS5 table
-  of the same definition and then drop `item_search_v1`; the next start rebuilds it (verified on
-  3.46.1 and 3.50.4 in a scratch database, not on the host).
+  search stays on `like`, correct but slower. It can be repaired by hand (verified on 3.46.1 in
+  a scratch database, not on the host): with the app stopped and a copy of `drop.db` made first,
+  Python's `sqlite3` in the app image, in one transaction, creates a scratch FTS5 table of the
+  same definition, replaces the rows of `item_search_v1_data` with the scratch table's `_data`
+  rows, drops `item_search_v1`, and drops the scratch table; the next start rebuilds the index.
+  Making the start do this itself is the better fix.
 - Zip: no test covers the zip64 forms of the length (lower `zipfile.ZIP64_LIMIT` with
   `monkeypatch`). `_blob_has_size` reaches around `BlobStore` with `os.stat`. A first file name
   near 200 characters cuts the middle of " and N more". Closing an abandoned archive builds its
