@@ -103,6 +103,7 @@ class Machine:
         self.reg = FakeRegistry(self.events, watch=self.cfg / "desktop" / "installed.json")
         self.launched: list[list[str]] = []
         self.closed: list[str] = []
+        self.on_agent_start = None  # called when the agent is launched (its first refresh)
 
     @property
     def python(self) -> Path:
@@ -131,6 +132,8 @@ class Machine:
     def launch(self, argv, **kw):
         self.events.append(("launch", argv[3:5]))
         self.launched.append([str(a) for a in argv])
+        if list(argv[3:5]) == ["drop.cli", "agent"] and self.on_agent_start is not None:
+            self.on_agent_start()
 
     def post_close(self, window_class):
         self.events.append(("post_close", window_class))
@@ -151,3 +154,22 @@ def devices(machine: Machine, *names: str) -> list[dict]:
     return [{"id": machine.device_id, "name": "lark-dev", "kind": "machine"},
             {"id": new_id(), "name": "phone", "kind": "phone"},
             *({"id": new_id(), "name": n, "kind": "machine"} for n in names)]
+
+
+class UndecodableRun(FakeRun):
+    """PowerShell failing from its `fail_from`-th call on, its error in the OEM code page (a
+    `C:\\Users\\M\u00fcller` path in cp850), decoded as `subprocess.run` would decode it with
+    the arguments it was given."""
+
+    def __init__(self, events: list | None = None, fail_from: int = 0):
+        super().__init__(events)
+        self.fail_from = fail_from
+
+    def __call__(self, argv, **kw):
+        if len(self.scripts) < self.fail_from:
+            return super().__call__(argv, **kw)
+        self.scripts.append(argv[4])
+        raw = "Cannot save C:\\Users\\M\u00fcller\\Drop.lnk".encode("cp850")
+        stderr = raw.decode(kw.get("encoding") or "cp1252", kw.get("errors") or "strict") \
+            if kw.get("text") else raw
+        return subprocess.CompletedProcess(argv, 1, "", stderr)

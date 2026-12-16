@@ -10,6 +10,7 @@ SendTo folder; nothing else in that folder is ever touched."""
 from __future__ import annotations
 
 import logging
+import ntpath
 import os
 import subprocess
 import sys
@@ -18,9 +19,11 @@ from pathlib import Path
 
 from drop.agent.service import ShortcutSpec, StartupService
 from drop.common.destinations import MACHINE_NAME
+from drop.common.fsops import is_link_like
 from drop.desktop.install import (
     MAX_SENDTO_MACHINES,
     Layout,
+    manifest_lock,
     read_manifest,
     recorded_shortcuts,
     write_manifest,
@@ -28,6 +31,10 @@ from drop.desktop.install import (
 )
 
 log = logging.getLogger("drop.desktop.sendto")
+
+# The agent calls `refresh` on its own thread: it waits this long at most for the manifest's lock
+# (`install.manifest_lock`), then skips the round; the next machine list tries again.
+REFRESH_WAIT_S = 1.0
 
 
 def machine_names(devices: list[dict], self_id: str) -> list[str]:
@@ -68,9 +75,10 @@ def refresh(devices: list[dict], self_id: str, manifest_path: Path,
     """Brings the Send to shortcuts in line with `devices`. Nothing happens (`run` is not
     called) when the wanted names are the recorded ones and their files exist. Otherwise it
     records the new list first, removes recorded shortcuts no longer wanted, and writes the
-    missing ones in one script per twelve. A file of a wanted name that the manifest does not
-    list is someone else's: it is neither written over nor recorded. False when something failed (logged by type); the
-    next machine list tries again. Never raises."""
+    missing ones in one script per twelve, all under the manifest's lock (`REFRESH_WAIT_S`). A
+    file of a wanted name that the manifest does not list is someone else's: it is neither
+    written over nor recorded. False when something failed or the lock stayed busy (logged by
+    type); the next machine list tries again. Never raises."""
     try:
         return _refresh(devices, self_id, Path(manifest_path), run,
                         os.environ if environ is None else environ,
@@ -83,14 +91,28 @@ def refresh(devices: list[dict], self_id: str, manifest_path: Path,
 def _refresh(devices: list[dict], self_id: str, manifest_path: Path,
              run: Callable[..., subprocess.CompletedProcess], environ: Mapping[str, str],
              python: Path) -> bool:
+    folder = manifest_path.parent
+    if is_link_like(folder) or not manifest_path.is_file():
+        return True  # not installed (or not by Drop): nothing to keep current
+    with manifest_lock(folder, REFRESH_WAIT_S) as locked:
+        if not locked:
+            log.info("send to refresh skipped: the manifest is busy")
+            return False
+        return _refresh_locked(devices, self_id, manifest_path, run, environ, python)
+
+
+def _refresh_locked(devices: list[dict], self_id: str, manifest_path: Path,
+                    run: Callable[..., subprocess.CompletedProcess],
+                    environ: Mapping[str, str], python: Path) -> bool:
     manifest = read_manifest(manifest_path)
     if manifest.get("send_to") is not True:
         return True
     layout = Layout.build(manifest_path.parent.parent, environ, python,
                           token_file=manifest.get("token_store") == "file")
-    want = wanted(devices, self_id, layout)
+    want = {ntpath.normcase(name): spec for name, spec in wanted(devices, self_id,
+                                                                  layout).items()}
     recorded = recorded_shortcuts(manifest)
-    ours = {p.name: text for text in recorded
+    ours = {ntpath.normcase(p.name): text for text in recorded
             if (p := layout.known(text, (layout.sendto,))) is not None}
     # A shortcut of that name that Drop did not record was made by someone else: left alone.
     mine = {name: spec for name, spec in want.items()

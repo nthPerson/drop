@@ -17,13 +17,15 @@ from __future__ import annotations
 
 import json
 import logging
+import ntpath
 import os
 import re
 import shutil
 import subprocess
 import time
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -41,6 +43,7 @@ from drop.agent.service import (
     shortcuts_script,
 )
 from drop.cli.errors import EXIT_REFUSED, EXIT_USAGE, CliError
+from drop.common.destinations import MACHINE_NAME
 from drop.common.fsops import is_link_like, write_atomically
 from drop.desktop import icons
 
@@ -49,6 +52,9 @@ log = logging.getLogger("drop.desktop.install")
 MANIFEST_VERSION = 1
 DESKTOP_DIR, MANIFEST = DESKTOP_MANIFEST
 MAX_MANIFEST_BYTES = 1024 * 1024
+# Every update of the manifest (install, uninstall, the agent's refresh) holds this lock.
+MANIFEST_LOCK = "installed.lock"
+MANIFEST_WAIT_S = 30.0  # install and uninstall; the agent waits `sendto.REFRESH_WAIT_S`
 ICO_NAME, PNG_NAME = "drop.ico", "drop.png"
 DEFAULT_HOTKEY = "CTRL+ALT+D"
 HOTKEY = re.compile(r"(?i)(ctrl\+alt|ctrl\+shift|alt\+shift|ctrl\+alt\+shift)\+"
@@ -64,6 +70,12 @@ SENDTO_FEED_LNK = SENDTO_PREFIX + "the feed.lnk"
 MAX_SENDTO_MACHINES = 32
 AGAIN_HINT = "Run drop install again; drop uninstall removes what was written."
 _DETACHED = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+
+
+def path_key(path: object) -> str:
+    """`path` as Windows compares paths (case and separators ignored, `.` and `..` resolved):
+    the same on Linux, where the tests run."""
+    return ntpath.normcase(ntpath.normpath(str(path)))
 
 
 def parse_hotkey(keys: str) -> str:
@@ -139,10 +151,11 @@ class Layout:
         if not appdata:
             raise CliError("no_startup_folder", "APPDATA is not set, so Drop cannot find the "
                            "Start Menu.", exit_code=EXIT_REFUSED)
-        windows = Path(appdata) / "Microsoft" / "Windows"
+        windows = Path(os.path.normpath(appdata)) / "Microsoft" / "Windows"
         if token_file is None:
             token_file = environ.get("DROP_TOKEN_STORE") == "file"
-        return cls(service.config_dir, service.target, service.workdir, service.startup_dir,
+        return cls(service.config_dir, service.target, service.workdir,
+                   Path(os.path.normpath(service.startup_dir)),
                    windows / "Start Menu" / "Programs" / "Drop", windows / "SendTo", token_file)
 
     @property
@@ -183,19 +196,34 @@ class Layout:
                          ["send", *self.cfg_args, "--to", machine, "--"],
                          f"Send to {machine} through Drop")
 
+    def own_name(self, folder: Path, name: str) -> bool:
+        """Whether `name` is one Drop gives a shortcut in `folder`: `Drop agent.lnk` and
+        `Drop tray.lnk` in Startup, `Drop.lnk` and `Drop clip.lnk` in `Programs\\Drop`,
+        `Drop → the feed.lnk` and `Drop → <MACHINE_NAME>.lnk` in SendTo."""
+        key, where = ntpath.normcase(name), path_key(folder)
+        names = {path_key(self.startup): (SHORTCUT_NAME, TRAY_LNK),
+                 path_key(self.programs): (FEED_LNK, CLIP_LNK),
+                 path_key(self.sendto): (SENDTO_FEED_LNK,)}.get(where, ())
+        if key in {ntpath.normcase(n) for n in names}:
+            return True
+        prefix = ntpath.normcase(SENDTO_PREFIX)
+        return (where == path_key(self.sendto) and key.startswith(prefix) and key.endswith(".lnk")
+                and MACHINE_NAME.fullmatch(key[len(prefix):-len(".lnk")]) is not None)
+
     def known(self, recorded: object, folders: Sequence[Path] | None = None) -> Path | None:
-        """`recorded` as a path Drop may delete: a `.lnk` directly inside one of `folders` (the
-        Startup, `Programs\\Drop` and SendTo folders), named plainly; else None."""
-        if not isinstance(recorded, str) or not recorded.casefold().endswith(".lnk"):
+        """`recorded` as a path Drop may delete: directly inside one of `folders` (the Startup,
+        `Programs\\Drop` and SendTo folders) and named as Drop names its shortcut there
+        (`own_name`); else None. Folders are compared as Windows compares them."""
+        if not isinstance(recorded, str) or "\x00" in recorded:
             return None
         path = Path(recorded)
-        name = path.name
-        if (not path.is_absolute() or ".." in path.parts or ":" in name or "\x00" in recorded
-                or name in ("", ".lnk")):
+        if not path.is_absolute() or ".." in path.parts or ":" in path.name:
             return None
-        parent = os.path.normcase(os.path.normpath(str(path.parent)))
-        allowed = {os.path.normcase(os.path.normpath(str(f))) for f in (folders or self.folders)}
-        return path if parent in allowed else None
+        parent = path_key(path.parent)
+        for folder in folders or self.folders:
+            if path_key(folder) == parent and self.own_name(folder, path.name):
+                return path
+        return None
 
 
 def protocol_command(layout: Layout) -> str:
@@ -227,8 +255,9 @@ class Plan:
     def manifest(self, also: Sequence[str] = ()) -> dict[str, Any]:
         """The manifest; `also` keeps shortcuts an earlier install recorded until they are
         gone."""
+        shortcuts = {path_key(p): p for p in reversed([*self.paths, *also])}
         return {"version": MANIFEST_VERSION,
-                "shortcuts": list(dict.fromkeys([*self.paths, *also])),
+                "shortcuts": list(reversed(shortcuts.values())),
                 "send_to": self.send_to, "hotkey": self.hotkey,
                 "registry": [f"HKCU\\{key}" for key in REGISTRY_KEYS],
                 "token_store": "file" if self.layout.token_file else None}
@@ -298,6 +327,31 @@ def write_manifest(path: Path, manifest: Mapping[str, Any]) -> None:
     write_atomically(path, json.dumps(manifest, ensure_ascii=False, indent=1) + "\n")
 
 
+@contextmanager
+def manifest_lock(desktop_dir: Path, wait_s: float,
+                  sleep: Callable[[float], None] = time.sleep) -> Iterator[bool]:
+    """Holds `<desktop_dir>/installed.lock` (`AgentLock`, as the agent's and the tray's locks)
+    for one read-modify-write of the manifest; yields False, holding nothing, when another
+    process keeps it past `wait_s`."""
+    lock = AgentLock(desktop_dir / MANIFEST_LOCK)
+    deadline = time.monotonic() + wait_s
+    while not lock.acquire():
+        if time.monotonic() >= deadline:
+            yield False
+            return
+        sleep(0.05)
+    try:
+        yield True
+    finally:
+        lock.release()
+
+
+def _busy() -> CliError:
+    return CliError("busy", "Another drop install, drop uninstall or the agent kept Drop's "
+                    "desktop manifest busy.", exit_code=EXIT_REFUSED,
+                    hint="Run the command again in a moment.")
+
+
 def _write_bytes(path: Path, data: bytes) -> None:
     tmp = path.with_name(f".{path.name}.new")
     tmp.write_bytes(data)
@@ -324,8 +378,8 @@ def write_shortcuts(run: Callable[..., subprocess.CompletedProcess], powershell:
         script = shortcuts_script(specs[start:start + MAX_SHORTCUTS_PER_SCRIPT])
         try:
             done = run([powershell, "-NoProfile", "-NonInteractive", "-Command", script],
-                       cwd=system_dir, capture_output=True, text=True, check=False,
-                       creationflags=CREATE_NO_WINDOW)
+                       cwd=system_dir, capture_output=True, text=True, errors="replace",
+                       check=False, creationflags=CREATE_NO_WINDOW)  # the OEM code page
         except OSError:
             return False
         if done.returncode != 0:
@@ -380,8 +434,20 @@ def install(config_dir: Path, environ: Mapping[str, str], seams: Seams, *, devic
         raise CliError("no_service", f"Drop cannot find {layout.target}, which runs the desktop "
                        "without a window.", exit_code=EXIT_REFUSED)
     folder = _desktop_dir(layout)
-    earlier = [p for p in recorded_shortcuts(read_manifest(layout.manifest)) if layout.known(p)]
-    write_manifest(layout.manifest, the_plan.manifest(also=earlier))  # first: undo needs it
+    with manifest_lock(folder, MANIFEST_WAIT_S, seams.sleep) as locked:
+        if not locked:
+            raise _busy()
+        earlier = [p for p in recorded_shortcuts(read_manifest(layout.manifest))
+                   if layout.known(p)]
+        # A Send to shortcut of Drop's name that the manifest does not list is someone else's
+        # (as `sendto.refresh` judges): neither written over nor recorded. One that an earlier,
+        # failed install recorded is replaced.
+        recorded = {path_key(p) for p in earlier}
+        the_plan = replace(the_plan, shortcuts=tuple(
+            s for s in the_plan.shortcuts
+            if path_key(Path(str(s.lnk)).parent) != path_key(layout.sendto)
+            or path_key(s.lnk) in recorded or not Path(str(s.lnk)).exists()))
+        write_manifest(layout.manifest, the_plan.manifest(also=earlier))  # first: undo needs it
     try:
         _write_bytes(folder / ICO_NAME, icons.app_ico())
         _write_bytes(folder / PNG_NAME, icons.asset("drop-256.png"))
@@ -403,15 +469,23 @@ def install(config_dir: Path, environ: Mapping[str, str], seams: Seams, *, devic
     layout.programs.mkdir(parents=True, exist_ok=True)
     if not write_shortcuts(seams.run, powershell, system_dir, the_plan.shortcuts):
         raise _failed("shortcut_failed", "the shortcuts")
-    kept = set(the_plan.paths)
-    for text in earlier:
-        path = layout.known(text)
-        if path is not None and text not in kept:
-            try:
-                path.unlink(missing_ok=True)
-            except OSError as error:
-                log.warning("old shortcut not removed (%s)", type(error).__name__)
-    write_manifest(layout.manifest, the_plan.manifest())
+    with manifest_lock(folder, MANIFEST_WAIT_S, seams.sleep) as locked:
+        if not locked:
+            raise _busy()
+        # The agent started above may have refreshed Send to meanwhile: what it recorded, and
+        # that exists, stays recorded (it removes what it no longer wants itself).
+        fresh = recorded_shortcuts(read_manifest(layout.manifest)) if send_to else []
+        theirs = [p for p in fresh
+                  if layout.known(p, (layout.sendto,)) is not None and Path(p).is_file()]
+        kept = {path_key(p) for p in [*the_plan.paths, *theirs]}
+        for text in earlier:
+            path = layout.known(text)
+            if path is not None and path_key(text) not in kept:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as error:
+                    log.warning("old shortcut not removed (%s)", type(error).__name__)
+        write_manifest(layout.manifest, the_plan.manifest(also=theirs))
     tray = start_tray(layout, environ, seams.launch)
     count = len(the_plan.paths)
     return {"installed": True, "shortcuts": count, "send_to": send_to, "hotkey": hotkey,
@@ -441,16 +515,22 @@ def uninstall(config_dir: Path, environ: Mapping[str, str], seams: Seams, *,
                                  environ=environ, python=seams.python, desktop=False)
     agent = service.uninstall()
     removed = 0
-    for text in recorded_shortcuts(read_manifest(layout.manifest)):
-        path = layout.known(text)
-        if path is None:
-            continue
-        try:
-            if path.is_file() or is_link_like(path):
-                path.unlink()
-                removed += 1
-        except OSError as error:
-            log.warning("shortcut not removed (%s)", type(error).__name__)
+    desktop = layout.desktop_dir
+    if desktop.is_dir() and not is_link_like(desktop):  # a linked one is not Drop's
+        with manifest_lock(desktop, MANIFEST_WAIT_S, seams.sleep) as locked:
+            if not locked:
+                raise _busy()
+            for text in recorded_shortcuts(read_manifest(layout.manifest)):
+                path = layout.known(text)
+                if path is None:
+                    continue
+                try:
+                    if path.is_file() or is_link_like(path):
+                        path.unlink()
+                        removed += 1
+                except OSError as error:
+                    log.warning("shortcut not removed (%s)", type(error).__name__)
+            layout.manifest.unlink(missing_ok=True)  # gone before the lock is let go
     registry_failed = False
     for key in REGISTRY_KEYS:
         try:

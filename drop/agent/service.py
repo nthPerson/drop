@@ -479,7 +479,8 @@ class StartupService:
                                          PureWindowsPath(self.workdir))
         try:
             done = self.run([powershell, "-NoProfile", "-NonInteractive", "-Command", script],
-                            cwd=system_dir, capture_output=True, text=True, check=False)
+                            cwd=system_dir, capture_output=True, text=True,
+                            errors="replace", check=False)  # errors: the OEM code page
         except FileNotFoundError:
             done = None
         if done is None or done.returncode != 0:

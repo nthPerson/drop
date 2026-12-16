@@ -1194,3 +1194,18 @@ def test_service_install_keeps_desktop_after_drop_install(agent_cli, enrolled_cl
     assert r.code == 0, r
     assert started[0][-1] == "--desktop"
     assert "--desktop'" in calls[0][-1]  # the shortcut's Arguments end with it
+
+
+def test_a_powershell_error_in_the_oem_code_page_is_shortcut_failed(tmp_path):
+    """M5 fix round 1: PowerShell 5.1 writes its errors in the OEM code page (a `Müller` path
+    in cp850 holds 0x81, undefined in cp1252); they never crash `install`."""
+    raw = "Cannot save C:\\Users\\M\u00fcller\\Drop agent.lnk".encode("cp850")
+
+    def run(argv, **kw):
+        stderr = raw.decode(kw.get("encoding") or "cp1252", kw.get("errors") or "strict") \
+            if kw.get("text") else raw
+        return subprocess.CompletedProcess(argv, 1, "", stderr)
+
+    with pytest.raises(CliError) as e:
+        _startup(tmp_path, run=run).install()
+    assert (e.value.code, e.value.exit_code) == ("shortcut_failed", 5)
