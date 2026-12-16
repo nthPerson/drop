@@ -51,6 +51,10 @@ def _migration_files() -> list[tuple[int, str]]:
 
 
 def migrate(conn: sqlite3.Connection) -> int:
+    """Apply the numbered migrations not yet applied, then bring the search index in step with
+    the items (`search.ensure_index`, which never fails the start). Returns the schema version."""
+    from drop.server import search  # search uses tx, from this module
+
     conn.execute(
         "CREATE TABLE IF NOT EXISTS schema_version "
         "(version INTEGER PRIMARY KEY, applied_at TEXT)"
@@ -72,6 +76,7 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute("ROLLBACK")
             raise
         current = version
+    search.ensure_index(conn)
     return current
 
 

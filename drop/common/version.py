@@ -10,6 +10,8 @@ except PackageNotFoundError:  # running from a source tree that was never instal
 
 # The oldest server that takes deliveries to a machine (`--to`, `drop deliver`, `drop status`).
 MIN_DELIVERY_SERVER_VERSION = "0.3.0"
+# The oldest server that answers `GET /items?q=` (`drop ls --search`); an older one ignores `q`.
+MIN_SEARCH_SERVER_VERSION = "0.7.0"
 
 _VERSION = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)")
 
