@@ -554,7 +554,7 @@ def test_failed_repair_changes_nothing_and_runs_on_like(conn, settings, post, mo
         with caplog.at_level(logging.INFO, logger="drop.search"):
             db.migrate(restarted)
         assert search.mode() == "like" and not restarted.in_transaction
-        # The shadow tables it dropped before the failure are back: the repair is one transaction.
+        # What it dropped before the failure is back: the repair is one transaction.
         after = restarted.execute("SELECT type, name, sql FROM sqlite_master ORDER BY name")
         assert [tuple(r) for r in after] == [tuple(r) for r in before]
         assert _schema(restarted) == others
@@ -563,7 +563,7 @@ def test_failed_repair_changes_nothing_and_runs_on_like(conn, settings, post, mo
         assert {it["id"] for it in page} == set(everything)
     finally:
         restarted.close()
-    assert "OperationalError" in caplog.text
+    assert "search index unavailable (" in caplog.text  # the error's type, which SQLite varies
     _no_sqlite_text(caplog, "loremword")
 
 
@@ -637,3 +637,25 @@ def test_foreign_table_is_left_alone_without_fts5(conn, post, monkeypatch):
     assert search.mode() == "like"
     assert found(conn, "omicronword") == {a}
     assert [tuple(r) for r in conn.execute(f"SELECT x FROM {search.TABLE}")] == [("kept",)]
+
+
+@needs_fts
+@pytest.mark.parametrize("damage", [*_DAMAGE, "config dropped"])
+def test_damaged_index_never_fails_a_create_over_http(conn, events, post, dclient, monkeypatch,
+                                                      damage):
+    """As in production: each request has its own connection, which opens the damaged table
+    afresh. On some SQLite versions a statement after `ROLLBACK TO` the index's savepoint still
+    fails, so the whole transaction must go."""
+    _corpus(conn, post, monkeypatch)
+    conn.executescript(_DAMAGE.get(damage, f"DROP TABLE {search.TABLE}_config"))
+    made = []
+    for k in range(5):
+        r = dclient.post("/api/v1/items", json={"kind": "text", "text": f"freshword{k} here"})
+        assert r.status_code == 201, (k, r.status_code)
+        made.append(r.json()["id"])
+    for k, item_id in enumerate(made):
+        assert conn.execute("SELECT count(*) FROM items WHERE id = ?", (item_id,)).fetchone()[0] == 1
+        assert [e["type"] for e in events.since(0) if e["item_id"] == item_id] == ["item.created"]
+        page = dclient.get("/api/v1/items", params={"q": f"freshword{k}", "count": "true"}).json()
+        if damage != "idx emptied":  # its lookups find nothing until the next start
+            assert [i["id"] for i in page["items"]] == [item_id] and page["total"] == 1

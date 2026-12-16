@@ -13,10 +13,10 @@ fails: after damage, a rollback to a version that did not maintain it, or a rest
 A deleted item is never found in either mode: every list query also requires `deleted_at IS NULL`.
 
 The index is derived data: no fault in it may fail the write it follows. Each index write runs in
-a savepoint; on an error it is rolled back and the process gives the index up (`like` until the
-next start, whose check repairs it). When SQLite rolls back the caller's whole transaction with it
-(some corruption does), `IndexLost` asks the caller (`retry_without_index`) to run the write once
-more, now without the index. A search the index fails is answered once more on `LIKE`.
+a savepoint; on an error the process gives the index up (`like` until the next start, whose check
+repairs it) and `IndexLost` rolls back the caller's whole transaction, which the caller
+(`retry_without_index`) runs once more, now without the index. A search the index fails is
+answered once more on `LIKE`.
 """
 
 import logging
@@ -169,14 +169,15 @@ def _sound(conn: sqlite3.Connection) -> bool:
 def _drop(conn: sqlite3.Connection) -> None:
     """Drops the index and its shadow tables, nothing else; inside the caller's transaction.
     When FTS5 cannot open the table (its `_config` is gone or unreadable) it cannot drop it
-    either: its shadow tables go first, and a stand-in `_config` lets FTS5 open and drop it."""
+    either: a stand-in `_config` replaces only that one, and FTS5 then opens and drops it. (With
+    the other shadow tables gone too, SQLite 3.46 still cannot open it.) Some damage, such as lost
+    `_data` rows on SQLite 3.46, still refuses: the caller's transaction then rolls back."""
     try:
         conn.execute(f"DROP TABLE IF EXISTS {TABLE}")
     except sqlite3.DatabaseError:
         if not conn.in_transaction:
             raise
-        for suffix in _SHADOWS:
-            conn.execute(f"DROP TABLE IF EXISTS {TABLE}_{suffix}")
+        conn.execute(f"DROP TABLE IF EXISTS {TABLE}_config")
         conn.execute(f"CREATE TABLE {TABLE}_config (k PRIMARY KEY, v) WITHOUT ROWID")
         conn.execute(f"INSERT INTO {TABLE}_config (k, v) VALUES ('version', ?)", (_FORMAT,))
         conn.execute(f"DROP TABLE {TABLE}")
@@ -235,8 +236,9 @@ def give_up(exc: BaseException) -> None:
 
 def _write(conn: sqlite3.Connection, sql: str, params: tuple | list = ()) -> None:
     """One index write in its own savepoint, inside the caller's transaction. On an error the
-    savepoint is rolled back, the index given up, and the caller's write goes on; `IndexLost`
-    when the caller's transaction did not survive."""
+    index is given up and `IndexLost` ends the caller's transaction, to be run again without the
+    index: rolling back to the savepoint is not enough (on SQLite 3.50 a statement after it can
+    still fail on the damaged table, and some damage ends the transaction itself)."""
     try:
         conn.execute("SAVEPOINT search_index")
         conn.execute(sql, params)
@@ -247,11 +249,7 @@ def _write(conn: sqlite3.Connection, sql: str, params: tuple | list = ()) -> Non
         conn.execute("RELEASE search_index")
     except sqlite3.DatabaseError as exc:
         give_up(exc)
-        try:
-            conn.execute("ROLLBACK TO search_index")
-            conn.execute("RELEASE search_index")
-        except sqlite3.DatabaseError:
-            raise IndexLost from None
+        raise IndexLost from None
 
 
 def retry_without_index[T](write: Callable[[], T]) -> T:
