@@ -98,8 +98,8 @@ The bar above the feed (and above **Pinned**) has a search field, type chips and
   contains every one of them, in any order, ignoring case. A word is matched as typed, as a piece
   of text: `invo` finds "invoice", and `*`, `OR` and quotes mean nothing special. A search is up to
   200 characters and 8 words. The results keep feed order, newest first, and the bar says how many
-  there are ("1 item"). **Clear** brings the whole feed back where you left it, and so does
-  **Escape** in the field (the first press empties it). Press **/** anywhere outside the box where you write to jump to the search field.
+  there are ("1 item"). **Clear** brings the whole feed back where you left it. **Escape** in
+  the field empties the text only; a chip or a sender still filters until you press Clear. Press **/** anywhere outside the box where you write to jump to the search field.
 - **Chips.** **All**, **Text**, **Links**, **Images**, **Files** (pictures are files too) and
   **Folders**. The **From anyone** select lists the devices that exist now, with "iPhone Shortcut" for
   what the Shortcut adds; an item from a device that has been removed cannot be filtered by sender. A chip, a sender and a search combine: all of them must hold.

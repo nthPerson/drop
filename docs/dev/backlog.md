@@ -145,8 +145,8 @@ Windows desktop. Each milestone adds its own here as it lands.
 - [ ] M6 (0.7.0): search, filters, notification choices and badges are built and not deployed.
       After the deploy, reinstall the client wheel on every machine (`docs/SETUP.md` H6) and go
       through this list. Checks from a terminal first (the controller does them): the server's log
-      shows `search index: mode=fts rebuilt=True items=N ms=M` with M under 5,000, and
-      `rebuilt=False` after a restart; `drop ls --search WORD --json` lists a known item;
+      shows `search index: mode=fts rebuilt=True items=N ms=M repaired=False` with M under 5,000,
+      and `rebuilt=False` after a restart; `drop ls --search WORD --json` lists a known item;
       `drop ls --search '"' --json` exits 0 with no error; nine words exit 1 with `bad_q`; over
       T, `/api/v1/me` says `server.search` is `fts`. The zip length cannot be checked without
       Access: item 4 covers it.
@@ -160,7 +160,8 @@ Windows desktop. Each milestone adds its own here as it lands.
      notification. Tick it again: the next one comes.
   6. [ ] Badges. Send the iPhone two texts "To:" it. The Home Screen icon shows 2. Opening Drop
      and looking at both clears it. On a desktop, the tab reads "(2) Drop" until they are seen.
-     This also settles where WebKit reads the badge (see "Deferred from M6").
+     The badge's place in the push (`app_badge` inside `notification`, as a string) matches
+     webkit.org's "Meet Declarative Web Push"; what remains is seeing it on the iPhone.
 
 ## Decisions made during M1 that the owner may want to revisit
 
@@ -393,8 +394,9 @@ Tests (`tests/`):
   replaces a token made in another tab without asking. Reload the status before minting.
 - After a refused copy of the connector's token, "Copying did not work…" stays when a later copy
   succeeds (`Connector.tsx`, `copyFailed`).
-- ~~`drop_list`'s `query` scans every live text in full~~ (closed in M6: it uses the search index,
-  and is bounded only in `like` mode).
+- ~~`drop_list`'s `query` scans every live text in full~~ (closed in M6: it uses the search index
+  in `fts` mode; in `like` mode, and for a word under three characters, it still reads every live
+  text in full).
 - M logs a client that hangs up mid-body as an ERROR (`ClientDisconnect`, a 500 to nobody):
   catch it in `app_mcp._json_body` and log one INFO line.
 - `guards.JsonBodyLimit` gained `limit=` and `applies=` for M, which no longer uses it: restore
@@ -544,16 +546,28 @@ From the re-review of M5's final fix wave:
 
 - Search: `db.migrate` runs twice at every start, so the index check runs twice and logs twice.
   Since the final fix wave the check includes FTS5's integrity check, about two seconds for 70 MB
-  of text, so a start spends that twice.
+  of text, so a start spends that twice. Revisit the start check's cost before `drop.db` holds
+  about 200 MB of text: around 250 MB, a start that rebuilds the index nears the deploy's 60 s
+  wait for health.
+- Search: on SQLite 3.46 (the production image's) an index that lost `_data` rows cannot be
+  opened, so it cannot be dropped and rebuilt: every start logs `search index unavailable` and
+  search stays on `like`, correct but slower. By hand, with the app stopped, Python's `sqlite3`
+  in the app image can replace the rows of `item_search_v1_data` with those of a new FTS5 table
+  of the same definition and then drop `item_search_v1`; the next start rebuilds it (verified on
+  3.46.1 and 3.50.4 in a scratch database, not on the host).
 - Zip: no test covers the zip64 forms of the length (lower `zipfile.ZIP64_LIMIT` with
   `monkeypatch`). `_blob_has_size` reaches around `BlobStore` with `os.stat`. A first file name
   near 200 characters cuts the middle of " and N more". Closing an abandoned archive builds its
-  central directory on the event loop (about 10 ms at 10,000 entries).
+  central directory on the event loop (about 10 ms at 10,000 entries). Two test-quality points:
+  the "independent" `Zeros` cross-check in `test_zip_length_reads_no_blob_and_stays_small` runs
+  the same `_zip_parts`, so it cannot disagree with `zip_length`; and `b"y" not in sent` in the
+  aborted-zip test searches the header bytes too (assert on file `b`'s header offset instead).
 - Web: the `/` key also focuses search with Shift held (layouts that need Shift for the slash).
   The notification choices' checkboxes are drawn by the app, and nobody has seen them on a real
   iPhone. The scroll position kept under `hidden` was checked in Chromium only. Where WebKit
-  reads the badge (`notification.app_badge`) is unverified until the owner's item 6; moving it is
-  one line in `push.py`'s `_encode` plus `shapeNotification`.
+  reads the badge (`notification.app_badge`, as webkit.org's article has it) is still to be seen
+  on the iPhone (the owner's item 6); moving it is one line in `push.py`'s `_encode` plus
+  `shapeNotification`.
 - From M6's final review:
   - During a rollback to 0.6.1, a 0.7.0 tab's search shows every item: the old server ignores `q`
     and sends no `total`. Show the search field only when `me.server.search` is present (M2).

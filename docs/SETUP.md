@@ -1763,7 +1763,9 @@ All commands run in `/srv/drop-stack` on `lark-server`.
   sent, deleted or expired: the server logs `search index failed (DatabaseError); searching
   without it until the next start` (an `ERROR` line from `drop.search`), search carries on in
   `like` mode with the same answers, and the next start rebuilds the index (`repaired=True`).
-  Restart the app when convenient to get the faster search back.
+  Restart the app when convenient to get the faster search back. If a search misses an item you
+  know is there, restart the app too: damage that gives no error (lookups that find nothing) is
+  found by the start check, which rebuilds the index and logs `repaired=True`.
 - **Background work.** The server sweeps every 15 minutes (expiry, purge, blob collection) and
   writes one snapshot per UTC day, after 03:00 UTC.
 - **Quarantine.** A blob file that no database row refers to (and that is more than an hour old)
