@@ -16,8 +16,7 @@ lets Claude on the web, desktop and phone use the feed too.
 
 | | |
 | --- | --- |
-| **Works today (M0, M1, M2, M3, M4, M5)** | the server; the web app, in any desktop or phone browser; the `drop` command line on Linux and Windows; a Claude Code skill; an agent on each Linux and Windows machine that writes what you send to it into its folders, with a receipt; on Windows, a tray icon, pop-up notifications, "Send to" and a clipboard key (`drop install`, [docs/SETUP.md](docs/SETUP.md) Part K); a Claude connector for claude.ai, desktop and phone; Drop installed as an app on Android and iPhone, with notifications, sharing from other Android apps, and an iPhone Shortcut |
-| **Not built yet** | search |
+| **Works today (M0 to M6)** | the server; the web app, in any desktop or phone browser; the `drop` command line on Linux and Windows; a Claude Code skill; an agent on each Linux and Windows machine that writes what you send to it into its folders, with a receipt; on Windows, a tray icon, pop-up notifications, "Send to" and a clipboard key (`drop install`, [docs/SETUP.md](docs/SETUP.md) Part K); a Claude connector for claude.ai, desktop and phone; Drop installed as an app on Android and iPhone, with notifications, sharing from other Android apps, and an iPhone Shortcut; search over titles, text and file names, with filters by type and sender, choices about which notifications a phone gets, and unread counts on the app icon and the tab |
 
 ## Contents
 
@@ -79,7 +78,7 @@ Each card shows who sent it, when, and when it expires, with the actions for its
 | **Open link** | opens a link in a new tab |
 | **Download** (**Save** on a phone) | downloads a single file |
 | **Show files** | lists what is inside a folder, or the files sent together; each downloads on its own |
-| **Download .zip** | downloads a whole folder as one zip, built as it downloads |
+| **Download .zip** | downloads a whole folder as one zip, built as it downloads; the browser knows its size and shows progress |
 | **☆ / ★** | pins the item so it never expires; click again to unpin |
 | **Delete** | removes the item from every device, after asking |
 
@@ -90,6 +89,25 @@ preview, which has the rest.
 whole screen on a phone), with its details and every action. Pictures, audio and video are shown
 there; every other type downloads rather than opens, so nothing you received can run in the
 page. Images get a thumbnail on their card.
+
+### Searching and filtering
+
+The bar above the feed (and above **Pinned**) has a search field, type chips and a sender select.
+
+- **Search.** Type words: an item matches when its title, its text or a file name inside it
+  contains every one of them, in any order, ignoring case. A word is matched as typed, as a piece
+  of text: `invo` finds "invoice", and `*`, `OR` and quotes mean nothing special. A search is up to
+  200 characters and 8 words. The results keep feed order, newest first, and the bar says how many
+  there are ("1 item"). **Clear** brings the whole feed back where you left it, and so does
+  **Escape** in the field (the first press empties it). Press **/** anywhere outside the box where you write to jump to the search field.
+- **Chips.** **All**, **Text**, **Links**, **Images**, **Files** (pictures are files too) and
+  **Folders**. The **From anyone** select lists the devices that exist now, with "iPhone Shortcut" for
+  what the Shortcut adds; an item from a device that has been removed cannot be filtered by sender. A chip, a sender and a search combine: all of them must hold.
+- **On a phone.** The magnifier in the top bar opens a panel with the same field, the chips
+  (they scroll sideways) and the sender select; closing the panel clears the search and the
+  filters and shows the whole feed.
+- **What it does not search.** The inside of files (a PDF's words, a document's text), and the
+  address bar: a search is not kept when you reload the page.
 
 ### Keeping things
 
@@ -105,13 +123,21 @@ Set-up is in [`docs/SETUP.md`](docs/SETUP.md), Part J.
   **Add to Home Screen**, then open Drop from the Home Screen and sign in there. It then opens in
   a window of its own.
 - **Notifications.** **Settings**, **This device**, **Notifications** turns them on for that
-  phone (on an iPhone, only from the Home Screen app). **Send a test notification** checks it. A
+  phone (on an iPhone, only from the Home Screen app). Once on, under **Notify this device about** two choices appear, and each
+  is kept as soon as you tick or untick it: **Items sent to this device** (a notification when
+  something is sent "To:" this phone) and **Deliveries it asked for that fail or expire**. Both start on, and each device sets its own, from that device. **Send a test
+  notification** checks it. A
   phone shows in the **To:** picker under **Phones and tablets**; choosing it sends a
   notification, and the item stays in the feed. The receipt reads "Sent to <name> as a
   notification." A phone with notifications off says "Notifications are off on this device" in the
   picker. **Settings**, **Phones, tablets and browsers** removes a lost or replaced phone, and its
   notifications with it; installed again, it can take its old name. An Android tablet whose
   Chrome asks for the desktop site is still listed as a tablet.
+- **Unread counts.** The number of items sent to this device that you have not seen shows on
+  the installed app's icon (a notification also carries it), in the browser tab as "(2) Drop",
+  and beside the title in the phone's top bar. It counts only items sent "To:" this device, and
+  it goes when you have seen them. Where the system does not offer app icon badges, the icon
+  stays plain and the rest works.
 - **Share from other Android apps.** Choose **Drop** in the share sheet. Drop opens with a card,
   **Shared to Drop**; **Add to feed** puts it in the feed, **Discard** throws it away. Nothing is
   sent before you tap.
@@ -159,7 +185,7 @@ of its own.
    (`~/.local/bin`) on `PATH`:
 
    ```bash
-   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.6.1-py3-none-any.whl"
+   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.7.0-py3-none-any.whl"
    ```
 
    ```bash
@@ -196,7 +222,7 @@ reached over SSH, Windows sessions where Credential Manager is not available
 | `drop text 'TEXT'` | sends a note or a link; `drop text -` reads it from stdin, which suits any text (single quotes only when it holds no `'`; never double quotes, where the shell expands `$` and backticks). `--pin` keeps it, `--to DEST` delivers it |
 | `drop deliver REF --to DEST` | delivers an item already in the feed to a machine |
 | `drop status ID` | shows where an item's deliveries have got to; ID is a delivery id or an item reference |
-| `drop ls` | lists the feed, newest first. `--limit N` (1 to 100, default 20), `--kind text,link,file,files,dir,image`, `--from DEVICE`, `--since 2h` (or `30m`, `3d`, `2w`, a date or a time), `--pinned` |
+| `drop ls` | lists the feed, newest first. `--limit N` (1 to 100, default 20), `--kind text,link,file,files,dir,image`, `--from DEVICE`, `--since 2h` (or `30m`, `3d`, `2w`, a date or a time), `--pinned`, `--search WORDS` (every word must be in the title, text or a file name), `--before ID` (the `next_before` of the page before) |
 | `drop show REF` | shows one item: its details, its files and its text |
 | `drop get REF` | writes an item's files, or its text as a `.txt` file, into the current folder; `--out DIR` names another existing folder. `--allow-tool-files` lets an item named `CLAUDE.md`, `.claude`, `.vscode` and the like land directly in the `--out` folder, and lets an item make it a git repository; a project folder holding them never needs it, and it never allows writing into such a folder or a protected one, nor a dot name straight into your home folder |
 | `drop pin REF`, `drop unpin REF` | keeps an item, or lets it expire again |
@@ -223,6 +249,11 @@ reached over SSH, Windows sessions where Credential Manager is not available
   tools load on their own (`.claude`, `.git`, `.hg`, `.vscode`), to put a name starting with a dot
   straight into your home folder, and to drop an item named like such a file (`CLAUDE.md`,
   `.mcp.json`, `.envrc`, ...) straight into `--out`; the message names the reason.
+- **Searching from a terminal.** `drop ls --search invoice --kind text --since 30d` takes the
+  same words as the web app and combines with every other `ls` option; `--before ID` pages on
+  from a `next_before`. A search the server refuses (more than 8 words, over 200 characters)
+  exits 1 with `bad_q`; a server older than 0.7.0 is refused with exit 5 (`server_too_old`),
+  because it would ignore the words and list everything.
 - **Text from the feed is fenced off.** In `ls` previews and `show`, the text of an item is
   wrapped as `<drop-item-BOUNDARY id="..." sender="...">` ... `</drop-item-BOUNDARY>`, where
   BOUNDARY is 16 random hexadecimal characters, new each time. Whatever the text says, it cannot
@@ -363,7 +394,7 @@ ring and a dot, and the sidebar's Feed row counts the unread ones. An item count
 its card has been at least half on screen for two seconds while the tab is in front and nothing
 covers it, as soon as you use one of its buttons, or as soon as its preview opens. Seen is kept
 per device: the label stays, the ring, the dot and the count go. The phone layout shows the
-label, ring and dot but no count.
+label, ring and dot, and the count beside the title in its top bar (not in the menu).
 
 **A machine's page.** Click a machine in the sidebar: whether it is online, **Send something
 here** (sets **To:** to its inbox), how its agent runs, the folders it accepts, its recent
@@ -574,10 +605,10 @@ device token (`Authorization: Bearer ...`). Errors look like
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /me` | who you are, this device, limits and storage in use |
+| `GET /me` | who you are, this device (with its unread count), limits, storage in use, and how search runs (`server.search`: `fts` or `like`) |
 | `GET /devices`, `POST /devices`, `PATCH /devices/{id}` | list (with each machine's presence and folders), register and rename devices; a machine cannot be renamed |
 | `DELETE /devices/{id}` | W only: remove a machine (its token stops working, its open deliveries are cancelled) |
-| `GET /items`, `GET /items/{id}` | the feed, newest first (filters: `kind`, `from`, `since`, `pinned`), and one item, with its deliveries |
+| `GET /items`, `GET /items/{id}` | the feed, newest first (filters: `kind`, `from`, `since`, `pinned`, `q` for search words; `count=true` adds a `total`), and one item, with its deliveries |
 | `POST /items` | create a text, file or folder item from uploaded content, optionally with a delivery (`deliver`) |
 | `DELETE /items/{id}` | delete an item |
 | `PUT /items/{id}/pin`, `DELETE /items/{id}/pin` | pin and unpin |
@@ -587,7 +618,7 @@ device token (`Authorization: Bearer ...`). Errors look like
 | `POST /deliveries/{id}/retry`, `POST /deliveries/{id}/cancel`, `PUT /deliveries/{id}/dismissed` | retry a failed delivery, cancel an open one, dismiss a finished one's notice |
 | `GET /items/{id}/files/{idx}` | download one file (supports byte ranges) |
 | `GET /items/{id}/files/{idx}/thumb` | its thumbnail |
-| `GET /items/{id}/zip` | a folder as a streamed zip |
+| `GET /items/{id}/zip` | a folder as a streamed zip, with its exact length |
 | `POST /blobs/check` | which content hashes the server already holds |
 | `POST /uploads`, `PUT /uploads/{id}`, `GET /uploads/{id}` | start an upload, send a chunk, ask how far it got |
 | `POST /uploads/{id}/finish`, `DELETE /uploads/{id}` | finish (hash is verified) or cancel |
@@ -648,8 +679,8 @@ checks, then builds the image and deploys.
 | **M2** (done) | agents on each machine: push straight into a folder on a named computer |
 | **M3** (done) | a Claude connector, so claude.ai, desktop and mobile can use the feed |
 | **M4** (done) | phone app: install, notifications, sharing from other apps |
-| **M5** (built) | Windows desktop: tray icon, toasts, "Send to", a clipboard key |
-| M6 | search and filters |
+| **M5** (done) | Windows desktop: tray icon, toasts, "Send to", a clipboard key |
+| **M6** (built) | search and filters, notification choices, unread badges |
 
 The plan for each is in the
 [development plan](docs/superpowers/plans/2026-12-14-drop-development-plan.md).

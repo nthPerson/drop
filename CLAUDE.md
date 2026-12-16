@@ -11,7 +11,7 @@ folders between the owner's own devices. Single user. `README.md` explains use a
   connector (listener M); the phone app (installable, Web Push, Android share target, iPhone
   Shortcut); the Windows desktop (`drop install`: tray, toasts, Send to, clipboard key,
   pause). All six are deployed and live, version 0.6.1.
-- **Not built:** search (M6).
+- **Built, not deployed (M6):** search, filters, notification choices, badges, version 0.7.0.
 - The spec is the authority: `docs/superpowers/specs/2026-12-14-drop-design.md`. The milestone
   plan is `docs/superpowers/plans/2026-12-14-drop-development-plan.md`. The interface is
   decided in `docs/superpowers/specs/2026-12-14-drop-ui-design.md` (layout, cards, the "To:"
@@ -75,7 +75,7 @@ drop/common/     ids (ULID), time (to_iso), path rules, names.py, fsops.py, safe
                  envelope.py, version.py: shared by server and CLI
 drop/server/     app_web.py (routes, router), app_tailnet.py (listener T), access.py (sign-in),
                  enrollment.py, admin.py, client_dist.py, uploads.py, blobs.py, items.py,
-                 routes_items.py, downloads.py, events.py, sweeper.py, db.py, guards.py,
+                 routes_items.py, search.py, downloads.py, events.py, sweeper.py, db.py, guards.py,
                  config.py, main.py, migrations/, app_mcp.py, mcp_protocol.py, mcp_tools.py,
                  mcp_registry.py, mcp_read.py, mcp_write.py, connector.py, push.py, webpush.py,
                  shortcut.py
@@ -114,6 +114,8 @@ tests/           server tests; tests of the deploy scripts with stubbed docker a
 - The agent writes only through `drop.common.safewrite.write_item`, with
   `denied_paths=policy.deny` (and the connector `vet` for connector deliveries); never add a
   second write path.
+- **Search:** the query is bound, never formatted into SQL; FTS5 gets quoted phrases only; logs
+  never carry it.
 - **Errors** are `{"error": {"code", "message"}}`. **Times** are UTC ISO-8601 with `Z`, through
   `to_iso`. **Ids** are ULIDs.
 - **Writes** go through `db.tx` (`BEGIN IMMEDIATE`); anything that emits an event uses

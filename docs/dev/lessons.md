@@ -92,8 +92,8 @@ lives here.
 
 ## Web app and API
 
-- The feed loads 50 items at a time and `GET /items` takes only `before` and `limit`.
-  Any view that filters (Pinned, search, type, sender) must filter on the server;
+- The feed loads 50 items at a time and `GET /items` filters on the server (`kind`, `from`,
+  `since`, `pinned`, `q`). Any view that filters (Pinned, search, type, sender) must filter on the server;
   filtering the loaded pages silently drops older items.
 - Only raster images, audio and video are served inline (`INLINE_TYPES` in
   `downloads.py`). PDFs and text download. The owner decided to keep it that way.

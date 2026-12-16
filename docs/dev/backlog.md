@@ -142,6 +142,26 @@ Windows desktop. Each milestone adds its own here as it lands.
       desktop ...`, and the Send to and Start Menu entries are gone. Then `drop install` and
       `drop doctor` again (with `--hotkey` or `--no-send-to` if this PC used them).
 
+- [ ] M6 (0.7.0): search, filters, notification choices and badges are built and not deployed.
+      After the deploy, reinstall the client wheel on every machine (`docs/SETUP.md` H6) and go
+      through this list. Checks from a terminal first (the controller does them): the server's log
+      shows `search index: mode=fts rebuilt=True items=N ms=M` with M under 5,000, and
+      `rebuilt=False` after a restart; `drop ls --search WORD --json` lists a known item;
+      `drop ls --search '"' --json` exits 0 with no error; nine words exit 1 with `bad_q`; over
+      T, `/api/v1/me` says `server.search` is `fts`. The zip length cannot be checked without
+      Access: item 4 covers it.
+  1. [ ] Desktop search. Type a word from an old item: it appears with "1 item". Clear brings
+     the feed back where it was. Press `/` from anywhere outside the composer to focus the search.
+  2. [ ] Chips and sender. Images shows only pictures; From "iPhone Shortcut" shows only its items.
+  3. [ ] Phone. The magnifier opens the panel; the chips scroll sideways; closing it shows the
+     whole feed again.
+  4. [ ] Zip. Download .zip of a folder: the browser shows its size and progress.
+  5. [ ] Choices. On the iPhone, untick "Items sent to this device". Send it a text "To:" it: no
+     notification. Tick it again: the next one comes.
+  6. [ ] Badges. Send the iPhone two texts "To:" it. The Home Screen icon shows 2. Opening Drop
+     and looking at both clears it. On a desktop, the tab reads "(2) Drop" until they are seen.
+     This also settles where WebKit reads the badge (see "Deferred from M6").
+
 ## Decisions made during M1 that the owner may want to revisit
 
 - The "Saved to Downloads" confirmation from the interface spec (§5.2) is not built: a
@@ -373,8 +393,8 @@ Tests (`tests/`):
   replaces a token made in another tab without asking. Reload the status before minting.
 - After a refused copy of the connector's token, "Copying did not work…" stays when a later copy
   succeeds (`Connector.tsx`, `copyFailed`).
-- `drop_list`'s `query` scans every live text in full (about 0.12 s per MB at worst): bound the
-  compare, for example to the first 64 KiB of a text.
+- ~~`drop_list`'s `query` scans every live text in full~~ (closed in M6: it uses the search index,
+  and is bounded only in `like` mode).
 - M logs a client that hangs up mid-body as an ERROR (`ClientDisconnect`, a 500 to nobody):
   catch it in `app_mcp._json_body` and log one INFO line.
 - `guards.JsonBodyLimit` gained `limit=` and `applies=` for M, which no longer uses it: restore
@@ -435,7 +455,8 @@ Tests (`tests/`):
   Linux machine has no toast and keeps browser push as before.
 - A receipt for a phone says "Sent to <name> as a notification." It cannot say the phone showed it:
   a notify delivery to a phone is stored `delivered` at once and the push is best-effort.
-- The sender list has no filter by sender yet (the Shortcut's items are "iPhone Shortcut"); M6.
+- ~~The sender list has no filter by sender yet~~ (closed in M6: the sender select lists the iPhone
+  Shortcut).
 - From M4's final review, deferred:
   - The notifications switch cannot recover from a subscription made with an old key (after a
     restore without `push_keys`): `turnOn` must `unsubscribe()` the browser's old subscription
@@ -447,8 +468,8 @@ Tests (`tests/`):
     Android phone twice replaces its first notification silently.
   - Save on an iPhone reports a sign-out as a fetch failure (no banner), and holds the file twice
     (`arrayBuffer()` then `new File`): build it from `res.blob()`.
-  - The switch's lines ("Items sent to this device raise a notification.") are wrong on a desktop
-    browser, which is never a delivery target: a line per kind.
+  - ~~The switch's lines are wrong on a desktop browser~~ (closed in M6: the arrivals choice is
+    hidden there; the "off" line remains).
   - Turning on waits for ever when the worker never registered (`serviceWorker.ready`): race it
     with `ACTION_TIMEOUT_MS`.
   - After J4 the service token passes Access for the whole hostname (the static app, `/healthz`,
@@ -518,6 +539,23 @@ From the re-review of M5's final fix wave:
   `StartupService.install`'s PowerShell call has no timeout (both older than M5).
 - A refresh that starts just as `drop uninstall` deletes `desktop/` can recreate an empty
   `installed.lock` there: harmless, removed by the next install or uninstall.
+
+## Deferred from M6
+
+- Search: rebuilding the index over a populated one takes about twice as long as building it from
+  empty (about 12 s against 7 s for 68 MB of text). The index is about three times the size of the
+  text and is copied into every daily snapshot. `db.migrate` runs twice at every start, so the
+  index check runs twice.
+- Zip: no test covers the zip64 forms of the length (lower `zipfile.ZIP64_LIMIT` with
+  `monkeypatch`). `_blob_has_size` reaches around `BlobStore` with `os.stat`. A first file name
+  near 200 characters cuts the middle of " and N more". Closing an abandoned archive builds its
+  central directory on the event loop (about 10 ms at 10,000 entries).
+- Web: the `/` key also focuses search with Shift held (layouts that need Shift for the slash).
+  The notification choices' checkboxes are drawn by the app, and nobody has seen them on a real
+  iPhone. The scroll position kept under `hidden` was checked in Chromium only. Where WebKit
+  reads the badge (`notification.app_badge`) is unverified until the owner's item 6; moving it is
+  one line in `push.py`'s `_encode` plus `shapeNotification`.
+- From M6's final review:
 
 ## Small things, no plan yet
 
@@ -598,9 +636,56 @@ Amendments and rulings made while building:
   tray probes that lock at sign-in. Cost: a second agent started by hand answers
   `already_running` about a second late.
 
+## Decisions made during M6 that the owner may want to revisit
+
+From the plan's "Decisions for the controller", all accepted as written; each ends with the cost if
+it was the wrong choice.
+
+1. **An FTS5 `trigram` index, with `LIKE` as the fallback, rebuilt at start** rather than in a
+   numbered migration (instead of `LIKE` only). Cost: about 150 lines, and an index of roughly three
+   times the text inside `drop.db`.
+2. **Words are ANDed literal substrings; a word under 3 characters sends that search to `LIKE`**
+   (instead of one phrase, or word tokens with prefixes). Cost: `drop_list`'s meaning widened:
+   "march invoice" now finds "invoice for March". The two modes differ in one way: `fts` ignores
+   case for every letter, `like` only for A to Z.
+3. **Index writes are explicit calls in four places, plus a prune in the purge**, not SQL triggers.
+   Cost: a new write path can forget a call (the join still hides deleted items; the next start or
+   purge cleans up).
+4. **The search is not in the address**; it lives in the shell across Feed, Pinned and the preview.
+   Cost: a reload loses the search.
+5. **On the phone, closing the search panel clears the filters.** Cost: a search is retyped after
+   a look at the full feed.
+6. **The Files chip is `file,files`, pictures included.** Cost: Files also lists photos.
+7. **The sender select lists live devices only.** Cost: items from a removed device cannot be
+   filtered by sender (a `senders` route would add it).
+8. **The count comes from `count=true`, asked again on each item event while filtering.** Cost: one
+   `COUNT` per item event while a filter is on.
+9. **Two choices per device (arrivals, problems), both on by default, set only from that device.**
+   Cost: setting a phone's choices needs the phone.
+10. **Badges are this device's unread count (`/me`) on the app icon, the tab title and the phone
+    bar; the push carries the same count.** Cost: the badge stays 0 for items sent "To: Feed".
+11. **The zip's `Content-Length` comes from a dry run over zero bytes through the same writer.**
+    Cost: about 0.1 s of CPU per 100 MB zip (the analytic way risks a wrong length after a Python
+    change).
+12. **`drop ls --search` refuses a server older than 0.7.0** (exit 5, `server_too_old`). Cost: one
+    extra `/me` request per search.
+
+### Not in this plan (M6)
+
+- Searching inside files (PDF or document text), relevance ranking, or highlighting matches.
+  Results keep feed order.
+- Search in the address (`#/?q=`), and saved searches.
+- Filtering by a sender that has been removed (the select lists live devices).
+- Unicode case folding in the `like` fallback (A to Z only); accent-insensitive search.
+- Burst merging, and notifications for feed items not sent to this device.
+- Changing another device's notification choices from Settings, Devices.
+- Zip: local-time or extended timestamps, the Info-ZIP Unicode path field for old Windows
+  Explorer, zipping a sub-folder, resumable (`Range`) zips.
+- Unread state for items not addressed to this device (decision 8 of the interface spec stands).
+
 ## Not started
 
-- M6 Search and filters
+- M6 Search and filters: done (0.7.0, built and not deployed).
 - After M6: small extras from the spec's deferred list (§14)
 
 ## Deferred (spec §14)
