@@ -6,12 +6,11 @@ folders between the owner's own devices. Single user. `README.md` explains use a
 
 ## Where things stand
 
-- **Built (M0 to M4):** the server and the web app; listener T, enrolment, the `drop` CLI
+- **Built (M0 to M5):** the server and the web app; listener T, enrolment, the `drop` CLI
   and the Claude Code skill; per-machine agents and deliveries into their folders; the Claude
   connector (listener M); the phone app (installable, Web Push, Android share target, iPhone
-  Shortcut). All five are deployed and live.
-- **Built, not deployed (M5):** the Windows desktop (`drop install`: tray, toasts, Send to,
-  clipboard key, pause), version 0.6.0.
+  Shortcut); the Windows desktop (`drop install`: tray, toasts, Send to, clipboard key,
+  pause). All six are deployed and live, version 0.6.1.
 - **Not built:** search (M6).
 - The spec is the authority: `docs/superpowers/specs/2026-12-14-drop-design.md`. The milestone
   plan is `docs/superpowers/plans/2026-12-14-drop-development-plan.md`. The interface is
