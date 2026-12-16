@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- The Windows tray's "stopped" icon (drop.desktop): the drop alone, full size, on transparency.
+       Rendered at 16 and 32 px by scripts/make-icons.ts; strokes are thick enough for 16 px. -->
+  <path d="M256 24 C256 24 92 208 92 308 A164 164 0 0 0 420 308 C420 208 256 24 256 24 Z" fill="#7A828C"/>
+  <rect x="190" y="224" width="132" height="132" rx="18" fill="#FFFFFF"/>
+</svg>

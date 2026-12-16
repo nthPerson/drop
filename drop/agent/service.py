@@ -11,7 +11,8 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PureWindowsPath
 from typing import Any, Protocol
@@ -290,18 +291,68 @@ def _ps_quote(value: str) -> str:
     return "'" + re.sub("(['‘’‚‛])", r"\1\1", value) + "'"
 
 
+MAX_SHORTCUTS_PER_SCRIPT = 12  # keeps each PowerShell command line far below Windows' limit
+# Where `drop install` records what it wrote (`drop.desktop.install`); its presence means the
+# agent's shortcut runs `--desktop`.
+DESKTOP_MANIFEST = ("desktop", "installed.json")
+_CONTROL = re.compile("[\x00-\x1f\x7f]")
+
+
+@dataclass(frozen=True)
+class ShortcutSpec:
+    """One `.lnk` file: it runs `target args` in `workdir`. `icon` is an `IconLocation`
+    (`path,index`), `hotkey` a `WScript.Shell` hotkey such as `CTRL+ALT+D`, `window_style` 7
+    (minimised; `pythonw.exe` opens no window anyway)."""
+    lnk: PureWindowsPath | Path | str
+    target: PureWindowsPath | Path | str
+    args: str
+    workdir: PureWindowsPath | Path | str
+    description: str
+    icon: str | None = None
+    hotkey: str | None = None
+    window_style: int = 7
+
+
+def _value(value: object) -> str:
+    """A shortcut's value for `_ps_quote`: refused when it holds a control character, which no
+    Windows path and no argument Drop writes can hold."""
+    text = str(value)
+    if _CONTROL.search(text):
+        raise ValueError("a shortcut value holds a control character")
+    return _ps_quote(text)
+
+
+def shortcuts_script(specs: Sequence[ShortcutSpec]) -> str:
+    """One PowerShell command that writes each of `specs` (1 to `MAX_SHORTCUTS_PER_SCRIPT`)
+    through one `WScript.Shell`. Every value is a single-quoted literal (`_ps_quote`), so none
+    can run anything; the window style is an int. The first error stops the script, so it exits
+    non-zero."""
+    if not 1 <= len(specs) <= MAX_SHORTCUTS_PER_SCRIPT:
+        raise ValueError(f"1 to {MAX_SHORTCUTS_PER_SCRIPT} shortcuts per script")
+    parts = ["$ErrorActionPreference = 'Stop'", "$w = New-Object -ComObject WScript.Shell"]
+    for spec in specs:
+        style = int(spec.window_style)
+        if style not in (1, 3, 7):
+            raise ValueError("window_style is 1, 3 or 7")
+        parts += [f"$s = $w.CreateShortcut({_value(spec.lnk)})",
+                  f"$s.TargetPath = {_value(spec.target)}",
+                  f"$s.Arguments = {_value(spec.args)}",
+                  f"$s.WorkingDirectory = {_value(spec.workdir)}",
+                  f"$s.WindowStyle = {style}",
+                  f"$s.Description = {_value(spec.description)}"]
+        if spec.icon is not None:
+            parts.append(f"$s.IconLocation = {_value(spec.icon)}")
+        if spec.hotkey is not None:
+            parts.append(f"$s.Hotkey = {_value(spec.hotkey)}")
+        parts.append("$s.Save()")
+    return "; ".join(parts)
+
+
 def startup_shortcut_script(lnk: PureWindowsPath, target: PureWindowsPath, args: str,
                             workdir: PureWindowsPath) -> str:
     """One PowerShell command that writes the shortcut `lnk`, which runs `target args` in
     `workdir` minimised (`WindowStyle = 7`; `pythonw.exe` opens no window anyway)."""
-    return ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut("
-            f"{_ps_quote(str(lnk))}); "
-            f"$s.TargetPath = {_ps_quote(str(target))}; "
-            f"$s.Arguments = {_ps_quote(args)}; "
-            f"$s.WorkingDirectory = {_ps_quote(str(workdir))}; "
-            "$s.WindowStyle = 7; "
-            "$s.Description = 'Drop agent'; "
-            "$s.Save()")
+    return shortcuts_script([ShortcutSpec(lnk, target, args, workdir, "Drop agent")])
 
 
 class StartupService:
@@ -315,7 +366,9 @@ class StartupService:
                  popen: Callable[..., Any] | None = None, *, config_dir: Path,
                  environ: Mapping[str, str] | None = None, python: Path | None = None,
                  terminate: Callable[[int, datetime, tuple[str, ...]], bool] | None = None,
-                 lock_wait_s: float = LOCK_WAIT_S, system_dir: str | None = None):
+                 lock_wait_s: float = LOCK_WAIT_S, system_dir: str | None = None,
+                 desktop: bool | None = None):
+        self._desktop = desktop  # None: whether `drop install` has run (its manifest exists)
         self.environ = os.environ if environ is None else environ
         self._system_dir = system_dir  # tests; else asked of Windows (`system_dir`)
         self.run = subprocess.run if run is None else run
@@ -362,12 +415,22 @@ class StartupService:
     def arguments(self) -> list[str]:
         """The agent's arguments. A shortcut cannot set environment variables, so it names the
         configuration folder in effect at install time, and the file token store when that is
-        the one in use."""
+        the one in use; `--desktop` last when `desktop`."""
         arguments = ["-P", "-m", "drop.cli", "agent", "run", "--runs-as", "startup",
                      "--config-dir", str(self.config_dir)]
         if self.environ.get("DROP_TOKEN_STORE") == "file":
             arguments += ["--token-store", "file"]
+        if self.desktop:
+            arguments.append("--desktop")
         return arguments
+
+    @property
+    def desktop(self) -> bool:
+        """Whether the agent runs with `--desktop`: as built, else when `drop install` has
+        recorded its manifest, so `drop agent service install` keeps what `drop install` set."""
+        if self._desktop is not None:
+            return self._desktop
+        return self.config_dir.joinpath(*DESKTOP_MANIFEST).is_file()
 
     @property
     def args(self) -> str:

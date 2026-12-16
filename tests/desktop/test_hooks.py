@@ -64,6 +64,11 @@ def fake_sendto(monkeypatch):
     module = types.ModuleType("drop.desktop.sendto")
     module.refresh = lambda *args: calls.append(args)
     monkeypatch.setitem(sys.modules, "drop.desktop.sendto", module)
+    # Once the real module has been imported, `from drop.desktop import sendto` finds it as the
+    # package's attribute: that is replaced too.
+    import drop.desktop
+
+    monkeypatch.setattr(drop.desktop, "sendto", module, raising=False)
     return calls
 
 

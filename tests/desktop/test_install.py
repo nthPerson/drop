@@ -1,0 +1,332 @@
+"""`drop install` and `drop uninstall` (`drop.desktop.install`, `drop.cli.cmd_desktop`). Every
+PowerShell, registry and process call goes to a fake (`install_helpers`); the folders are under
+`tmp_path`."""
+
+import io
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import httpx
+import pytest
+from install_helpers import FakeRegistry, Machine, devices
+
+from drop.agent.files import agent_files
+from drop.agent.lock import AgentLock
+from drop.cli import cmd_desktop
+from drop.cli.errors import CliError
+from drop.cli.main import main
+from drop.desktop import install
+
+ARROW = "Drop \u2192 "
+
+
+@pytest.fixture
+def machine(tmp_path):
+    return Machine(tmp_path)
+
+
+@pytest.fixture
+def drop_cli(monkeypatch):
+    """`drop_cli(machine, *argv, platform="win32", names=())` runs `drop` in-process on a
+    faked Windows, the server's device list holding machines called `names`."""
+
+    def run(m: Machine, *argv, platform="win32", names=("thinkpad",)):
+        monkeypatch.setattr(cmd_desktop, "_platform", lambda: platform)
+        monkeypatch.setattr(cmd_desktop, "_seams", m.seams)
+        listed = {"devices": devices(m, *names)}
+        out = io.StringIO()
+        with httpx.Client(transport=httpx.MockTransport(
+                lambda r: httpx.Response(200, json=listed))) as http:
+            code = main([*argv, "--json"], http=http, environ=m.environ, stdout=out,
+                        stderr=io.StringIO())
+        return code, json.loads(out.getvalue())
+
+    return run
+
+
+def _cmd(*command, cfg):
+    return subprocess.list2cmdline(["-P", "-m", "drop.desktop", *command, "--config-dir",
+                                    str(cfg), "--token-store", "file"])
+
+
+def test_plan_lists_every_shortcut_and_key(machine):
+    layout = machine.layout()
+    cfg = layout.config_dir
+    the_plan = install.plan(layout, devices=devices(machine, "thinkpad", "Bad Name"),
+                            self_id=machine.device_id, hotkey="CTRL+ALT+D", send_to=True)
+    by_path = {Path(str(s.lnk)): s for s in the_plan.shortcuts}
+    assert set(by_path) == {machine.startup / "Drop tray.lnk",
+                            machine.programs / "Drop.lnk", machine.programs / "Drop clip.lnk",
+                            machine.sendto / f"{ARROW}the feed.lnk",
+                            machine.sendto / f"{ARROW}thinkpad.lnk"}
+    assert the_plan.agent_lnk == machine.startup / "Drop agent.lnk"
+    tray, feed = by_path[machine.startup / "Drop tray.lnk"], by_path[machine.programs / "Drop.lnk"]
+    clip = by_path[machine.programs / "Drop clip.lnk"]
+    assert tray.args == _cmd("tray", cfg=cfg) and feed.args == _cmd("feed", cfg=cfg)
+    assert clip.args == _cmd("clip", cfg=cfg) and clip.hotkey == "CTRL+ALT+D"
+    to_feed = by_path[machine.sendto / f"{ARROW}the feed.lnk"]
+    to_pad = by_path[machine.sendto / f"{ARROW}thinkpad.lnk"]
+    assert to_feed.args == _cmd("send", cfg=cfg) + " --feed --"
+    assert to_pad.args == _cmd("send", cfg=cfg) + " --to thinkpad --"
+    for spec in the_plan.shortcuts:
+        assert Path(str(spec.target)) == machine.py / "pythonw.exe"
+        assert spec.icon == f"{cfg / 'desktop' / 'drop.ico'},0"
+        assert spec.workdir == str(machine.home) and spec.window_style == 7
+        assert spec.hotkey is None or spec is clip
+    regs = {(v.key, v.name): v.value for v in the_plan.registry}
+    command = subprocess.list2cmdline([str(machine.py / "pythonw.exe"), "-P", "-m",
+                                       "drop.desktop", "handle", "--config-dir", str(cfg),
+                                       "--token-store", "file", "--"]) + ' "%1"'
+    assert regs == {
+        ("Software\\Classes\\nth-drop", ""): "URL:Drop",
+        ("Software\\Classes\\nth-drop", "URL Protocol"): "",
+        ("Software\\Classes\\nth-drop\\shell\\open\\command", ""): command,
+        ("Software\\Classes\\AppUserModelId\\nth.Drop", "DisplayName"): "Drop",
+        ("Software\\Classes\\AppUserModelId\\nth.Drop", "IconUri"): str(cfg / "desktop" / "drop.png"),
+    }
+    manifest = the_plan.manifest()
+    assert set(manifest) == {"version", "shortcuts", "send_to", "hotkey", "registry",
+                             "token_store"}
+    assert manifest["shortcuts"] == [str(the_plan.agent_lnk), *map(str, by_path)]
+    assert manifest["registry"] == ["HKCU\\Software\\Classes\\nth-drop",
+                                    "HKCU\\Software\\Classes\\AppUserModelId\\nth.Drop"]
+    no_send = install.plan(layout, devices=devices(machine, "thinkpad"),
+                           self_id=machine.device_id, hotkey=None, send_to=False)
+    assert not any(Path(str(s.lnk)).parent == machine.sendto for s in no_send.shortcuts)
+    assert all(s.hotkey is None for s in no_send.shortcuts)
+
+
+def test_protocol_command_ends_with_dashdash_quoted_percent1(tmp_path):
+    m = Machine(tmp_path, config_name="my cfg")
+    command = install.protocol_command(m.layout())
+    assert command.endswith(' -- "%1"') and command.count("%1") == 1
+    assert f'"{m.layout().config_dir}"' in command  # a space: quoted, one argument
+    for bad in ("100%", "x%1y"):  # Windows would substitute into these
+        bad_machine = Machine(tmp_path / bad, config_name=bad)
+        with pytest.raises(CliError) as e:
+            install.plan(bad_machine.layout(), devices=[], self_id="", hotkey=None,
+                         send_to=False)
+        assert (e.value.code, e.value.exit_code) == ("unsafe_path", 5)
+
+
+def test_hotkey_parsed_and_normalised(machine, drop_cli):
+    assert install.parse_hotkey("ctrl+alt+d") == "CTRL+ALT+D"
+    assert install.parse_hotkey("Alt+Shift+f12") == "ALT+SHIFT+F12"
+    assert install.parse_hotkey("ctrl+alt+shift+7") == "CTRL+ALT+SHIFT+7"
+    code, out = drop_cli(machine, "install", "--hotkey", "ctrl+shift+9")
+    assert code == 0, out
+    assert out["hotkey"] == "CTRL+SHIFT+9"
+    assert json.loads(machine.manifest.read_text())["hotkey"] == "CTRL+SHIFT+9"
+    assert any("$s.Hotkey = 'CTRL+SHIFT+9'" in s for s in machine.run.scripts)
+    code, out = drop_cli(machine, "install", "--no-hotkey")
+    assert code == 0 and out["hotkey"] is None
+    assert not any("Hotkey" in s for s in machine.run.scripts[-1:])
+
+
+@pytest.mark.parametrize("keys", ["ctrl+d", "ctrl+alt+f13", "ctrl+alt+dd", "win+d", "",
+                                  "ctrl+alt+d; calc", "ctrl+alt+d\n", "ctrl+alt+\u0434"])
+def test_bad_hotkey_exit_1(machine, drop_cli, keys):
+    code, out = drop_cli(machine, "install", "--hotkey", keys)
+    assert (code, out["error"]["code"]) == (1, "usage")
+    assert machine.events == [] and not machine.manifest.exists()
+
+
+def test_install_off_windows_exit_5(machine, drop_cli):
+    for command in ("install", "uninstall"):
+        code, out = drop_cli(machine, command, platform="linux")
+        assert (code, out["error"]["code"]) == (5, "windows_only")
+        assert out["error"]["hint"] == "On Linux: drop agent service install"
+    assert machine.events == [] and not machine.manifest.exists()
+
+
+def test_install_needs_enrolment_and_agent_toml(tmp_path, drop_cli):
+    bare = Machine(tmp_path / "a", enrolled=False)
+    code, out = drop_cli(bare, "install")
+    assert (code, out["error"]["code"]) == (3, "not_enrolled")
+    no_toml = Machine(tmp_path / "b", agent_toml=False)
+    code, out = drop_cli(no_toml, "install")
+    assert (code, out["error"]["code"]) == (3, "agent_not_configured")
+    assert bare.events == no_toml.events == [] and not no_toml.manifest.exists()
+
+
+def test_install_writes_in_order_and_starts_the_agent_with_desktop(machine, drop_cli):
+    code, out = drop_cli(machine, "install")
+    assert code == 0, out
+    kinds = [e[0] for e in machine.events]
+    first_reg = kinds.index("reg")
+    assert all(e == ("reg", True) for e in machine.events if e[0] == "reg")  # manifest first
+    assert (machine.cfg / "desktop" / "drop.ico").read_bytes()[:4] == b"\0\0\1\0"
+    assert (machine.cfg / "desktop" / "drop.png").read_bytes()[:4] == b"\x89PNG"
+    agent_script, launch_agent = kinds.index("run", first_reg), \
+        machine.events.index(("launch", ["drop.cli", "agent"]))
+    assert machine.events[agent_script] == ("run", ["Drop agent.lnk"])
+    assert "--desktop'" in machine.run.scripts[0]  # the 0.5.0 shortcut gains --desktop
+    assert machine.launched[0][-1] == "--desktop"
+    shortcuts = kinds.index("run", launch_agent)
+    assert machine.events[shortcuts][1] == ["Drop tray.lnk", "Drop.lnk", "Drop clip.lnk",
+                                            f"{ARROW}the feed.lnk", f"{ARROW}thinkpad.lnk"]
+    assert machine.events[-1] == ("launch", ["drop.desktop", "tray"])
+    assert machine.launched[-1][-4:] == ["--config-dir", str(machine.layout().config_dir),
+                                         "--token-store", "file"]
+    manifest = json.loads(machine.manifest.read_text())
+    assert manifest["send_to"] is True and len(manifest["shortcuts"]) == 6
+    assert all(Path(p).exists() for p in manifest["shortcuts"])
+
+
+def test_install_leaves_a_running_tray_alone(machine, drop_cli):
+    held = AgentLock(agent_files(machine.cfg).tray_lock)
+    assert held.acquire()
+    try:
+        code, out = drop_cli(machine, "install")
+    finally:
+        held.release()
+    assert code == 0 and out["tray_started"] is False
+    assert ("launch", ["drop.desktop", "tray"]) not in machine.events
+
+
+@pytest.mark.parametrize("failing", ["run", "reg"])
+def test_manifest_written_before_failing_step(machine, drop_cli, failing):
+    if failing == "run":
+        machine.run.fail = True
+    else:
+        machine.reg.fail = True
+    code, out = drop_cli(machine, "install")
+    expected = "shortcut_failed" if failing == "run" else "registry_failed"
+    assert (code, out["error"]["code"]) == (5, expected)
+    assert out["error"]["hint"] == "Run drop install again; drop uninstall removes what was written."
+    manifest = json.loads(machine.manifest.read_text())
+    names = [Path(p).name for p in manifest["shortcuts"]]
+    assert names == ["Drop agent.lnk", "Drop tray.lnk", "Drop.lnk", "Drop clip.lnk",
+                     f"{ARROW}the feed.lnk", f"{ARROW}thinkpad.lnk"]
+    assert manifest["send_to"] is True
+    assert ("launch", ["drop.desktop", "tray"]) not in machine.events
+
+
+def test_install_again_follows_a_moved_python_and_drops_stale_shortcuts(machine, drop_cli,
+                                                                         tmp_path):
+    """The registry and the shortcuts name the tool's Python, which can move: running
+    `drop install` again rewrites them, and what it no longer writes is removed."""
+    assert drop_cli(machine, "install", names=("thinkpad", "old-box"))[0] == 0
+    moved = tmp_path / "tool2" / "Scripts"
+    moved.mkdir(parents=True)
+    for name in ("python.exe", "pythonw.exe"):
+        (moved / name).touch()
+    machine.py = moved
+    code, out = drop_cli(machine, "install", "--no-send-to")
+    assert code == 0, out
+    command = machine.reg.values[("Software\\Classes\\nth-drop\\shell\\open\\command", "")]
+    assert command.startswith(subprocess.list2cmdline([str(moved / "pythonw.exe")]))
+    assert str(moved / "pythonw.exe") in machine.run.scripts[-1]
+    assert machine.launched[-2][0] == str(moved / "pythonw.exe")  # the agent, then the tray
+    assert not any(machine.sendto.iterdir())  # Send to removed with --no-send-to
+    manifest = json.loads(machine.manifest.read_text())
+    assert manifest["send_to"] is False and len(manifest["shortcuts"]) == 4
+    assert len(set(manifest["shortcuts"])) == 4
+    assert all(Path(p).exists() for p in manifest["shortcuts"])  # what it keeps stays
+
+
+def test_uninstall_removes_only_recorded(machine, drop_cli):
+    assert drop_cli(machine, "install")[0] == 0
+    hand_made = machine.sendto / f"{ARROW}x.lnk"
+    hand_made.write_bytes(b"mine")
+    other = machine.programs / "Notes.lnk"
+    other.write_bytes(b"mine")
+    recent = agent_files(machine.cfg).recent
+    recent.write_text("[]", encoding="utf-8")
+    code, out = drop_cli(machine, "uninstall")
+    assert code == 0, out
+    assert hand_made.read_bytes() == b"mine" and other.read_bytes() == b"mine"
+    assert sorted(p.name for p in machine.sendto.iterdir()) == [f"{ARROW}x.lnk"]
+    assert not any(machine.startup.iterdir())
+    assert machine.reg.values == {} and machine.reg.deleted == list(install.REGISTRY_KEYS)
+    assert not (machine.cfg / "desktop").exists()
+    for kept in ("config.json", "token", "agent.toml"):
+        assert any(p.name == kept for p in machine.cfg.iterdir()), kept
+    assert recent.exists()
+    assert drop_cli(machine, "uninstall")[0] == 0  # again: nothing left, still fine
+
+
+def test_uninstall_closes_tray_then_agent(machine):
+    order = []
+
+    class Service:
+        def uninstall(self):
+            order.append("agent")
+            return {"service": "startup", "detail": "removed"}
+
+    seams = machine.seams()
+    seams.post_close = lambda cls: order.append(("post_close", cls)) or True
+    seams.reg = FakeRegistry(order)
+    install.uninstall(machine.cfg, machine.environ, seams, service=Service())
+    assert order[:2] == [("post_close", "NthDropTray"), "agent"]
+    held = AgentLock(agent_files(machine.cfg).tray_lock)
+    assert held.acquire()
+    order.clear()
+    try:
+        with pytest.raises(CliError) as e:
+            install.uninstall(machine.cfg, machine.environ, seams, service=Service(),
+                              tray_wait_s=0.2)
+    finally:
+        held.release()
+    assert (e.value.code, e.value.exit_code) == ("still_running", 5)
+    assert order == [("post_close", "NthDropTray")]  # the agent and the files untouched
+
+
+def test_uninstall_ignores_manifest_paths_outside_known_folders(machine, tmp_path):
+    layout = machine.layout()
+    for folder in (machine.startup, machine.programs, machine.sendto, machine.sendto / "sub"):
+        folder.mkdir(parents=True, exist_ok=True)
+    victims = [machine.home / "important.lnk", machine.sendto / "sub" / "deep.lnk",
+               machine.sendto / "notes.txt", machine.appdata / "x.lnk"]
+    for victim in victims:
+        victim.write_bytes(b"keep")
+    ours = machine.sendto / f"{ARROW}thinkpad.lnk"
+    ours.write_bytes(b"lnk")
+    machine.manifest.parent.mkdir(parents=True)
+    machine.manifest.write_text(json.dumps({
+        "version": 1, "send_to": True, "hotkey": None,
+        "shortcuts": [*map(str, victims), str(machine.sendto / ".." / "Roaming" / "x.lnk"),
+                      f"{machine.sendto}{os.sep}..{os.sep}..{os.sep}x.lnk", "x.lnk",
+                      str(machine.sendto / "a:b.lnk"), 42, None, str(ours)],
+        "registry": ["HKCU\\Software\\Microsoft", "HKLM\\Software"]}), encoding="utf-8")
+    seams = machine.seams()
+    seams.post_close = lambda cls: False
+    install.uninstall(machine.cfg, machine.environ, seams)
+    assert all(v.read_bytes() == b"keep" for v in victims)
+    assert not ours.exists()
+    assert machine.reg.deleted == ["Software\\Classes\\nth-drop",
+                                   "Software\\Classes\\AppUserModelId\\nth.Drop"]
+    assert layout.known(str(ours)) == ours and layout.known(str(ours) + ".txt") is None
+
+
+def test_uninstall_leaves_a_linked_desktop_dir(machine, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "precious.txt").write_text("keep", encoding="utf-8")
+    try:
+        os.symlink(elsewhere, machine.cfg / "desktop", target_is_directory=True)
+    except OSError:
+        pytest.skip("cannot create a directory link here")
+    seams = machine.seams()
+    install.uninstall(machine.cfg, machine.environ, seams)
+    assert (elsewhere / "precious.txt").read_text(encoding="utf-8") == "keep"
+    assert (machine.cfg / "desktop").is_symlink()
+
+
+def test_install_refuses_a_linked_desktop_dir(machine, drop_cli, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    try:
+        os.symlink(elsewhere, machine.cfg / "desktop", target_is_directory=True)
+    except OSError:
+        pytest.skip("cannot create a directory link here")
+    code, out = drop_cli(machine, "install")
+    assert (code, out["error"]["code"]) == (5, "unsafe_path")
+    assert not any(elsewhere.iterdir()) and machine.events == []
+
+
+def test_the_real_seams_are_built_lazily():
+    seams = cmd_desktop._seams()
+    assert seams.run is subprocess.run and isinstance(seams.reg, install.WinRegistry)
