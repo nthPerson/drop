@@ -172,3 +172,21 @@ def test_a_hanging_powershell_is_a_skipped_round_and_frees_the_lock(tmp_path):
     assert lock.acquire()
     lock.release()
     assert _refresh(m, devices(m, "new-box"), FakeRun()) is True
+
+
+def test_refresh_removes_a_leftover_saving_shortcut(tmp_path):
+    """0.6.1: a `drop-saving-<hex>.lnk` left in SendTo by a run that died is removed, even on a
+    round with nothing else to do; nothing else there is touched."""
+    m = Machine(tmp_path)
+    _installed(m, "thinkpad")
+    before = m.manifest.read_bytes()
+    leftover = m.sendto / "drop-saving-0badf00d.lnk"
+    leftover.write_bytes(b"half")
+
+    def run(*args, **kwargs):
+        raise AssertionError("nothing to write")
+
+    assert _refresh(m, devices(m, "thinkpad"), run) is True
+    assert not leftover.exists() and m.manifest.read_bytes() == before
+    assert sorted(p.name for p in m.sendto.iterdir()) == [f"{ARROW}the feed.lnk",
+                                                         f"{ARROW}thinkpad.lnk"]

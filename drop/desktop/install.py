@@ -37,6 +37,7 @@ from drop.agent.service import (
     DESKTOP_MANIFEST,
     DETACHED_PROCESS,
     MAX_SHORTCUTS_PER_SCRIPT,
+    SAVING_LNK,
     SHORTCUT_NAME,
     ShortcutSpec,
     StartupService,
@@ -370,6 +371,30 @@ def _desktop_dir(layout: Layout) -> Path:
     return folder
 
 
+def remove_leftovers(folders: Sequence[Path]) -> int:
+    """Removes the plain-named shortcuts (`service.SAVING_LNK`) a run that died between saving
+    and moving left directly in `folders`; nothing else. Run under the manifest's lock, which
+    every writer of these folders holds while its PowerShell runs."""
+    removed = 0
+    for folder in folders:
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            continue
+        for entry in entries:
+            if not SAVING_LNK.fullmatch(entry.name):
+                continue
+            try:
+                if entry.is_symlink() or entry.is_file(follow_symlinks=False):
+                    os.unlink(entry.path)
+                    removed += 1
+            except OSError as error:
+                log.warning("leftover shortcut not removed (%s)", type(error).__name__)
+    if removed:
+        log.info("removed %d leftover shortcuts", removed)
+    return removed
+
+
 def write_shortcuts(run: Callable[..., subprocess.CompletedProcess], powershell: str,
                     system_dir: str, specs: Sequence[ShortcutSpec]) -> bool:
     """Writes `specs`, `MAX_SHORTCUTS_PER_SCRIPT` to a PowerShell process, without a window;
@@ -470,11 +495,14 @@ def install(config_dir: Path, environ: Mapping[str, str], seams: Seams, *, devic
                            hint=AGAIN_HINT) from None
         raise
     layout.programs.mkdir(parents=True, exist_ok=True)
-    if not write_shortcuts(seams.run, powershell, system_dir, the_plan.shortcuts):
-        raise _failed("shortcut_failed", "the shortcuts")
+    # The lock is held while PowerShell writes, so the agent's refresh never writes into
+    # SendTo at the same time (it skips a round) nor takes a file being saved for a leftover.
     with manifest_lock(folder, MANIFEST_WAIT_S, seams.sleep) as locked:
         if not locked:
             raise _busy()
+        remove_leftovers(layout.folders)
+        if not write_shortcuts(seams.run, powershell, system_dir, the_plan.shortcuts):
+            raise _failed("shortcut_failed", "the shortcuts")
         # The agent started above may have refreshed Send to meanwhile: what it recorded, and
         # that exists, stays recorded (it removes what it no longer wants itself).
         fresh = recorded_shortcuts(read_manifest(layout.manifest)) if send_to else []
@@ -523,6 +551,7 @@ def uninstall(config_dir: Path, environ: Mapping[str, str], seams: Seams, *,
         with manifest_lock(desktop, MANIFEST_WAIT_S, seams.sleep) as locked:
             if not locked:
                 raise _busy()
+            remove_leftovers(layout.folders)
             for text in recorded_shortcuts(read_manifest(layout.manifest)):
                 path = layout.known(text)
                 if path is None:

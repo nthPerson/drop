@@ -463,10 +463,17 @@ Tests (`tests/`):
 
 From M5's final review (M7 to M11) and the earlier Minors it sent to the backlog:
 
-- `drop install` and the agent it restarts can write the same Send to shortcuts at once
-  (`drop/desktop/install.py`, step 5 against the agent's first refresh): unlikely, and a clash
-  is a one-off `shortcut_failed` whose hint says to run it again. If it is ever seen, hold
-  `manifest_lock` from before `service.install()` until after `write_shortcuts`.
+- From the review of 0.6.1 (which also closed the item that stood here: `drop install` now holds
+  the manifest lock while its shortcuts are written):
+  - A folder that has a shortcut's name (say `Programs\Drop\Drop clip.lnk`) takes the renamed
+    file into itself and the install reports success (`drop/agent/service.py`,
+    `shortcuts_script`): refuse when the final name is a folder.
+  - `drop agent service install` and `uninstall` do not remove a leftover `drop-saving-*.lnk` in
+    the Startup folder (only `drop install`, `drop uninstall` and the agent's refresh do). One can
+    only be left by a kill between the save and the rename, and it would start the agent at
+    sign-in.
+  - The rename's destination is not a literal path. Square brackets and spaces in the folder were
+    checked on Windows PowerShell 5.1 and work; a backtick in it was not checked.
 - `set_clipboard_text` opens the clipboard with no owner window (`drop/desktop/win32.py`), which
   MSDN says can make `SetClipboardData` fail; it usually works. Waits on the checklist's Copy
   item (7). Copy also puts the server's `\n` text on the clipboard where Windows programs expect
@@ -491,6 +498,10 @@ From M5's final review (M7 to M11) and the earlier Minors it sent to the backlog
   (`drop/agent/runner.py`, `_check_while_paused`): one small request.
 - A clean reconnect re-checks neither `notifies` nor `web_url` (`drop/agent/runner.py`): only a
   reconnect after a failure does. Rolling out the server first avoids it.
+
+- WScript.Shell cannot save a shortcut whose folder has a character outside the ANSI code page
+  either (a Windows profile folder such as `C:\Users\<name>` with one), for every shortcut since
+  0.3.0's Startup one; 0.6.1 saves under a plain name only, not a plain folder.
 
 From the re-review of M5's final fix wave:
 

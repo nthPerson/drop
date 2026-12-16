@@ -159,7 +159,7 @@ of its own.
    (`~/.local/bin`) on `PATH`:
 
    ```bash
-   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.6.0-py3-none-any.whl"
+   uv tool install "nth-drop @ https://host.example.ts.net:8443/client/nth_drop-0.6.1-py3-none-any.whl"
    ```
 
    ```bash

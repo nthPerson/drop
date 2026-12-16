@@ -86,6 +86,9 @@ lives here.
   `str()` gives backslashes.
 - Reading a folder as a file raises `IsADirectoryError` on Linux and `PermissionError` on
   Windows; both are `OSError`, which is what a test should catch.
+- WScript.Shell can neither save nor open a `.lnk` whose name has a character outside the ANSI
+  code page (`Drop → name.lnk`: "Unable to save shortcut"). Save it under a plain ASCII name in
+  the same folder, then `Move-Item -LiteralPath` it to its name. A Linux test cannot see this.
 
 ## Web app and API
 
